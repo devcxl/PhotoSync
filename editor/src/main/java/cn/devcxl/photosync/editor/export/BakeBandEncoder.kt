@@ -125,6 +125,7 @@ internal class BakeBandEncoder(
         rowScratch: ByteArray
     ) {
         val plan = ColumnBandTiling.readPlan(band, cropWidth)
+        requireEmptyGlErrorQueue("the read-back of band ${band.x0}")
         bandBuffer.rewind()
         GLES20.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
         GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, plan.packAlignment)
@@ -154,6 +155,21 @@ internal class BakeBandEncoder(
             bandX0 = band.x0,
             cropWidth = cropWidth
         )
+    }
+
+    /**
+     * Fails when an earlier GL call already raised an error.
+     *
+     * `glGetError` keeps a single sticky flag until it is read, so a band that reaches the read-back
+     * with a pending error would otherwise report it as a `glReadPixels` failure: both a uniform type
+     * mismatch and an invalid read-back are `GL_INVALID_OPERATION` (`0x502`), and only an empty queue
+     * before the read makes the read-back error mean what it says.
+     */
+    private fun requireEmptyGlErrorQueue(stage: String) {
+        val pending = GLES20.glGetError()
+        if (pending != GLES20.GL_NO_ERROR) {
+            throw IOException("GL error 0x${pending.toString(16)} before $stage")
+        }
     }
 
     internal companion object {

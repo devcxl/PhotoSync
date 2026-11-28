@@ -30,7 +30,9 @@ internal object EffectsOutputShaderSources {
         uniform vec2 uTilePixelScale;
         uniform int uSubjectMode;
         uniform sampler2D uSubjectTex;
-        uniform vec4 uSubjectColor;
+        // GLSL ES rejects a setter whose component count differs from the declaration, so the RGB-only
+        // solid backdrop stays a vec3 and is loaded with `glUniform3f`.
+        uniform vec3 uSubjectColor;
         uniform mat3 uSubjectUvMatrix;
         uniform int uSubjectLocal;
         uniform sampler2D uSubjectWarpTex;
