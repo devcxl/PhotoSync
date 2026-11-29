@@ -242,3 +242,7 @@ _Avoid_: 云端原图、派生副本
 **SettingsCategory（设置分类）**:
 一级设置页的一行目标，也是二级详情页的渲染单位，取值为 `TETHER` / `EDITOR` / `AI` / `STORAGE` / `ABOUT` 五个（云端不在此枚举，一级行直达既有的 `CloudSettingsActivity`）。每行只带"图标 + 标题 + 一行只读摘要 + 箭头"，摘要不得触发磁盘 I/O 或推理。
 _Avoid_: 设置分组、标签页、Tab
+
+**DiagnosticReport（诊断报告）**:
+面向机型排障的离线 `.zip` 产物，包含显式白名单环境头与实时全量 USB 拓扑（`environment.txt`）以及写盘前已脱敏的常驻双文件滚动 USB/PTP 协议轨迹（`ptp-log.txt`，上限 512 KB）。通过设置页「关于与诊断」中的「另存为」或「分享」零权限产出，区别于把照片写入系统相册的 `Export（导出）`。
+_Avoid_: 照片导出、应用全量日志、遥测上报

@@ -1,5 +1,6 @@
 package cn.devcxl.photosync.ptp.camera
 
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
 import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceException
@@ -13,12 +14,20 @@ import cn.devcxl.photosync.ptp.transport.PtpTransport
 
 /**
  * One PTP session on top of a transport: transaction ids, open/close recovery, and the
- * command → data → response exchange every operation follows.
+ * command -> data -> response exchange every operation follows.
  *
- * A session is single-threaded by contract; [cn.devcxl.photosync.ptp.camera.PtpCamera]
- * serializes access so the transaction id always matches the container on the wire.
+ * A session is single-threaded by contract; [PtpCamera] serializes access so the transaction id
+ * always matches the container on the wire.
  */
-internal class PtpSession(private val transport: PtpTransport) {
+internal class PtpSession(
+    private val transport: PtpTransport,
+    diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
+) {
+    private val diagnostics = PtpSessionDiagnostics(diagnosticSink)
+    private var inFlightStream: InFlightStream? = null
+
+    /** Suppresses per-call logging for steady-state OK polls; non-OK and errors are always logged. */
+    internal var suppressOkLogging: Boolean = false
 
     var isOpen: Boolean = false
         private set
@@ -31,42 +40,20 @@ internal class PtpSession(private val transport: PtpTransport) {
     var inFlightTransactionId: Int? = null
         private set
 
-    /**
-     * Opens the session, recovering from a camera that still holds one.
-     *
-     * Android's MTP stack or a previous host can leave a session open, in which case the
-     * camera answers `SessionAlreadyOpen`. Closing it first resynchronizes transaction ids;
-     * when the camera does not implement `CloseSession`, or still refuses afterwards, the
-     * existing session is adopted so the transfer can proceed.
-     *
-     * @param supportsCloseSession whether the camera advertises `CloseSession`
-     * @throws PtpSessionException when the camera rejects both the open and the recovery
-     */
+    /** Opens the session, recovering from a camera that still holds one (`SessionAlreadyOpen`). */
     fun open(supportsCloseSession: Boolean) {
         check(!isOpen) { "A PTP session is already open" }
         val opened = exchange(PtpOp.OPEN_SESSION, intArrayOf(NEW_SESSION_ID), allowClosed = true)
         when (opened.code) {
-            PtpStatus.OK -> {
-                activate()
-                return
-            }
-            PtpStatus.SESSION_ALREADY_OPEN -> {
-                recoverFromOpenSession(supportsCloseSession)
-                return
-            }
+            PtpStatus.OK -> activate()
+            PtpStatus.SESSION_ALREADY_OPEN -> recoverFromOpenSession(supportsCloseSession)
             else -> throw PtpSessionException(opened.code, "OpenSession rejected")
         }
     }
 
-    /**
-     * Closes the camera session.
-     *
-     * `SessionNotOpen` counts as success: the goal is "no session", not "close reported OK".
-     */
+    /** Closes the camera session; `SessionNotOpen` counts as success. */
     fun closeSession() {
-        if (!isOpen) {
-            return
-        }
+        if (!isOpen) return
         val response = exchange(PtpOp.CLOSE_SESSION, IntArray(0), allowClosed = true)
         isOpen = false
         if (response.code != PtpStatus.OK && response.code != PtpStatus.SESSION_NOT_OPEN) {
@@ -79,14 +66,10 @@ internal class PtpSession(private val transport: PtpTransport) {
         isOpen = false
         transactionId = 0
         inFlightTransactionId = null
+        inFlightStream = null
     }
 
-    /**
-     * Runs an operation with no data phase.
-     *
-     * @throws IllegalStateException when the session is closed, except for the operations
-     *   that are legal before `OpenSession`
-     */
+    /** Runs an operation with no data phase. */
     fun transact(opcode: Int, vararg params: Int): PtpResponsePacket =
         exchange(opcode, params, allowClosed = opcode == PtpOp.GET_DEVICE_INFO)
 
@@ -94,49 +77,107 @@ internal class PtpSession(private val transport: PtpTransport) {
     fun transactForData(opcode: Int, vararg params: Int): PtpDataExchange {
         checkOpen(opcode, allowClosed = opcode == PtpOp.GET_DEVICE_INFO)
         val tid = nextTransactionId()
-        transport.writeContainer(PtpContainer.command(opcode, tid, params))
-        val header = transport.readHeader()
-        if (header.type == PtpContainer.TYPE_RESPONSE) {
-            val response = readResponse(header, tid)
-            return PtpDataExchange(response, null)
+        val startedNs = System.nanoTime()
+        try {
+            transport.writeContainer(PtpContainer.command(opcode, tid, params))
+            val header = transport.readHeader()
+            if (header.type == PtpContainer.TYPE_RESPONSE) {
+                val response = readResponse(header, tid)
+                diagnostics.recordTransaction(opcode, tid, params, null, null, response, startedNs, suppressOkLogging)
+                return PtpDataExchange(response, null)
+            }
+            requireDataHeader(header, opcode, tid)
+            val payloadLength = header.length - PtpContainer.HEADER_BYTES
+            if (payloadLength > MAX_DATASET_BYTES) {
+                throw PtpProtocolException("Data container for 0x%04x declares %d bytes".format(opcode, payloadLength))
+            }
+            val body = transport.readBody(payloadLength)
+            val response = readResponseFromWire(tid)
+            diagnostics.recordTransaction(
+                opcode, tid, params, payloadLength, body.size, response, startedNs, suppressOkLogging
+            )
+            return PtpDataExchange(response, body)
+        } catch (error: RuntimeException) {
+            diagnostics.recordError(opcode, tid, params, startedNs, error)
+            throw error
         }
-        requireDataHeader(header, opcode, tid)
-        val payloadLength = header.length - PtpContainer.HEADER_BYTES
-        if (payloadLength > MAX_DATASET_BYTES) {
-            // A metadata dataset is small. If the camera claims megabytes, its length field
-            // is wrong and reading it would either block for the full timeout or allocate
-            // whatever it asked for.
-            throw PtpProtocolException("Data container for 0x%04x declares %d bytes".format(opcode, payloadLength))
-        }
-        val body = transport.readBody(payloadLength)
-        return PtpDataExchange(readResponseFromWire(tid), body)
     }
 
-    /**
-     * Sends an operation whose data phase is streamed by the caller.
-     *
-     * The caller must finish the exchange with [finishData] once the body is consumed, and
-     * must not start another operation before that: the response is still in the pipe.
-     */
+    /** Sends an operation whose data phase is streamed by the caller. */
     fun beginData(opcode: Int, vararg params: Int): PtpDataStart {
         checkOpen(opcode, allowClosed = false)
         val tid = nextTransactionId()
-        transport.writeContainer(PtpContainer.command(opcode, tid, params))
-        val header = transport.readHeader()
-        if (header.type == PtpContainer.TYPE_RESPONSE) {
-            return PtpDataStart.Rejected(readResponse(header, tid))
+        val startedNs = System.nanoTime()
+        try {
+            transport.writeContainer(PtpContainer.command(opcode, tid, params))
+            val header = transport.readHeader()
+            if (header.type == PtpContainer.TYPE_RESPONSE) {
+                val response = readResponse(header, tid)
+                diagnostics.recordTransaction(opcode, tid, params, 0, 0, response, startedNs, suppressOkLogging)
+                return PtpDataStart.Rejected(response)
+            }
+            requireDataHeader(header, opcode, tid)
+            val declaredLength = header.length - PtpContainer.HEADER_BYTES
+            inFlightStream = InFlightStream(opcode, tid, params.copyOf(), declaredLength, startedNs)
+            return PtpDataStart.Streaming(
+                body = transport.openBody(declaredLength),
+                declaredLength = declaredLength,
+            )
+        } catch (error: RuntimeException) {
+            diagnostics.recordError(opcode, tid, params, startedNs, error)
+            throw error
         }
-        requireDataHeader(header, opcode, tid)
-        return PtpDataStart.Streaming(
-            body = transport.openBody(header.length - PtpContainer.HEADER_BYTES),
-            declaredLength = header.length - PtpContainer.HEADER_BYTES,
-        )
     }
 
-    /** Reads the response that terminates an exchange started by [beginData]. */
-    fun finishData(): PtpResponsePacket {
+    /** Reads the closing response for an exchange started by [beginData]. */
+    fun finishData(actualBytesRead: Int? = null): PtpResponsePacket {
         val tid = checkNotNull(inFlightTransactionId) { "No streaming PTP transaction is active" }
-        return readResponseFromWire(tid)
+        val stream = inFlightStream
+        inFlightStream = null
+        return try {
+            val response = readResponseFromWire(tid)
+            if (stream != null) {
+                diagnostics.recordTransaction(
+                    opcode = stream.opcode,
+                    tid = stream.tid,
+                    params = stream.params,
+                    declaredBytes = stream.declaredBytes,
+                    actualBytes = actualBytesRead ?: stream.declaredBytes,
+                    response = response,
+                    startedNs = stream.startedNs,
+                    suppressOk = suppressOkLogging
+                )
+            }
+            response
+        } catch (error: RuntimeException) {
+            if (stream != null) {
+                diagnostics.recordError(
+                    opcode = stream.opcode,
+                    tid = stream.tid,
+                    params = stream.params,
+                    startedNs = stream.startedNs,
+                    error = error,
+                    declaredBytes = stream.declaredBytes,
+                    actualBytes = actualBytesRead
+                )
+            }
+            throw error
+        }
+    }
+
+    /** Records an aborted streaming transfer before tearing down the broken USB link. */
+    fun abortStream(actualBytesRead: Int, error: Throwable) {
+        val stream = inFlightStream ?: return
+        inFlightStream = null
+        diagnostics.recordError(
+            opcode = stream.opcode,
+            tid = stream.tid,
+            params = stream.params,
+            startedNs = stream.startedNs,
+            error = error,
+            declaredBytes = stream.declaredBytes,
+            actualBytes = actualBytesRead
+        )
     }
 
     private fun recoverFromOpenSession(supportsCloseSession: Boolean) {
@@ -165,14 +206,22 @@ internal class PtpSession(private val transport: PtpTransport) {
     private fun exchange(opcode: Int, params: IntArray, allowClosed: Boolean): PtpResponsePacket {
         checkOpen(opcode, allowClosed)
         val tid = nextTransactionId()
-        transport.writeContainer(PtpContainer.command(opcode, tid, params))
-        val header = transport.readHeader()
-        if (header.type != PtpContainer.TYPE_RESPONSE) {
-            throw PtpProtocolException(
-                "Expected a response to 0x%04x, got container type ${header.type}".format(opcode)
-            )
+        val startedNs = System.nanoTime()
+        try {
+            transport.writeContainer(PtpContainer.command(opcode, tid, params))
+            val header = transport.readHeader()
+            if (header.type != PtpContainer.TYPE_RESPONSE) {
+                throw PtpProtocolException(
+                    "Expected a response to 0x%04x, got container type ${header.type}".format(opcode)
+                )
+            }
+            val response = readResponse(header, tid)
+            diagnostics.recordTransaction(opcode, tid, params, null, null, response, startedNs, suppressOkLogging)
+            return response
+        } catch (error: RuntimeException) {
+            diagnostics.recordError(opcode, tid, params, startedNs, error)
+            throw error
         }
-        return readResponse(header, tid)
     }
 
     private fun readResponse(header: PtpContainerHeader, expectedTid: Int): PtpResponsePacket {
@@ -220,12 +269,8 @@ internal class PtpSession(private val transport: PtpTransport) {
     }
 
     private fun checkOpen(opcode: Int, allowClosed: Boolean) {
-        if (isOpen || allowClosed) {
-            return
-        }
-        throw IllegalStateException(
-            "No PTP session is open; 0x%04x needs one".format(opcode)
-        )
+        if (isOpen || allowClosed) return
+        throw IllegalStateException("No PTP session is open; 0x%04x needs one".format(opcode))
     }
 
     private fun nextTransactionId(): Int {

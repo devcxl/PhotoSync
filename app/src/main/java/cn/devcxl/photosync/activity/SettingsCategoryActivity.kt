@@ -18,6 +18,7 @@ import cn.devcxl.photosync.databinding.SettingsGroupEditorBinding
 import cn.devcxl.photosync.databinding.SettingsGroupStorageBinding
 import cn.devcxl.photosync.databinding.SettingsGroupTetherBinding
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.ptp.diagnostics.DiagnosticReportBundler
 
 /**
  * Level-two settings page: renders exactly one [SettingsCategory] group.
@@ -51,6 +52,13 @@ class SettingsCategoryActivity : AppCompatActivity() {
     ) { uri ->
         val ai = section as? SettingsAiSection
         if (uri != null && ai != null) ai.importSky(uri)
+    }
+
+    private val diagnosticExportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument(DiagnosticReportBundler.MIME_ZIP)
+    ) { uri ->
+        val diagnostics = section as? SettingsDiagnosticsSection
+        if (uri != null && diagnostics != null) diagnostics.exportDiagnosticArchive(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,7 +120,10 @@ class SettingsCategoryActivity : AppCompatActivity() {
             activity = this,
             binding = SettingsGroupAboutBinding.bind(inflateGroup(R.layout.settings_group_about)),
             editorSettings = editorSettings,
-            appSettings = appSettings
+            appSettings = appSettings,
+            onSaveDiagnosticArchiveRequested = { suggestedFileName ->
+                diagnosticExportLauncher.launch(suggestedFileName)
+            }
         )
     }
 

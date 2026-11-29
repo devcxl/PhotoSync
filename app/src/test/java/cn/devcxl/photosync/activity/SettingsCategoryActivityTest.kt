@@ -420,6 +420,151 @@ class SettingsCategoryActivityTest {
     }
 
     @Test
+    fun shouldLaunchSafZipExport_whenSaveDiagnosticReportIsClicked() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        assertNotPlaceholder(activity, R.id.settingsAboutPtpDiagPrivacyHint)
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
+        idleMainLooper()
+
+        val requested = shadowOf(activity).nextStartedActivityForResult?.intent
+        assertNotNull("the diagnostic save button must open SAF CreateDocument", requested)
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, requested?.action)
+        assertEquals("application/zip", requested?.type)
+        val suggestedName = requested?.getStringExtra(Intent.EXTRA_TITLE).orEmpty()
+        assertTrue("default filename must end with .zip: $suggestedName", suggestedName.endsWith(".zip"))
+        assertTrue(
+            "default filename must carry photosync-ptp-diag prefix: $suggestedName",
+            suggestedName.startsWith("photosync-ptp-diag-")
+        )
+    }
+
+    @Test
+    fun shouldWriteValidSanitizedZipBundle_whenSafCreateDocumentReturnsTargetUri() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+        val outFile = File(context.cacheDir, "test-export-report.zip").apply { delete() }
+
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
+        idleMainLooper()
+        val started = checkNotNull(shadowOf(activity).nextStartedActivityForResult) {
+            "CreateDocument request must be launched"
+        }
+        shadowOf(activity).receiveResult(
+            started.intent,
+            android.app.Activity.RESULT_OK,
+            Intent().setData(android.net.Uri.fromFile(outFile))
+        )
+
+        awaitCondition { outFile.isFile && outFile.length() > 0L }
+        val entries = cn.devcxl.photosync.ptp.diagnostics.DiagnosticTestFixtures.unzipUtf8(outFile)
+        assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
+        assertTrue(entries.getValue("environment.txt").contains("app_version="))
+        assertTrue(entries.getValue("ptp-log.txt").contains("No historical"))
+        outFile.delete()
+    }
+
+    @Test
+    fun shouldShareSanitizedZipViaFileProviderAndCleanStaleTempFiles_whenShareClicked() {
+        val shareDir = File(context.cacheDir, "ptp_diag_share").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val stale = File(shareDir, "stale-old-report.zip").apply { writeText("old") }
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagShareButton).performClick()
+
+        var chooser: Intent? = null
+        awaitCondition {
+            chooser = shadowOf(activity).nextStartedActivity
+            chooser != null
+        }
+        assertEquals(Intent.ACTION_CHOOSER, chooser?.action)
+        @Suppress("DEPRECATION")
+        val target = chooser?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull("Chooser must wrap an ACTION_SEND intent", target)
+        assertEquals(Intent.ACTION_SEND, target?.action)
+        assertEquals("application/zip", target?.type)
+        assertTrue(
+            "Share intent must grant read URI permission",
+            ((target?.flags ?: 0) and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+        )
+        @Suppress("DEPRECATION")
+        val uri = target?.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+        assertNotNull("Share intent must carry EXTRA_STREAM URI", uri)
+        assertEquals("${context.packageName}.ptp_diag_fileprovider", uri?.authority)
+        assertFalse("Stale temporary zip must be removed before sharing", stale.exists())
+
+        val generatedFiles = shareDir.listFiles().orEmpty().filter { it.name.endsWith(".zip") }
+        assertEquals("Exactly one fresh share zip should exist", 1, generatedFiles.size)
+        val entries = cn.devcxl.photosync.ptp.diagnostics.DiagnosticTestFixtures.unzipUtf8(generatedFiles.single())
+        assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
+        shareDir.deleteRecursively()
+    }
+
+    @Test
+    fun shouldDisableDiagnosticClearAndShowEmptySummary_whenNoDiagnosticLogsExist() {
+        File(context.cacheDir, "ptp_diagnostics").deleteRecursively()
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        awaitText(
+            activity,
+            R.id.settingsAboutPtpDiagStatus,
+            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+        )
+        assertFalse(
+            "Clear button must be disabled when no diagnostic log files exist",
+            activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled
+        )
+        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).isEnabled)
+        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagShareButton).isEnabled)
+    }
+
+    @Test
+    fun shouldShowRecordedUsageClearWithConfirmationAndRotateSalt_whenDiagnosticLogsExist() {
+        val diagDir = File(context.cacheDir, "ptp_diagnostics").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val logFile = File(diagDir, "ptp-current.log").apply {
+            writeText("2026-11-30T15:00:00Z [s1] [ptp] tx op=0x1002 code=0x201e\n")
+        }
+        val saltStore = cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore(context)
+        val beforeFingerprint = cn.devcxl.photosync.ptp.diagnostics.DiagnosticSanitizer(saltStore)
+            .fingerprintSerial("BODY-SN-777")
+
+        val activity = launch(SettingsCategory.ABOUT).get()
+        val expectedUsage = activity.getString(
+            R.string.settings_about_ptp_diag_status_usage,
+            StorageUsageReporter.formatBytes(logFile.length())
+        )
+        awaitText(activity, R.id.settingsAboutPtpDiagStatus, expectedUsage)
+        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled)
+
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).performClick()
+        val dialog = awaitDialog()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        idleMainLooper()
+
+        awaitText(
+            activity,
+            R.id.settingsAboutPtpDiagStatus,
+            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+        )
+        assertFalse(activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled)
+        assertTrue(
+            "Rolling diagnostic files must be deleted after clearing",
+            diagDir.listFiles().orEmpty().isEmpty()
+        )
+        val afterFingerprint = cn.devcxl.photosync.ptp.diagnostics.DiagnosticSanitizer(saltStore)
+            .fingerprintSerial("BODY-SN-777")
+        assertTrue(
+            "Clearing diagnostic logs must rotate the installation serial salt",
+            beforeFingerprint != afterFingerprint
+        )
+    }
+
+    @Test
     fun shouldStayUnexported_whenRegisteredInTheManifest() {
         val info = context.packageManager.getActivityInfo(
             ComponentName(context, SettingsCategoryActivity::class.java),

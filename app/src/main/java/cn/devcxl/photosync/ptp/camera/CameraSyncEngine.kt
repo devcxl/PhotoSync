@@ -1,20 +1,24 @@
 package cn.devcxl.photosync.ptp.camera
 
+import java.io.File
+import java.util.Locale
+import java.util.Random
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import timber.log.Timber
+
 import cn.devcxl.photosync.ptp.camera.vendor.CameraEvent
 import cn.devcxl.photosync.ptp.camera.vendor.CameraEventChannel
 import cn.devcxl.photosync.ptp.camera.vendor.NikonEventReader
+import cn.devcxl.photosync.ptp.diagnostics.IdlePollCoalescer
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceException
 import cn.devcxl.photosync.ptp.protocol.PtpException
 import cn.devcxl.photosync.ptp.protocol.PtpStatus
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import timber.log.Timber
-import java.io.File
-import java.util.Random
 
 /**
  * Runs one camera's sync loop: notice a new object, download it, remember it.
@@ -40,11 +44,21 @@ internal class CameraSyncEngine(
     private val transferListener: FileTransferListener?,
     private val downloadedListener: FileDownloadedListener?,
     private val random: Random = Random(),
+    private val pollIntervalMs: Long = POLL_INTERVAL_MS,
+    private val eventPollFastMs: Long = EVENT_POLL_FAST_MS,
+    private val eventPollIdleMs: Long = EVENT_POLL_IDLE_MS,
 ) {
     private val retries = EventRetryQueue()
+    private val diagnosticSink = camera.diagnosticSink
+    private val idleCoalescer = IdlePollCoalescer(diagnosticSink)
 
     suspend fun run() {
         val storages = camera.usableStorageIds()
+        diagnosticSink.record(
+            tag = "sync",
+            event = "sync_start",
+            fields = mapOf("profile" to camera.profile.name, "storages" to storages.size)
+        )
         if (storages.isEmpty()) {
             Timber.w("No usable storage on %s, sync loop not started", camera.modelName)
             return
@@ -54,9 +68,19 @@ internal class CameraSyncEngine(
 
         val channel = eventChannelOrNull()
         if (channel == null) {
+            diagnosticSink.record(
+                tag = "sync",
+                event = "trigger_selected",
+                fields = mapOf("mode" to "poll_list", "profile" to camera.profile.name)
+            )
             Timber.i("Sync trigger: object-list poll (%s)", camera.profile.name)
             runPollLoop(storages)
         } else {
+            diagnosticSink.record(
+                tag = "sync",
+                event = "trigger_selected",
+                fields = mapOf("mode" to "event", "channel" to channel.description)
+            )
             Timber.i("Sync trigger: event channel %s", channel.description)
             runEventLoop(channel, storages)
         }
@@ -71,12 +95,18 @@ internal class CameraSyncEngine(
      */
     private suspend fun establishBaseline(storages: IntArray): List<Int> {
         camera.loadPersistedHandles()?.let { stored ->
+            diagnosticSink.record("sync", "baseline", mapOf("source" to "persisted", "count" to stored.size))
             Timber.i("Restored %d imported handles for %s", stored.size, camera.modelName)
             return stored
         }
         // No record: this is the first connect, so what is on the card now becomes
         // "already imported" rather than a queue to download.
         val baseline = camera.objectHandles(storages)
+        diagnosticSink.record(
+            tag = "sync",
+            event = "baseline",
+            fields = mapOf("source" to "card", "count" to baseline.handles.size, "complete" to baseline.complete)
+        )
         if (!baseline.complete) {
             // Storing a baseline that is missing a storage would make this session's
             // partial view permanent: every photo on the unread storage would look new on
@@ -120,59 +150,96 @@ internal class CameraSyncEngine(
             Timber.w(e, "First reconcile failed, continuing on the event channel")
         }
 
-        var pollDelayMs = EVENT_POLL_FAST_MS
+        var pollDelayMs = eventPollFastMs
         var consecutiveFailures = 0
         var eventsSeen = 0
         var objectsImported = 0
         try {
             while (currentCoroutineContext().isActive) {
                 objectsImported += drainRetries()
-                val events = try {
-                    camera.pollEvents(channel).also { consecutiveFailures = 0 }
-                } catch (e: PtpDeviceException) {
-                    if (e.code == PtpStatus.OPERATION_NOT_SUPPORTED) {
-                        Timber.w("Event channel is not supported after all, switching to object poll")
-                        runPollLoop(storages)
-                        return
-                    }
-                    consecutiveFailures++
-                    Timber.w(e, "Event poll failed (%d in a row)", consecutiveFailures)
-                    if (shouldFallBackToPolling(consecutiveFailures)) {
-                        Timber.w("Event channel keeps failing, switching to object poll")
-                        runPollLoop(storages)
-                        return
-                    }
-                    emptyList()
-                } catch (e: PtpTransportException) {
-                    throw e
-                } catch (e: PtpException) {
-                    consecutiveFailures++
-                    Timber.w(e, "Event poll failed (%d in a row)", consecutiveFailures)
-                    if (shouldFallBackToPolling(consecutiveFailures)) {
-                        Timber.w("Event channel keeps failing, switching to object poll")
-                        runPollLoop(storages)
-                        return
-                    }
-                    emptyList()
+                val pollStartNs = System.nanoTime()
+                val outcome = pollEventChannelOnce(channel, consecutiveFailures)
+                if (outcome.fallbackToPoll) {
+                    runPollLoop(storages)
+                    return
                 }
-
-                eventsSeen += events.size
-                objectsImported += dispatch(events, storages)
+                consecutiveFailures = outcome.consecutiveFailures
+                val elapsedMs = ((System.nanoTime() - pollStartNs) / 1_000_000L).coerceAtLeast(0L)
+                recordEventPollOutcome(outcome.events, consecutiveFailures, elapsedMs)
+                eventsSeen += outcome.events.size
+                objectsImported += dispatch(outcome.events, storages)
                 pollDelayMs = nextEventPollDelay(
                     pollDelayMs,
-                    maxOf(events.size, if (retries.hasPending()) 1 else 0),
+                    maxOf(outcome.events.size, if (retries.hasPending()) 1 else 0),
                 )
-                // Held handles are pending work, but nothing can be written yet: poll at the
-                // idle rate instead of every 200 ms waiting for a directory to appear.
-                delay(if (downloadDirectory() == null) EVENT_POLL_IDLE_MS else pollDelayMs)
+                delay(if (downloadDirectory() == null) eventPollIdleMs else pollDelayMs.coerceAtMost(eventPollIdleMs))
             }
         } finally {
+            idleCoalescer.flush("session_end")
+            diagnosticSink.record(
+                tag = "sync",
+                event = "event_loop_stopped",
+                fields = mapOf("events" to eventsSeen, "imported" to objectsImported, "channel" to channel.description)
+            )
             Timber.i(
                 "Event channel stopped: %d events, %d objects imported (%s)",
                 eventsSeen,
                 objectsImported,
                 channel.description,
             )
+        }
+    }
+
+    private data class EventPollStep(
+        val events: List<CameraEvent> = emptyList(),
+        val consecutiveFailures: Int = 0,
+        val fallbackToPoll: Boolean = false
+    )
+
+    private suspend fun pollEventChannelOnce(channel: CameraEventChannel, streak: Int): EventPollStep = try {
+        EventPollStep(events = camera.pollEvents(channel, quietOk = true), consecutiveFailures = 0)
+    } catch (e: PtpTransportException) {
+        idleCoalescer.flush("transport_error")
+        throw e
+    } catch (e: PtpException) {
+        handleEventPollFailure(e, streak)
+    }
+
+    private fun handleEventPollFailure(error: PtpException, previousStreak: Int): EventPollStep {
+        idleCoalescer.flush("event_error")
+        val code = (error as? PtpDeviceException)?.code
+        if (code == PtpStatus.OPERATION_NOT_SUPPORTED) {
+            diagnosticSink.record(
+                tag = "sync",
+                event = "event_fallback_to_poll",
+                fields = mapOf("reason" to "unsupported", "code" to "0x%04x".format(Locale.US, code))
+            )
+            Timber.w("Event channel is not supported after all, switching to object poll")
+            return EventPollStep(fallbackToPoll = true)
+        }
+        val nextStreak = previousStreak + 1
+        val fields = linkedMapOf<String, Any?>("streak" to nextStreak)
+        if (code != null) fields["code"] = "0x%04x".format(Locale.US, code)
+        diagnosticSink.record(tag = "sync", event = "event_poll_failed", fields = fields, error = error)
+        Timber.w(error, "Event poll failed (%d in a row)", nextStreak)
+        if (shouldFallBackToPolling(nextStreak)) {
+            diagnosticSink.record(
+                tag = "sync",
+                event = "event_fallback_to_poll",
+                fields = mapOf("reason" to "consecutive_failures", "streak" to nextStreak)
+            )
+            Timber.w("Event channel keeps failing, switching to object poll")
+            return EventPollStep(consecutiveFailures = nextStreak, fallbackToPoll = true)
+        }
+        return EventPollStep(consecutiveFailures = nextStreak)
+    }
+
+    private fun recordEventPollOutcome(events: List<CameraEvent>, consecutiveFailures: Int, elapsedMs: Long) {
+        if (events.isEmpty() && consecutiveFailures == 0) {
+            idleCoalescer.onIdlePoll(channel = "event", elapsedMs = elapsedMs)
+        } else if (events.isNotEmpty()) {
+            idleCoalescer.flush("events_received")
+            diagnosticSink.record("sync", "events_received", mapOf("count" to events.size))
         }
     }
 
@@ -253,42 +320,73 @@ internal class CameraSyncEngine(
 
     private suspend fun runPollLoop(storages: IntArray) {
         var consecutiveFailures = 0
-        while (currentCoroutineContext().isActive) {
-            delay(POLL_INTERVAL_MS)
-            if (downloadDirectory() == null) {
-                // Nothing can be written yet, so there is nothing to reconcile for.
-                continue
+        try {
+            while (currentCoroutineContext().isActive) {
+                delay(pollIntervalMs)
+                if (downloadDirectory() == null) {
+                    // Nothing can be written yet, so there is nothing to reconcile for.
+                    continue
+                }
+                val startNs = System.nanoTime()
+                try {
+                    val changed = reconcile(storages, quietOk = true)
+                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    if (!changed) {
+                        idleCoalescer.onIdlePoll(channel = "poll_list", elapsedMs = elapsedMs)
+                    }
+                    consecutiveFailures = 0
+                } catch (e: PtpTransportException) {
+                    idleCoalescer.flush("transport_error")
+                    throw e
+                } catch (e: PtpException) {
+                    idleCoalescer.flush("poll_error")
+                    // A camera that hiccups right after a delete must not end the session: the
+                    // next tick is the retry.
+                    consecutiveFailures++
+                    diagnosticSink.record(
+                        tag = "sync",
+                        event = "object_poll_failed",
+                        fields = mapOf("streak" to consecutiveFailures),
+                        error = e
+                    )
+                    Timber.w(e, "Object poll failed (%d in a row)", consecutiveFailures)
+                }
             }
-            try {
-                reconcile(storages)
-                consecutiveFailures = 0
-            } catch (e: PtpTransportException) {
-                throw e
-            } catch (e: PtpException) {
-                // A camera that hiccups right after a delete must not end the session: the
-                // next tick is the retry.
-                consecutiveFailures++
-                Timber.w(e, "Object poll failed (%d in a row)", consecutiveFailures)
-            }
+        } finally {
+            idleCoalescer.flush("session_end")
         }
     }
 
     /**
      * Imports what appeared since the last pass, then brings the handled set back in line
      * with what the camera still reports.
+     *
+     * @return true when new objects were observed or the handled set changed
      */
-    private suspend fun reconcile(storages: IntArray) {
-        val enumeration = camera.objectHandles(storages)
+    private suspend fun reconcile(storages: IntArray, quietOk: Boolean = false): Boolean {
+        val enumeration = camera.objectHandles(storages, quietOk = quietOk)
         val handled = camera.handledObjects.snapshot()
         val added = newHandles(handled, enumeration.handles)
         Timber.v("New object handles: %s", added)
+        if (added.isNotEmpty()) {
+            idleCoalescer.flush("new_handles")
+            diagnosticSink.record(
+                tag = "sync",
+                event = "reconcile_added",
+                fields = mapOf(
+                    "added" to added.size,
+                    "total" to enumeration.handles.size,
+                    "complete" to enumeration.complete
+                )
+            )
+        }
 
         val imported = mutableListOf<Int>()
         for (handle in added) {
             when (importSafely(handle)) {
                 // Leave the rest for the next pass instead of giving up on all of them.
                 ImportOutcome.NOT_READY -> break
-                ImportOutcome.NO_DESTINATION -> return
+                ImportOutcome.NO_DESTINATION -> return true
                 ImportOutcome.IMPORTED -> imported += handle
             }
         }
@@ -297,26 +395,52 @@ internal class CameraSyncEngine(
         val deletedMidPass = handled.filterTo(HashSet()) { it !in currentHandled }
         val next = reconcileHandledSet(handled, enumeration.handles, imported, enumeration.complete)
             .filter { it !in deletedMidPass }
-        if (next.toSet() != currentHandled) {
+        val changed = next.toSet() != currentHandled
+        if (changed) {
             camera.handledObjects.replace(next)
             camera.persistHandledObjects(
                 if (enumeration.complete) "object list pass" else "partial object list pass"
             )
         }
+        return added.isNotEmpty() || changed
     }
 
     // ------------------------------------------------------------------ import
 
-    private suspend fun importSafely(handle: Int): ImportOutcome = try {
-        importObject(handle)
-    } catch (e: PtpTransportException) {
-        throw e
-    } catch (e: PtpException) {
-        Timber.w(e, "Importing object 0x%08x failed", handle)
-        ImportOutcome.NOT_READY
-    } catch (e: Exception) {
-        Timber.e(e, "Importing object 0x%08x failed unexpectedly", handle)
-        ImportOutcome.NOT_READY
+    private suspend fun importSafely(handle: Int): ImportOutcome {
+        var transferState: ImportTransferProgress? = null
+        return try {
+            importObject(handle) { progress -> transferState = progress }
+        } catch (e: PtpTransportException) {
+            recordImportFailure(handle, transferState, e)
+            throw e
+        } catch (e: PtpException) {
+            recordImportFailure(handle, transferState, e)
+            Timber.w(e, "Importing object 0x%08x failed", handle)
+            ImportOutcome.NOT_READY
+        } catch (e: Exception) {
+            recordImportFailure(handle, transferState, e)
+            Timber.e(e, "Importing object 0x%08x failed unexpectedly", handle)
+            ImportOutcome.NOT_READY
+        }
+    }
+
+    private data class ImportTransferProgress(
+        val ext: String,
+        val formatCode: Int,
+        val totalBytes: Long,
+        var transferredBytes: Long = 0L
+    )
+
+    private fun recordImportFailure(handle: Int, progress: ImportTransferProgress?, error: Throwable) {
+        val fields = linkedMapOf<String, Any?>("handle" to "0x%08x".format(Locale.US, handle))
+        if (progress != null) {
+            fields["format"] = "0x%04x".format(Locale.US, progress.formatCode)
+            fields["ext"] = progress.ext
+            fields["transferred_bytes"] = progress.transferredBytes
+            fields["total_bytes"] = progress.totalBytes
+        }
+        diagnosticSink.record(tag = "sync", event = "import_failed", fields = fields, error = error)
     }
 
     /**
@@ -325,7 +449,10 @@ internal class CameraSyncEngine(
      * @return [ImportOutcome.IMPORTED] when the object is on disk, or when it is a folder
      *   nothing needs downloading from
      */
-    private suspend fun importObject(handle: Int): ImportOutcome {
+    private suspend fun importObject(
+        handle: Int,
+        onProgressState: (ImportTransferProgress) -> Unit = {}
+    ): ImportOutcome {
         val directory = downloadDirectory() ?: return ImportOutcome.NO_DESTINATION
         val info = camera.objectInfo(handle) ?: return ImportOutcome.NOT_READY
         if (info.isFolder) {
@@ -338,14 +465,53 @@ internal class CameraSyncEngine(
         val name = DownloadNaming.sanitize(info.filename) ?: DownloadNaming.generatedName(random)
         val target = DownloadNaming.uniqueFile(directory, name)
         val startedAt = System.currentTimeMillis()
+        val ext = diagnosticSink.sanitizer.sanitizeExtension(info.filename)
+        val progress = ImportTransferProgress(ext = ext, formatCode = info.formatCode, totalBytes = info.sizeBytes)
+        onProgressState(progress)
+        diagnosticSink.record(
+            tag = "sync",
+            event = "import_start",
+            fields = linkedMapOf(
+                "handle" to "0x%08x".format(Locale.US, handle),
+                "format" to "0x%04x".format(Locale.US, info.formatCode),
+                "ext" to ext,
+                "bytes" to info.sizeBytes
+            )
+        )
         val completed = camera.download(handle, target) { transferred, total ->
+            progress.transferredBytes = transferred.toLong()
+            // Progress ticks are intentionally excluded from diagnostic logs to preserve the 512 KB budget.
             transferListener?.onFileTransfer(handle, total, transferred)
         }
+        val durationMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
         if (!completed) {
+            diagnosticSink.record(
+                tag = "sync",
+                event = "import_refused",
+                fields = linkedMapOf(
+                    "handle" to "0x%08x".format(Locale.US, handle),
+                    "format" to "0x%04x".format(Locale.US, info.formatCode),
+                    "ext" to ext,
+                    "bytes" to info.sizeBytes,
+                    "ms" to durationMs
+                )
+            )
             Timber.w("Camera refused object 0x%08x", handle)
             return ImportOutcome.NOT_READY
         }
-        downloadedListener?.onFileDownloaded(handle, target, System.currentTimeMillis() - startedAt)
+        diagnosticSink.record(
+            tag = "sync",
+            event = "import_done",
+            fields = linkedMapOf(
+                "handle" to "0x%08x".format(Locale.US, handle),
+                "format" to "0x%04x".format(Locale.US, info.formatCode),
+                "ext" to ext,
+                "bytes" to info.sizeBytes,
+                "protected" to info.isProtected,
+                "ms" to durationMs
+            )
+        )
+        downloadedListener?.onFileDownloaded(handle, target, durationMs)
         return ImportOutcome.IMPORTED
     }
 
