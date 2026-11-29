@@ -31,9 +31,12 @@ import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
+import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.settings.DisplaySettings
 import cn.devcxl.photosync.editor.settings.EditorRenderSettings
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.vision.DefaultRawDenoiseEngine
+import cn.devcxl.photosync.editor.vision.RawDenoiseFailure
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
@@ -64,11 +67,13 @@ class EditorActivity : AppCompatActivity(),
     private lateinit var exportCoordinator: EditorExportCoordinator
     private lateinit var portraitHost: EditorPortraitHost
     private lateinit var renderCoordinator: EditorRenderCoordinator
+    private lateinit var rawDenoiseCoordinator: EditorRawDenoiseCoordinator
     private lateinit var gestureHost: EditorGestureHost
     private lateinit var aiTools: EditorAiToolHost
     private val modelImport = EditorModelImportLauncher(this)
     private val renderer = EditorGlRenderer()
     private lateinit var renderSettings: EditorRenderSettings
+    private lateinit var editorSettings: EditorSettings
     private lateinit var undoController: EditorUndoController
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lutStore by lazy { CubeLutStore(filesDir) }
@@ -87,7 +92,8 @@ class EditorActivity : AppCompatActivity(),
         applyScreenOnPolicy()
         // One coherent settings snapshot per editor session: preview resolution, quality and undo
         // depth all take effect now and stay stable for the lifetime of this activity.
-        renderSettings = EditorRenderSettings.from(EditorSettings(this))
+        editorSettings = EditorSettings(this)
+        renderSettings = EditorRenderSettings.from(editorSettings)
         undoController = EditorUndoController(maxDepth = renderSettings.undoDepth)
 
         photoId = intent.getLongExtra(EXTRA_PHOTO_ID, 0L)
@@ -137,6 +143,7 @@ class EditorActivity : AppCompatActivity(),
             onStateChanged = { graph ->
                 mainHandler.removeCallbacks(settleFullQualityRunnable)
                 renderCoordinator.applyHistoryGraph(graph)
+                if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.refresh(graph)
             }
         )
         saveCoordinator = EditorSaveCoordinator(
@@ -185,6 +192,64 @@ class EditorActivity : AppCompatActivity(),
             panelProvider = { panel },
             overlaySyncProvider = { overlaySync }
         )
+        rawDenoiseCoordinator = EditorRawDenoiseCoordinator(
+            sourcePath = sourcePath,
+            scope = lifecycleScope,
+            engine = DefaultRawDenoiseEngine(
+                filesDir = filesDir,
+                tier = editorSettings.resolveMemoryTier(this)
+            ),
+            host = rawDenoiseHost,
+            proxyMaxEdgePx = previewSession.proxyMaxEdgePx,
+            measuredTileMs = { tier, specKey ->
+                editorSettings.getMeasuredRawDenoiseTileMs(tier, specKey)
+            },
+            recordTileMs = { tier, specKey, ms ->
+                editorSettings.setMeasuredRawDenoiseTileMs(tier, specKey, ms)
+            }
+        )
+    }
+
+    /** Same-process UI host of [EditorRawDenoiseCoordinator]; strings stay here, not in the cache. */
+    private val rawDenoiseHost = object : EditorRawDenoiseCoordinator.Host {
+        override fun linearSource(): EditorSource.LinearRawSource? =
+            previewSession.untouchedSource as? EditorSource.LinearRawSource
+
+        override fun applyDenoisedSource(source: EditorSource.LinearRawSource?, graph: EditGraph) {
+            previewSession.setDenoisedBase(source, graph)
+            renderCoordinator.renderCurrentGraph(useProxy = false)
+        }
+
+        override fun showProgress(label: CharSequence, percent: Int) =
+            aiTools.showRawDenoiseProgress(label, percent)
+
+        override fun updateProgress(label: CharSequence, percent: Int) =
+            aiTools.updateRawDenoiseProgress(label, percent)
+
+        override fun hideProgress() = aiTools.hideRawDenoiseProgress()
+
+        override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
+            if (etaMillis != null && etaMillis > 0L) {
+                getString(
+                    R.string.editor_raw_denoise_progress_eta,
+                    completed,
+                    total,
+                    (etaMillis / 1_000L).coerceAtLeast(1L)
+                )
+            } else {
+                getString(R.string.editor_raw_denoise_progress, completed, total)
+            }
+
+        override fun onDenoiseFailed(reason: RawDenoiseFailure) {
+            if (reason == RawDenoiseFailure.CANCELLED) return
+            Toast.makeText(
+                this@EditorActivity,
+                R.string.editor_raw_denoise_failed,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        override fun currentGraph(): EditGraph = undoController.currentGraph
     }
 
     private fun initGestureHost() {
@@ -220,7 +285,8 @@ class EditorActivity : AppCompatActivity(),
             onRepaintRequested = { binding.glSurfaceView.requestRender() },
             launchImport = modelImport::launch,
             panelProvider = { panel },
-            onPreviewGraph = renderCoordinator::renderTransientGraph
+            onPreviewGraph = renderCoordinator::renderTransientGraph,
+            onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() }
         )
         EditorSyncPhotoPill(
             binding = binding,
@@ -261,6 +327,7 @@ class EditorActivity : AppCompatActivity(),
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(settleFullQualityRunnable)
+        if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
         ActivePhotoEditRegistry.release(photoId)
         canvas.detachOverlays()
@@ -298,6 +365,7 @@ class EditorActivity : AppCompatActivity(),
     override fun onGraphEdited(graph: EditGraph, parameterKey: EditParameterKey) {
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         renderCoordinator.renderCurrentGraph(useProxy = true)
+        rawDenoiseCoordinator.refresh(graph)
         mainHandler.postDelayed(settleFullQualityRunnable, SETTLE_DELAY_MS)
     }
 
@@ -305,6 +373,7 @@ class EditorActivity : AppCompatActivity(),
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         renderCoordinator.renderCurrentGraph(useProxy = false)
         renderCoordinator.updateHistoryButtons()
+        rawDenoiseCoordinator.refresh(graph)
         if (parameterKey == EditParameterKey.PRESET) {
             aiTools.ensureSubjectMaskForPreset(graph)
             aiTools.ensureSkyMaskForPreset(graph)
@@ -351,6 +420,18 @@ class EditorActivity : AppCompatActivity(),
     override fun skyHasSky(): Boolean = aiTools.skyHasSky()
 
     override fun isCloudToolAvailable(): Boolean = aiTools.isCloudEnabled()
+
+    override fun isLinearRawSource(): Boolean = previewSession.untouchedSource?.isLinear == true
+
+    override fun effectiveRawDenoiseIso(): Float? =
+        (previewSession.untouchedSource as? EditorSource.LinearRawSource)?.full?.effectiveIso
+
+    override fun isRawDenoiseModelInstalled(): Boolean = aiTools.isRawDenoiseModelInstalled()
+
+    override fun requestRawDenoiseModel(onReady: () -> Unit) = aiTools.requestRawDenoiseModel(onReady)
+
+    override fun defaultRawDenoiseStrength(): Int = editorSettings.aiRawDenoiseStrength
+
     override fun onPreviewDragStarted() = gestureHost.onDragStarted()
     override fun onPreviewDragFinished() = gestureHost.onDragFinished()
     override fun onLiquifyMeshChanged() = gestureHost.onLiquifyMeshChanged()
@@ -424,6 +505,7 @@ class EditorActivity : AppCompatActivity(),
             renderCoordinator.updateHistoryButtons()
             aiTools.restoreSubject(loaded.graph)
             aiTools.restoreSky(loaded.graph)
+            rawDenoiseCoordinator.onSourceLoaded(loaded.graph)
         }
     }
 

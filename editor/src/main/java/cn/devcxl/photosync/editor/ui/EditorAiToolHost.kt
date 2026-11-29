@@ -55,7 +55,8 @@ internal class EditorAiToolHost(
     onRepaintRequested: () -> Unit,
     launchImport: ((InputStream) -> Unit) -> Unit,
     private val panelProvider: () -> EditorPanelController,
-    private val onPreviewGraph: (EditGraph) -> Unit
+    private val onPreviewGraph: (EditGraph) -> Unit,
+    private val onRawDenoiseCancel: () -> Unit = {}
 ) {
 
     private val inferenceBar = AiInferenceBarController(
@@ -79,6 +80,7 @@ internal class EditorAiToolHost(
     private lateinit var skyController: EditorSkyController
     private lateinit var inpaintTools: EditorInpaintToolHost
     private lateinit var cloud: EditorCloudController
+    private lateinit var rawDenoiseInstaller: RawDenoiseModelInstaller
     private val warpProvider = EditorInpaintWarpProvider(
         undoController = undoController,
         liquifySession = liquifySession,
@@ -87,6 +89,13 @@ internal class EditorAiToolHost(
     private var cloudEnabled = false
 
     init {
+        rawDenoiseInstaller = RawDenoiseModelInstaller(
+            context = context,
+            filesDir = filesDir,
+            scope = scope,
+            inferenceBar = inferenceBar,
+            onImportRequested = { launchImport(::importRawDenoiseModel) }
+        )
         subjectController = EditorSubjectController(
             context = context,
             filesDir = filesDir,
@@ -228,11 +237,35 @@ internal class EditorAiToolHost(
         }
     }
 
+    /** Shows the shared inference bar for the RAW-denoise run. */
+    fun showRawDenoiseProgress(label: CharSequence, percent: Int) {
+        inferenceBar.show(label, percent)
+    }
+
+    /** Updates the shared inference bar for the RAW-denoise run. */
+    fun updateRawDenoiseProgress(label: CharSequence, percent: Int) {
+        inferenceBar.updateLabel(label)
+        inferenceBar.updateProgress(percent)
+    }
+
+    /** Hides the shared inference bar after the RAW-denoise run finished. */
+    fun hideRawDenoiseProgress() = inferenceBar.dismiss()
+
+    /** True when the pinned TreeNet Light artifact passed its install check. */
+    fun isRawDenoiseModelInstalled(): Boolean = rawDenoiseInstaller.isInstalled()
+
+    /** Shows the shared install sheet; [onReady] runs after a verified install. */
+    fun requestRawDenoiseModel(onReady: () -> Unit) = rawDenoiseInstaller.requestInstall(onReady)
+
+    /** Imports a SAF-selected `.onnx` file and enables the pending RAW-denoise request. */
+    fun importRawDenoiseModel(input: InputStream) = rawDenoiseInstaller.import(input)
+
     /** Cancels every AI job and drops the listeners; the shared ORT session stays alive. */
     fun release() {
         binding.subjectPanel.root.gradingListener = null
         cloud.release()
         inferenceBar.dismiss()
+        rawDenoiseInstaller.cancel()
         inpaintTools.release()
         subjectController.release()
         skyController.cancel()
@@ -246,6 +279,8 @@ internal class EditorAiToolHost(
     }
 
     private fun cancelAiJobs() {
+        onRawDenoiseCancel()
+        rawDenoiseInstaller.cancel()
         inpaintTools.brush.cancelInference()
         inpaintTools.cancelInstall()
         subjectController.cancel()

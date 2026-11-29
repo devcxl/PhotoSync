@@ -1,32 +1,33 @@
 package cn.devcxl.photosync.activity
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
+
+import timber.log.Timber
 
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.ActivitySettingsBinding
+import cn.devcxl.photosync.databinding.ItemSettingsCategoryBinding
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
-import cn.devcxl.photosync.editor.settings.AiIdleRelease
-import cn.devcxl.photosync.editor.settings.AiTierOverride
 import cn.devcxl.photosync.editor.settings.EditorSettings
-import cn.devcxl.photosync.editor.settings.InpaintQualityMode
-import cn.devcxl.photosync.editor.settings.PreviewMaxEdge
+import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
+import cn.devcxl.photosync.editor.vision.OnnxRuntimeInfo
 
 /**
- * Unified settings hub, organised into the six user-intent groups from the S1 spec.
+ * Level-one settings hub: six entry rows, one per user-intent group.
  *
- * This activity keeps the group cards and the enum/range pickers; storage accounting, library
- * management and the read-only diagnostics live in [SettingsStorageSection] and
- * [SettingsDiagnosticsSection]. Every value only selects runtime defaults or policies: nothing here
- * changes `EditGraph` semantics or the pixels a bake produces.
+ * The hub is a pure index. It renders the six [SettingsHubEntry] rows, computes each one-line summary
+ * from preferences, package metadata and constants only, and opens either a [SettingsCategoryActivity]
+ * page or — for "cloud enhancement" — the existing [CloudSettingsActivity]. It holds **no** settings
+ * writes and registers **no** SAF import launcher, so there is exactly one page that can change a
+ * given key (ADR 0014).
  *
- * Switches are re-read in [onResume] so a change made on the settings page is reflected both here and
- * in the gallery/editor without restarting the process.
+ * Opening the hub does zero disk IO: no folder measurement and no model probe happen here, and
+ * [onResume] only recomputes the six summaries, which is a handful of `SharedPreferences` reads.
  */
 class SettingsActivity : AppCompatActivity() {
 
@@ -34,16 +35,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var editorSettings: EditorSettings
     private lateinit var appSettings: AppSettings
     private lateinit var cloudStore: CloudProviderConfigStore
-    private lateinit var storageSection: SettingsStorageSection
-    private lateinit var diagnosticsSection: SettingsDiagnosticsSection
-
-    private val lutImportLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { storageSection.importLut(it) } }
-
-    private val skyImportLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { storageSection.importSky(it) } }
+    private val rows = LinkedHashMap<SettingsHubEntry, ItemSettingsCategoryBinding>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,234 +44,117 @@ class SettingsActivity : AppCompatActivity() {
         editorSettings = EditorSettings(this)
         appSettings = AppSettings(this)
         cloudStore = CloudProviderConfigStore(this)
-        storageSection = SettingsStorageSection(
-            activity = this,
-            binding = binding,
-            onLutImportRequested = { lutImportLauncher.launch(arrayOf("*/*")) },
-            onSkyImportRequested = { skyImportLauncher.launch(arrayOf("image/*")) }
-        )
-        diagnosticsSection = SettingsDiagnosticsSection(this, binding, editorSettings, appSettings)
 
         binding.settingsBackButton.setOnClickListener { finish() }
-        bindTetherGroup()
-        bindEditorGroup()
-        bindAiGroup()
-        bindCloudGroup()
-        storageSection.bind()
-        diagnosticsSection.refresh()
+        inflateRows()
+        refreshSummaries()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshCloudStatus()
-        bindTetherGroup()
-        bindAiGroup()
-        storageSection.refresh()
-        diagnosticsSection.refresh()
+        refreshSummaries()
     }
 
-    private fun bindTetherGroup() {
-        bindSwitch(binding.settingsAutoFollowSwitch, appSettings.autoFollowEnabled) { checked ->
-            appSettings.autoFollowEnabled = checked
-            refreshEffectiveSummary()
-        }
-        bindSwitch(binding.settingsDeleteOnCameraSwitch, appSettings.deleteOnCamera) { checked ->
-            appSettings.deleteOnCamera = checked
-            refreshEffectiveSummary()
-        }
-        bindSwitch(binding.settingsKeepScreenOnSwitch, appSettings.keepScreenOn) { checked ->
-            appSettings.keepScreenOn = checked
-            refreshEffectiveSummary()
-        }
-        bindSwitch(binding.settingsLivePresetEnabledSwitch, appSettings.livePresetEnabled) {
-            appSettings.livePresetEnabled = it
-            refreshEffectiveSummary()
+    private fun inflateRows() {
+        SettingsHubEntry.entries.forEach { entry ->
+            val row = ItemSettingsCategoryBinding.inflate(
+                layoutInflater,
+                binding.settingsCategoriesContainer,
+                true
+            )
+            row.settingsCategoryIcon.setImageResource(entry.iconRes)
+            row.settingsCategoryTitle.setText(entry.titleRes)
+            row.root.setOnClickListener { open(entry) }
+            rows[entry] = row
         }
     }
 
-    private fun bindEditorGroup() {
-        refreshEditorValues()
-        binding.settingsPreviewResolutionRow.setOnClickListener { choosePreviewMaxEdge() }
-        binding.settingsExportQualityRow.setOnClickListener { chooseExportQuality() }
-        binding.settingsUndoDepthRow.setOnClickListener { chooseUndoDepth() }
+    private fun refreshSummaries() {
+        rows.forEach { (entry, row) -> row.settingsCategorySummary.text = summary(entry) }
     }
 
-    private fun bindAiGroup() {
-        refreshAiValues()
-        binding.settingsAiModelsRow.setOnClickListener {
-            startActivity(Intent(this, AiModelSettingsActivity::class.java))
-        }
-        binding.settingsTierOverrideRow.setOnClickListener { chooseTierOverride() }
-        binding.settingsIntraThreadsRow.setOnClickListener { chooseIntraThreads() }
-        binding.settingsIdleReleaseRow.setOnClickListener { chooseIdleRelease() }
-        binding.settingsInpaintModeRow.setOnClickListener { chooseInpaintMode() }
-        binding.settingsInpaintBrushRow.setOnClickListener { chooseInpaintBrush() }
-        bindSwitch(binding.settingsLivePresetApplyAiSwitch, appSettings.livePresetApplyAi) {
-            appSettings.livePresetApplyAi = it
-            refreshEffectiveSummary()
-        }
-    }
+    private fun summary(entry: SettingsHubEntry): String = when (entry) {
+        SettingsHubEntry.TETHER -> getString(
+            R.string.settings_hub_tether_summary,
+            SettingsOptionLabels.onOff(this, appSettings.autoFollowEnabled),
+            SettingsOptionLabels.onOff(this, appSettings.deleteOnCamera),
+            SettingsOptionLabels.onOff(this, appSettings.keepScreenOn)
+        )
 
-    private fun bindCloudGroup() {
-        refreshCloudStatus()
-        binding.settingsCloudEntryRow.setOnClickListener {
-            startActivity(Intent(this, CloudSettingsActivity::class.java))
-        }
-    }
+        SettingsHubEntry.EDITOR -> getString(
+            R.string.settings_hub_editor_summary,
+            editorSettings.previewMaxEdge.maxEdgePx,
+            editorSettings.exportJpegQuality,
+            editorSettings.undoDepth
+        )
 
-    private fun refreshCloudStatus() {
-        binding.settingsCloudStatusValue.setText(
+        SettingsHubEntry.AI -> aiSummary()
+
+        SettingsHubEntry.CLOUD -> getString(
             if (cloudStore.isCloudEnabled()) {
                 R.string.settings_cloud_enabled
             } else {
                 R.string.settings_cloud_disabled
             }
         )
+
+        SettingsHubEntry.STORAGE -> getString(R.string.settings_hub_storage_summary)
+
+        SettingsHubEntry.ABOUT -> getString(
+            R.string.settings_hub_about_summary,
+            versionName(),
+            OnnxRuntimeInfo.VERSION
+        )
     }
 
-    private fun refreshEditorValues() {
-        binding.settingsPreviewResolutionValue.text =
-            getString(R.string.settings_value_px, editorSettings.previewMaxEdge.maxEdgePx)
-        binding.settingsExportQualityValue.text =
-            getString(R.string.settings_value_number, editorSettings.exportJpegQuality)
-        binding.settingsUndoDepthValue.text =
-            getString(R.string.settings_value_number, editorSettings.undoDepth)
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.settings_about_version_unknown)
+    } catch (error: PackageManager.NameNotFoundException) {
+        Timber.w(error, "Package info unavailable for the settings hub summary")
+        getString(R.string.settings_about_version_unknown)
     }
 
-    private fun refreshAiValues() {
-        binding.settingsTierOverrideValue.text =
-            SettingsOptionLabels.tierOverride(this, editorSettings.tierOverride)
-        binding.settingsIntraThreadsValue.text =
-            getString(R.string.settings_value_number, editorSettings.intraOpThreads)
-        binding.settingsIdleReleaseValue.text =
+    /**
+     * Base AI summary plus the RAW-denoise segment when the export mode is not off.
+     *
+     * Everything here is a `SharedPreferences` read: the hub never asks whether the model file
+     * exists, because that answer belongs to the AI page (ADR 0014 decision 2).
+     */
+    private fun aiSummary(): String {
+        val base = getString(
+            R.string.settings_hub_ai_summary,
+            SettingsOptionLabels.tierOverride(this, editorSettings.tierOverride),
+            editorSettings.intraOpThreads,
             SettingsOptionLabels.idleRelease(this, editorSettings.idleRelease)
-        binding.settingsInpaintModeValue.text =
-            SettingsOptionLabels.inpaintMode(this, editorSettings.inpaintDefaultMode)
-        binding.settingsInpaintBrushValue.text =
-            getString(R.string.settings_value_px, editorSettings.inpaintBrushPx)
+        )
+        val denoise = rawDenoiseSummary() ?: return base
+        return getString(R.string.settings_hub_ai_append_denoise, base, denoise)
     }
 
-    private fun choosePreviewMaxEdge() {
-        val options = PreviewMaxEdge.entries
-        SettingsControlDialogs.showChoice(
-            this,
-            titleRes = R.string.settings_preview_resolution,
-            labels = options.map { getString(R.string.settings_value_px, it.maxEdgePx) },
-            selectedIndex = options.indexOf(editorSettings.previewMaxEdge)
-        ) { index ->
-            editorSettings.previewMaxEdge = options[index]
-            refreshEditorValues()
-            refreshEffectiveSummary()
+    /** One-line RAW denoise summary, or `null` when the export path is off. */
+    private fun rawDenoiseSummary(): String? {
+        val strength = editorSettings.aiRawDenoiseStrength
+        return when (editorSettings.aiRawDenoiseExportMode) {
+            RawDenoiseExportMode.OFF -> null
+            RawDenoiseExportMode.AUTO_HIGH_ISO -> getString(
+                R.string.settings_hub_ai_denoise_auto,
+                editorSettings.aiRawDenoiseIsoThreshold.iso,
+                strength
+            )
+            RawDenoiseExportMode.ALWAYS -> getString(
+                R.string.settings_hub_ai_denoise_always,
+                strength
+            )
         }
     }
 
-    private fun chooseExportQuality() {
-        SettingsControlDialogs.showRange(
-            this,
-            titleRes = R.string.settings_export_quality,
-            range = EditorSettings.MIN_EXPORT_JPEG_QUALITY..EditorSettings.MAX_EXPORT_JPEG_QUALITY,
-            current = editorSettings.exportJpegQuality,
-            formatter = { getString(R.string.settings_value_number, it) }
-        ) { value ->
-            editorSettings.exportJpegQuality = value
-            refreshEditorValues()
-            refreshEffectiveSummary()
+    private fun open(entry: SettingsHubEntry) {
+        val category = entry.category
+        if (category == null) {
+            startActivity(Intent(this, CloudSettingsActivity::class.java))
+        } else {
+            startActivity(SettingsCategoryActivity.intentFor(this, category))
         }
-    }
-
-    private fun chooseUndoDepth() {
-        SettingsControlDialogs.showRange(
-            this,
-            titleRes = R.string.settings_undo_depth,
-            range = EditorSettings.MIN_UNDO_DEPTH..EditorSettings.MAX_UNDO_DEPTH,
-            current = editorSettings.undoDepth,
-            formatter = { getString(R.string.settings_value_number, it) }
-        ) { value ->
-            editorSettings.undoDepth = value
-            refreshEditorValues()
-            refreshEffectiveSummary()
-        }
-    }
-
-    private fun chooseTierOverride() {
-        val options = AiTierOverride.entries
-        SettingsControlDialogs.showChoice(
-            this,
-            titleRes = R.string.settings_tier_override,
-            labels = options.map { SettingsOptionLabels.tierOverride(this, it) },
-            selectedIndex = options.indexOf(editorSettings.tierOverride)
-        ) { index ->
-            editorSettings.tierOverride = options[index]
-            refreshAiValues()
-            refreshEffectiveSummary()
-        }
-    }
-
-    private fun chooseIntraThreads() {
-        SettingsControlDialogs.showRange(
-            this,
-            titleRes = R.string.settings_intra_threads,
-            range = EditorSettings.MIN_INTRA_OP_THREADS..EditorSettings.MAX_INTRA_OP_THREADS,
-            current = editorSettings.intraOpThreads,
-            formatter = { getString(R.string.settings_value_number, it) }
-        ) { value ->
-            editorSettings.intraOpThreads = value
-            refreshAiValues()
-            refreshEffectiveSummary()
-        }
-    }
-
-    private fun chooseIdleRelease() {
-        val options = AiIdleRelease.entries
-        SettingsControlDialogs.showChoice(
-            this,
-            titleRes = R.string.settings_idle_release,
-            labels = options.map { SettingsOptionLabels.idleRelease(this, it) },
-            selectedIndex = options.indexOf(editorSettings.idleRelease)
-        ) { index ->
-            editorSettings.idleRelease = options[index]
-            refreshAiValues()
-            refreshEffectiveSummary()
-        }
-    }
-
-    private fun chooseInpaintMode() {
-        val options = InpaintQualityMode.entries
-        SettingsControlDialogs.showChoice(
-            this,
-            titleRes = R.string.settings_inpaint_mode,
-            labels = options.map { SettingsOptionLabels.inpaintMode(this, it) },
-            selectedIndex = options.indexOf(editorSettings.inpaintDefaultMode)
-        ) { index ->
-            editorSettings.inpaintDefaultMode = options[index]
-            refreshAiValues()
-            refreshEffectiveSummary()
-        }
-    }
-
-    private fun chooseInpaintBrush() {
-        SettingsControlDialogs.showRange(
-            this,
-            titleRes = R.string.settings_inpaint_brush,
-            range = EditorSettings.MIN_INPAINT_BRUSH_PX..EditorSettings.MAX_INPAINT_BRUSH_PX,
-            current = editorSettings.inpaintBrushPx,
-            formatter = { getString(R.string.settings_value_px, it) }
-        ) { value ->
-            editorSettings.inpaintBrushPx = value
-            refreshAiValues()
-            refreshEffectiveSummary()
-        }
-    }
-
-    private fun refreshEffectiveSummary() {
-        diagnosticsSection.refresh()
-    }
-
-    private fun bindSwitch(view: SwitchCompat, checked: Boolean, onChange: (Boolean) -> Unit) {
-        // The listener is detached while restoring the stored value so a programmatic `isChecked`
-        // can never write a value back during onResume.
-        view.setOnCheckedChangeListener(null)
-        view.isChecked = checked
-        view.setOnCheckedChangeListener { _, value -> onChange(value) }
     }
 }

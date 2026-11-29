@@ -16,6 +16,8 @@
     <string name="ai_models_model_modnet_desc">512×512 FP32 · portrait subject mask for bokeh and transparent export</string>
     <string name="ai_models_model_migan">MI-GAN smart erase</string>
     <string name="ai_models_model_migan_desc">512×512 generator-only · content-aware fill for brushed areas (P2)</string>
+    <string name="ai_models_model_treenet">RAW denoise (TreeNet Light)</string>
+    <string name="ai_models_model_treenet_desc">Linear-light RAW denoise, 1.4 MB, conditioned on ISO</string>
     <string name="ai_models_model_unknown">Unknown model</string>
     <string name="ai_models_meta">Size: %1$s · Version: %2$s</string>
     <string name="ai_models_license">License: %1$s</string>

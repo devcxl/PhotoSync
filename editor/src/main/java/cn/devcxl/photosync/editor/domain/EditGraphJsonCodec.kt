@@ -49,6 +49,8 @@ object EditGraphJsonCodec {
         encodeSky(sb, clean.sky)
         sb.append(',')
         encodeCloudLayer(sb, clean.cloudLayer)
+        sb.append(',')
+        encodeRawDenoise(sb, clean.rawDenoise)
         sb.append('}')
         return sb.toString()
     }
@@ -257,6 +259,15 @@ object EditGraphJsonCodec {
         sb.append("\"featherPx\":").append(fmt(layer.featherPx)).append(',')
         sb.append("\"geometryDigest\":").append(quote(layer.geometryDigest)).append(',')
         sb.append("\"providerTag\":").append(quote(layer.providerTag)).append('}')
+    }
+
+    private fun encodeRawDenoise(sb: StringBuilder, ops: RawDenoiseOps) {
+        sb.append("\"rawDenoise\":{")
+        sb.append("\"enabled\":").append(ops.enabled).append(',')
+        sb.append("\"strength\":").append(ops.strength).append(',')
+        sb.append("\"isoOverride\":").append(ops.isoOverride?.toString() ?: "null").append(',')
+        sb.append("\"modelId\":").append(quote(ops.modelId))
+        sb.append('}')
     }
 
     private fun fmt(value: Float): String =

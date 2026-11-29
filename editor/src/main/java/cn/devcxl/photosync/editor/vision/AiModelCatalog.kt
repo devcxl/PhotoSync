@@ -146,6 +146,45 @@ object AiModelCatalog {
     )
 
     /**
+     * TreeNet Light, the linear RAW denoiser (spec §6.1).
+     *
+     * A 1,510,483-byte FP16 ONNX graph from the RawForge project: input `input` (`[1,3,H,W]` linear
+     * Rec.2020) plus `cond` (`[1,1]`, ISO conditioning), output `output` in the same space. The
+     * model clips its own output to `[0,1]`, which is why the engine guards the headroom at the
+     * source instead of trusting the graph.
+     *
+     * Every mirror serves byte-identical bytes: the four sources were fully downloaded on
+     * 2026-11-29 and all matched the pinned size and SHA-256 (`082612f3…c9bf78`). The first two are
+     * the upstream HuggingFace space plus its in-country mirror; the last two are the `AyedaOk`
+     * republish, which is the same file. `variantHint` stays `null`: [InpaintVariant] describes
+     * MI-GAN execution shapes and has nothing to do with denoising.
+     *
+     * License note: the upstream `rymuelle/RawForge` repository is MIT, while the
+     * `agriggio/smart-onnx-models` model card declares Apache-2.0 for the whole repository (it also
+     * hosts SAM2 and Big-LaMa). The two declarations disagree; see `TD-6` and
+     * `THIRD_PARTY_NOTICES.md`.
+     */
+    val RAW_DENOISE_TREENET_LIGHT = AiModelSpec(
+        id = "treenet-denoise-light",
+        version = "1",
+        fileName = "treenet_light_v1.onnx",
+        mirrorUrls = listOf(
+            "https://huggingface.co/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx",
+            "https://hf-mirror.com/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx",
+            "https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/" +
+                "rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx",
+            "https://hf-mirror.com/AyedaOk/rawlab-models/resolve/main/models/" +
+                "rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx"
+        ),
+        byteSize = 1_510_483L,
+        sha256 = "082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78",
+        license = AiModelLicense(
+            name = "MIT",
+            url = "https://github.com/rymuelle/RawForge/blob/main/LICENSE"
+        )
+    )
+
+    /**
      * Legacy generator-only MI-GAN export, kept for recognition only.
      *
      * The artifact was never published on a release, so this entry has no mirrors and never appears
@@ -181,7 +220,11 @@ object AiModelCatalog {
         get() = MI_GAN_PIPELINE
 
     /** Every model the AI settings page lists, in display order. */
-    val onDemandModels: List<AiModelSpec> = listOf(MODNET_PORTRAIT, MI_GAN_PIPELINE)
+    val onDemandModels: List<AiModelSpec> = listOf(
+        MODNET_PORTRAIT,
+        MI_GAN_PIPELINE,
+        RAW_DENOISE_TREENET_LIGHT
+    )
 
     /**
      * Every pinned entry, including the read-only legacy generator pin.

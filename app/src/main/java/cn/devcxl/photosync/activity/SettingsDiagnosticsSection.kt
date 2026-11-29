@@ -15,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -22,9 +23,10 @@ import timber.log.Timber
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.StorageUsageReporter
 import cn.devcxl.photosync.data.settings.AppSettings
-import cn.devcxl.photosync.databinding.ActivitySettingsBinding
+import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
 import cn.devcxl.photosync.editor.settings.AiTierOverride
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.settings.EditorSettingsSnapshot
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
 import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
@@ -45,19 +47,27 @@ import cn.devcxl.photosync.editor.render.GlCapabilityReport
  */
 internal class SettingsDiagnosticsSection(
     private val activity: AppCompatActivity,
-    private val binding: ActivitySettingsBinding,
+    private val binding: SettingsGroupAboutBinding,
     private val editorSettings: EditorSettings,
     private val appSettings: AppSettings,
     private val downloadManager: AiModelDownloadManager =
         AiModelDownloadManager(File(activity.filesDir, AiModelCatalog.MODELS_DIR_NAME)),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = activity.lifecycleScope
-) {
+) : SettingsSection {
+
+    private var snapshotJob: Job? = null
 
     /** Repaints the static facts and starts the model snapshot; safe to call from `onResume`. */
-    fun refresh() {
+    override fun refresh() {
         renderStaticFacts()
         refreshModels()
+    }
+
+    /** Cancels the pending model snapshot so its repaint cannot outlive the page. */
+    override fun release() {
+        snapshotJob?.cancel()
+        snapshotJob = null
     }
 
     private fun renderStaticFacts() {
@@ -71,7 +81,8 @@ internal class SettingsDiagnosticsSection(
     }
 
     private fun refreshModels() {
-        scope.launch {
+        snapshotJob?.cancel()
+        snapshotJob = scope.launch {
             val snapshot = withContext(ioDispatcher) { AiModelUsageSnapshot.load(downloadManager) }
             renderModels(snapshot)
         }
@@ -272,6 +283,7 @@ internal class SettingsDiagnosticsSection(
         )
         binding.settingsAboutEffectiveBrush.text =
             activity.getString(R.string.settings_effective_brush, editor.inpaintBrushPx)
+        renderEffectiveRawDenoise(editor)
         binding.settingsAboutEffectiveTether.text = activity.getString(
             R.string.settings_effective_tether,
             SettingsOptionLabels.onOff(activity, app.autoFollowEnabled),
@@ -287,6 +299,22 @@ internal class SettingsDiagnosticsSection(
             R.string.settings_effective_live_preset,
             SettingsOptionLabels.onOff(activity, app.livePresetEnabled),
             SettingsOptionLabels.onOff(activity, app.livePresetApplyAi)
+        )
+    }
+
+    /** Renders the three RAW direct-export denoise facts of the effective-settings block. */
+    private fun renderEffectiveRawDenoise(editor: EditorSettingsSnapshot) {
+        binding.settingsAboutEffectiveRawDenoiseMode.text = activity.getString(
+            R.string.settings_effective_raw_denoise_mode,
+            SettingsOptionLabels.rawDenoiseExportMode(activity, editor.rawDenoiseExportMode)
+        )
+        binding.settingsAboutEffectiveRawDenoiseIso.text = activity.getString(
+            R.string.settings_effective_raw_denoise_iso,
+            SettingsOptionLabels.rawDenoiseIsoThreshold(activity, editor.rawDenoiseIsoThreshold)
+        )
+        binding.settingsAboutEffectiveRawDenoiseStrength.text = activity.getString(
+            R.string.settings_effective_raw_denoise_strength,
+            editor.rawDenoiseStrength
         )
     }
 

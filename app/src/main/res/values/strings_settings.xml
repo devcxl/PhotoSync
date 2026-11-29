@@ -16,6 +16,16 @@
     <string name="settings_group_storage">存储与缓存</string>
     <string name="settings_group_about">关于与诊断</string>
 
+    <!-- Settings hub summaries: preferences and constants only, never a disk measurement -->
+    <string name="settings_hub_tether_summary">自动跳转 %1$s · 删除联动 %2$s · 常亮 %3$s</string>
+    <string name="settings_hub_editor_summary">%1$d px · Q%2$d · 撤销 %3$d</string>
+    <string name="settings_hub_ai_summary">档位 %1$s · 线程 %2$d · 闲置 %3$s</string>
+    <string name="settings_hub_ai_append_denoise">%1$s · %2$s</string>
+    <string name="settings_hub_ai_denoise_auto">RAW 降噪 高感自动 ≥%1$d · %2$d%%</string>
+    <string name="settings_hub_ai_denoise_always">RAW 降噪 始终开启 · %1$d%%</string>
+    <string name="settings_hub_storage_summary">进入后统计占用</string>
+    <string name="settings_hub_about_summary">v%1$s · ORT %2$s</string>
+
     <!-- Tethering and gallery -->
     <string name="settings_auto_follow">新照片自动跳转</string>
     <string name="settings_auto_follow_hint">相机新照片入库后自动切到最新一张；正在放大查看时不会打扰。</string>
@@ -54,13 +64,21 @@
     <string name="settings_live_preset_apply_ai">联机预设套用 AI 参数</string>
     <string name="settings_live_preset_apply_ai_hint">决定入库预处理是否携带主体与天空参数；关闭可缩短同步后的等待。</string>
 
-    <!-- Cloud -->
-    <string name="settings_cloud_status">云端总开关</string>
-    <string name="settings_cloud_status_hint">只读镜像，切换请进入云端配置；密钥与状态必须同源。</string>
+    <!-- RAW direct export AI denoise (spec §7.1) -->
+    <string name="settings_raw_denoise_group">RAW 直出 AI 降噪</string>
+    <string name="settings_raw_denoise_mode">直出降噪模式</string>
+    <string name="settings_raw_denoise_mode_hint">关闭不运行推理；高感自动只对达到门槛的照片生效；始终开启不按 ISO 跳过。</string>
+    <string name="settings_raw_denoise_iso">高感自动门槛</string>
+    <string name="settings_raw_denoise_iso_hint">仅高感自动模式生效；低于门槛的照片直接按原方式导出，不运行 AI 推理。</string>
+    <string name="settings_raw_denoise_strength">默认降噪强度</string>
+    <string name="settings_raw_denoise_strength_hint">范围 0–100，步进 5；0 等同关闭，不触发推理。</string>
+    <string name="settings_raw_denoise_model">降噪模型（TreeNet Light）</string>
+    <string name="settings_raw_denoise_model_missing">模型未安装（点击下载）</string>
+    <string name="settings_raw_denoise_model_installed">已安装 · 校验通过</string>
+
+    <!-- Cloud: read-only enable mirror on the settings hub; the cloud page owns the switch -->
     <string name="settings_cloud_enabled">已开启</string>
     <string name="settings_cloud_disabled">已关闭（默认）</string>
-    <string name="settings_cloud_entry">云端配置</string>
-    <string name="settings_cloud_entry_hint">配置档 · 连接测试 · ComfyUI 工作流导入。</string>
 
     <!-- Storage and cache -->
     <string name="settings_storage_models">模型</string>
@@ -145,6 +163,9 @@
     <string name="settings_effective_undo">撤销深度 %1$d 步 · 推理线程 %2$d</string>
     <string name="settings_effective_ai">闲置释放 %1$s · 消除默认档 %2$s</string>
     <string name="settings_effective_brush">消除默认笔刷 %1$d px</string>
+    <string name="settings_effective_raw_denoise_mode">RAW 降噪模式 %1$s</string>
+    <string name="settings_effective_raw_denoise_iso">RAW 降噪高感门槛 %1$s</string>
+    <string name="settings_effective_raw_denoise_strength">RAW 降噪默认强度 %1$d%%</string>
     <string name="settings_effective_tether">自动跳转 %1$s · 相机删除联动 %2$s · 屏幕常亮 %3$s</string>
 
     <!-- Shared value formatting -->
@@ -159,4 +180,9 @@
     <string name="settings_value_px">%1$d px</string>
     <string name="settings_value_fine">精细</string>
     <string name="settings_value_fast">快速</string>
+    <string name="settings_value_denoise_off">关闭</string>
+    <string name="settings_value_denoise_auto">高感自动</string>
+    <string name="settings_value_denoise_always">始终开启</string>
+    <string name="settings_value_iso">ISO %1$d</string>
+    <string name="settings_value_percent">%1$d%%</string>
 </resources>

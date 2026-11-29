@@ -90,6 +90,21 @@ internal class EditorPanelController(
 
         /** True when the current segmentation found a usable sky area. */
         fun skyHasSky(): Boolean
+
+        /** True when the canvas source is a 16-bit linear RAW buffer. */
+        fun isLinearRawSource(): Boolean
+
+        /** `effectiveIso` of the current linear source, for the automatic ISO label. */
+        fun effectiveRawDenoiseIso(): Float?
+
+        /** True when the pinned TreeNet Light artifact is installed. */
+        fun isRawDenoiseModelInstalled(): Boolean
+
+        /** Shows the shared install sheet; [onReady] runs after a verified install. */
+        fun requestRawDenoiseModel(onReady: () -> Unit)
+
+        /** Default strength of a newly enabled RAW-denoise switch. */
+        fun defaultRawDenoiseStrength(): Int
     }
 
     var currentGroup: EditorGroup = EditorGroup.TONE
@@ -161,6 +176,25 @@ internal class EditorPanelController(
             override fun onSubjectColorRequested(argb: Int) = host.onSubjectColorRequested(argb)
         }
     )
+    private val rawDenoisePanels = RawDenoisePanelBinder(
+        context = context,
+        binding = binding.rawDenoisePanel,
+        undoController = undoController,
+        defaultStrength = host::defaultRawDenoiseStrength,
+        host = object : RawDenoisePanelBinder.Host {
+            override fun isLinearRawSource(): Boolean = host.isLinearRawSource()
+            override fun isRawDenoiseModelInstalled(): Boolean = host.isRawDenoiseModelInstalled()
+            override fun requestRawDenoiseModel(onReady: () -> Unit) =
+                host.requestRawDenoiseModel(onReady)
+
+            override fun effectiveIso(): Float? = host.effectiveRawDenoiseIso()
+            override fun onRawDenoiseEdited(graph: EditGraph, key: EditParameterKey) =
+                handleSubPanelEdited(graph, key)
+
+            override fun onRawDenoiseCommitted(graph: EditGraph, key: EditParameterKey) =
+                handleSubPanelCommitted(graph, key)
+        }
+    )
     private val presetPanels = PresetPanelBinder(
         context = context,
         binding = binding,
@@ -213,6 +247,7 @@ internal class EditorPanelController(
         portraitPanels.showFor(null)
         subjectPanels.setVisible(false)
         skyPanels.setVisible(false)
+        rawDenoisePanels.setVisible(false)
         binding.inpaintPanelView.visibility = View.GONE
         cloudPanelVisible = false
         applyCloudPanelVisibility()
@@ -233,6 +268,7 @@ internal class EditorPanelController(
         portraitPanels.refresh(graph)
         subjectPanels.refresh(graph)
         skyPanels.refresh(graph.sky)
+        rawDenoisePanels.refresh(graph)
         presetPanels.refresh(graph)
         rotateFlipPanel.refresh(graph)
         refreshHeaderReadout(graph)
@@ -358,6 +394,7 @@ internal class EditorPanelController(
         portraitPanels.showFor(null)
         subjectPanels.setVisible(false)
         skyPanels.setVisible(false)
+        rawDenoisePanels.setVisible(false)
         binding.inpaintPanelView.visibility = View.GONE
         cloudPanelVisible = false
         applyCloudPanelVisibility()
@@ -414,6 +451,7 @@ internal class EditorPanelController(
         portraitPanels.showFor(spec.controlStyle)
         subjectPanels.setVisible(spec.controlStyle == EditorControlStyle.SUBJECT)
         skyPanels.setVisible(spec.controlStyle == EditorControlStyle.SKY)
+        rawDenoisePanels.setVisible(spec.controlStyle == EditorControlStyle.RAW_DENOISE)
         binding.inpaintPanelView.visibility =
             if (spec.controlStyle == EditorControlStyle.INPAINT) View.VISIBLE else View.GONE
         presetPanels.setVisible(spec.controlStyle == EditorControlStyle.PRESET)

@@ -252,4 +252,25 @@
     <string name="editor_preset_builtin_warm_sunset">Warm Sunset</string>
     <string name="editor_preset_builtin_cool_nordic">Cool Nordic</string>
     <string name="editor_preset_builtin_mono_silver">Silver Mono</string>
+
+    <!-- RAW AI denoise -->
+    <string name="editor_tool_ai_raw_denoise">RAW Denoise</string>
+    <string name="editor_tool_ai_raw_denoise_modified">RAW Denoise •</string>
+    <string name="editor_raw_denoise_panel_title">Linear-light RAW denoise · TreeNet Light</string>
+    <string name="editor_raw_denoise_enable">Enable AI denoise</string>
+    <string name="editor_raw_denoise_strength">Strength</string>
+    <string name="editor_raw_denoise_iso_auto">Auto</string>
+    <string name="editor_raw_denoise_iso_auto_fmt">Auto (ISO %1$d)</string>
+    <string name="editor_raw_denoise_iso_manual">Manual</string>
+    <string name="editor_raw_denoise_model_status">Model: %1$s · %2$.1f MB · %3$s</string>
+    <string name="editor_raw_denoise_model_installed">installed</string>
+    <string name="editor_raw_denoise_model_missing">not installed</string>
+    <string name="editor_raw_denoise_raw_only">RAW photos only; use Detail noise reduction for JPEG</string>
+    <string name="editor_raw_denoise_progress">RAW denoise %1$d/%2$d</string>
+    <string name="editor_raw_denoise_progress_eta">RAW denoise %1$d/%2$d · about %3$d s</string>
+    <string name="editor_raw_denoise_failed">RAW denoise did not finish; the original is kept</string>
+    <string name="editor_value_raw_denoise_modified">Enabled</string>
+    <string name="editor_raw_denoise_strength_value">%1$d%%</string>
+    <string name="editor_raw_denoise_iso_value">ISO %1$d</string>
+    <string name="editor_raw_denoise_model_name">TreeNet Light</string>
 </resources>

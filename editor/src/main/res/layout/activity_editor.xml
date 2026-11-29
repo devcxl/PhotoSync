@@ -339,6 +339,10 @@
             android:id="@+id/skyPanel"
             layout="@layout/editor_sky_panel" />
 
+        <include
+            android:id="@+id/rawDenoisePanel"
+            layout="@layout/editor_raw_denoise_panel" />
+
         <cn.devcxl.photosync.editor.ui.widgets.InpaintPanelView
             android:id="@+id/inpaintPanelView"
             android:layout_width="match_parent"

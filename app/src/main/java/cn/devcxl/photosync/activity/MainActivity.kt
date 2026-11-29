@@ -50,8 +50,13 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.SimpleItemAnimator
 import androidx.viewpager2.widget.ViewPager2
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -83,10 +88,21 @@ import cn.devcxl.photosync.editor.export.BakeResult
 import cn.devcxl.photosync.editor.export.ExifCopier
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.EditorActivity
+import cn.devcxl.photosync.editor.vision.AiModelCatalog
+import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
+import cn.devcxl.photosync.editor.vision.RawDenoiseResult
+import cn.devcxl.photosync.editor.vision.RawDenoiseSpec
+import cn.devcxl.photosync.editor.vision.RawDenoiser
+import cn.devcxl.photosync.export.CameraDefaultJpegEncoder
+import cn.devcxl.photosync.export.DenoiseRawExportPipeline
 import cn.devcxl.photosync.export.MediaStoreGallerySink
+import cn.devcxl.photosync.export.RawExportDenoiseSettings
+import cn.devcxl.photosync.export.RawExportOutcome
+import cn.devcxl.photosync.export.RawExportRequest
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
 import cn.devcxl.photosync.ptp.manager.cameraDeleteBlockedBy
 import cn.devcxl.photosync.utils.ExtensionUtils
+import cn.devcxl.photosync.wrapper.LinearRawBuffer
 import cn.devcxl.photosync.wrapper.RawWrapper
 
 class MainActivity : AppCompatActivity() {
@@ -104,6 +120,34 @@ class MainActivity : AppCompatActivity() {
 
     /** Typed editor/AI settings, read for the export quality of the gallery's RAW save path. */
     private val editorSettings by lazy { EditorSettings(this) }
+
+    /** Verified model files; the installed check is a file-size test, never a model load. */
+    private val rawDenoiseModels by lazy {
+        AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
+    }
+
+    /** Process-wide denoiser, sharing the single ORT session with the editor. */
+    private val rawDenoiser by lazy {
+        RawDenoiser(
+            sessionManager = (application as App).ortSessionManager,
+            models = rawDenoiseModels
+        )
+    }
+
+    /** Direct RAW export pipeline: linear decode, optional AI denoise, streaming JPEG + EXIF. */
+    private val rawDenoisePipeline by lazy {
+        DenoiseRawExportPipeline(
+            gallery = gallerySink,
+            decodeLinear = { path -> RawWrapper.decodeToLinearRgba16F(path, 0) },
+            denoise = ::denoiseRawBuffer,
+            encoder = CameraDefaultJpegEncoder(),
+            exifMetadata = { path -> RawWrapper.extractExifMetadata(path) },
+            ioDispatcher = rawExportDispatcher
+        )
+    }
+
+    /** The in-flight original-export job, cancelled by the progress overlay's cancel action. */
+    private var exportJob: Job? = null
 
     companion object {
         private const val REQ_WRITE_STORAGE = 2001
@@ -978,7 +1022,16 @@ class MainActivity : AppCompatActivity() {
             filmstripCollapsed = !filmstripCollapsed
             updateFilmstripCollapseState()
         }
+        binding.exportProgressCancel.setOnClickListener { cancelActiveExport() }
         updateAutoFollowAppearance()
+    }
+
+    /** Cancels the in-flight original export; the overlay is dismissed by the job's own finally. */
+    private fun cancelActiveExport() {
+        val job = exportJob ?: return
+        if (!job.isActive) return
+        binding.exportProgressCancel.isEnabled = false
+        job.cancel()
     }
 
     private fun onConnectButtonClick() {
@@ -1472,7 +1525,8 @@ class MainActivity : AppCompatActivity() {
         active: Boolean,
         showOverlay: Boolean = false,
         titleRes: Int = R.string.export_progress_baking_title,
-        subtitle: String = ""
+        subtitle: String = "",
+        cancellable: Boolean = false
     ) {
         binding.exportButton.isEnabled = !active
         binding.exportButton.setImageDrawable(
@@ -1484,15 +1538,46 @@ class MainActivity : AppCompatActivity() {
         if (active && showOverlay) {
             binding.exportProgressTitle.setText(titleRes)
             binding.exportProgressSubtitle.text = subtitle
+            binding.exportProgressBar.isIndeterminate = true
+            binding.exportProgressBar.progress = 0
+            binding.exportProgressCancel.visibility = if (cancellable) View.VISIBLE else View.GONE
+            binding.exportProgressCancel.isEnabled = true
             overlay.alpha = 0f
             overlay.visibility = View.VISIBLE
             overlay.animate().alpha(1f).setDuration(EXPORT_OVERLAY_FADE_MS).withEndAction(null).start()
         } else if (overlay.visibility == View.VISIBLE) {
+            binding.exportProgressCancel.visibility = View.GONE
             overlay.animate()
                 .alpha(0f)
                 .setDuration(EXPORT_OVERLAY_FADE_MS)
                 .withEndAction { overlay.visibility = View.GONE }
                 .start()
+        }
+    }
+
+    /**
+     * Paints the RAW denoise phase percentage into the existing export overlay.
+     *
+     * Called from the pipeline dispatcher, so the repaint is marshalled to the main thread.
+     */
+    private fun updateRawExportProgress(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        mainHandler.post {
+            if (binding.exportProgressOverlay.visibility != View.VISIBLE) return@post
+            binding.exportProgressBar.isIndeterminate = false
+            binding.exportProgressBar.progress = clamped
+            binding.exportProgressSubtitle.text =
+                getString(R.string.export_progress_denoise_detail, clamped)
+        }
+    }
+
+    /** Switches the overlay back to the indeterminate legacy decode after a fallback. */
+    private fun resetExportProgressToLegacy(displayName: String) {
+        mainHandler.post {
+            if (binding.exportProgressOverlay.visibility != View.VISIBLE) return@post
+            binding.exportProgressBar.isIndeterminate = true
+            binding.exportProgressBar.progress = 0
+            binding.exportProgressSubtitle.text = displayName
         }
     }
 
@@ -1553,13 +1638,17 @@ class MainActivity : AppCompatActivity() {
             active = true,
             showOverlay = isRaw,
             titleRes = R.string.export_progress_original_title,
-            subtitle = displayEntityName
+            subtitle = displayEntityName,
+            cancellable = isRaw
         )
-        lifecycleScope.launch(Dispatchers.IO) {
+        exportJob = lifecycleScope.launch(Dispatchers.IO) {
             try {
                 exportOriginalInBackground(entity)
+            } catch (cancel: CancellationException) {
+                Timber.i("Original export was cancelled by the user")
+                throw cancel
             } finally {
-                withContext(Dispatchers.Main) {
+                withContext(NonCancellable + Dispatchers.Main) {
                     setExportProgressState(active = false)
                 }
             }
@@ -1577,9 +1666,12 @@ class MainActivity : AppCompatActivity() {
         val ext = ExtensionUtils.fileExtension(path)
         val displayName = makeOutputName(entity.name, "_export")
         val saved = exportOriginalUri(path, ext, displayName)
+        currentCoroutineContext().ensureActive()
         if (saved != null) {
             try {
                 dao.updateUriString(entity.id, saved.toString())
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (e: Exception) {
                 Timber.w(e, "Failed to persist exported uriString for photo id=%d", entity.id)
             }
@@ -1600,26 +1692,90 @@ class MainActivity : AppCompatActivity() {
             ExtensionUtils.isRawExtension(ext) -> exportOriginalRawUri(path, displayName)
             else -> null
         }
+    } catch (cancel: CancellationException) {
+        throw cancel
     } catch (e: Exception) {
         Timber.e(e, "exportOriginalUri: save failed")
         null
     }
 
+    /**
+     * Exports one RAW photo through AI denoise when the gate allows it, then falls back to the
+     * legacy eight-bit path without blocking the export (spec §7.2–§7.4).
+     */
     private suspend fun exportOriginalRawUri(path: String, displayName: String): Uri? {
+        val request = RawExportRequest(
+            path = path,
+            displayName = displayName,
+            settings = RawExportDenoiseSettings(
+                mode = editorSettings.aiRawDenoiseExportMode,
+                isoThreshold = editorSettings.aiRawDenoiseIsoThreshold,
+                strength = editorSettings.aiRawDenoiseStrength,
+                jpegQuality = editorSettings.exportJpegQuality
+            ),
+            modelInstalled = rawDenoiseModels.isInstalled(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT),
+            deviceTier = editorSettings.resolveMemoryTier(this)
+        )
+        return when (val outcome = rawDenoisePipeline.export(request, ::updateRawExportProgress)) {
+            is RawExportOutcome.Saved -> outcome.uri
+            is RawExportOutcome.Legacy -> {
+                if (outcome.showModelHint) {
+                    showInlineFeedback(getString(R.string.export_progress_denoise_model_hint))
+                }
+                resetExportProgressToLegacy(displayName)
+                exportLegacyRawUri(path, displayName)
+            }
+        }
+    }
+
+    /** The pre-AI RAW export: decode one 8-bit bitmap and save it with shooting EXIF. */
+    private suspend fun exportLegacyRawUri(path: String, displayName: String): Uri? {
         val cachedBmp = fullBitmapCache.get(path)
         val bmp = cachedBmp ?: withContext(rawExportDispatcher) {
             try {
                 RawWrapper.decodeToBitmap(path)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (e: Exception) {
-                Timber.w(e, "RAW decode failed for path=%s, falling back to null", path)
+                Timber.w(e, "RAW decode failed, falling back to null")
                 null
             }
         }
         return try {
+            currentCoroutineContext().ensureActive()
             bmp?.let { saveBitmapToGallery(it, displayName, rawSourcePath = path) }
         } finally {
             if (cachedBmp == null) bmp?.recycle()
         }
+    }
+
+    /**
+     * Runs the process-wide denoiser on `Dispatchers.Default` and persists the measured per-tile
+     * time of the successful run, which is the only source of the ETA shown by the AI pages.
+     */
+    private suspend fun denoiseRawBuffer(
+        source: LinearRawBuffer,
+        strength: Int,
+        spec: RawDenoiseSpec,
+        onProgress: (completedTiles: Int, tileCount: Int) -> Unit
+    ): RawDenoiseResult {
+        val result = withContext(Dispatchers.Default) {
+            rawDenoiser.run(
+                source = source,
+                strength = strength,
+                denoiseSpec = spec,
+                onProgress = onProgress
+            )
+        }
+        if (result is RawDenoiseResult.Success && result.tiles > 0 && result.elapsedMs > 0L) {
+            val tier = editorSettings.resolveMemoryTier(this)
+            editorSettings.setMeasuredRawDenoiseTileMs(
+                tier,
+                spec.tier.name,
+                result.elapsedMs / result.tiles
+            )
+        }
+        return result
     }
 
     @Suppress("DEPRECATION")

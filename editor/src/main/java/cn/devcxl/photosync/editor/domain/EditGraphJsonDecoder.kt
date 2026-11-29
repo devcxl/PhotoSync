@@ -26,7 +26,8 @@ internal object EditGraphJsonDecoder {
             subject = decodeSubject(root.obj("subject")),
             inpaint = decodeInpaint(root.list("inpaint")),
             sky = decodeSky(root.obj("sky")),
-            cloudLayer = decodeCloudLayer(root.obj("cloudLayer"))
+            cloudLayer = decodeCloudLayer(root.obj("cloudLayer")),
+            rawDenoise = decodeRawDenoise(root.obj("rawDenoise"))
         )
         return EditValidator.sanitize(raw)
     }
@@ -291,6 +292,17 @@ internal object EditGraphJsonDecoder {
             featherPx = m.float("featherPx", 0.0f),
             geometryDigest = m.str("geometryDigest") ?: "",
             providerTag = m.str("providerTag") ?: ""
+        )
+    }
+
+    /** Missing group means a v1/v2 document that never enabled RAW denoise. */
+    private fun decodeRawDenoise(m: Map<*, *>?): RawDenoiseOps {
+        if (m == null) return RawDenoiseOps()
+        return RawDenoiseOps(
+            enabled = m.bool("enabled", false),
+            strength = m.int("strength", RawDenoiseOps.DEFAULT_STRENGTH),
+            isoOverride = (m["isoOverride"] as? Number)?.toInt(),
+            modelId = m.str("modelId") ?: ""
         )
     }
 
