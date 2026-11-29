@@ -470,6 +470,52 @@ class SettingsCategoryActivityTest {
     }
 
     @Test
+    fun shouldShareSanitizedZipViaFileProviderAndCleanStaleTempFiles_whenShareClicked() {
+        val shareDir = File(context.cacheDir, "ptp_diag_share").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val stale = File(shareDir, "stale-old-report.zip").apply { writeText("old") }
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagShareButton).performClick()
+
+        var chooser: Intent? = null
+        awaitCondition {
+            chooser = shadowOf(activity).nextStartedActivity
+            chooser != null
+        }
+        assertEquals(Intent.ACTION_CHOOSER, chooser?.action)
+        @Suppress("DEPRECATION")
+        val target = chooser?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertNotNull("Chooser must wrap an ACTION_SEND intent", target)
+        assertEquals(Intent.ACTION_SEND, target?.action)
+        assertEquals("application/zip", target?.type)
+        assertTrue(
+            "Share intent must grant read URI permission",
+            ((target?.flags ?: 0) and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+        )
+        @Suppress("DEPRECATION")
+        val uri = target?.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+        assertNotNull("Share intent must carry EXTRA_STREAM URI", uri)
+        assertEquals("${context.packageName}.ptp_diag_fileprovider", uri?.authority)
+        assertFalse("Stale temporary zip must be removed before sharing", stale.exists())
+
+        val generatedFiles = shareDir.listFiles().orEmpty().filter { it.name.endsWith(".zip") }
+        assertEquals("Exactly one fresh share zip should exist", 1, generatedFiles.size)
+        val entries = linkedMapOf<String, String>()
+        java.util.zip.ZipInputStream(generatedFiles.single().inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+            }
+        }
+        assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
+        shareDir.deleteRecursively()
+    }
+
+    @Test
     fun shouldStayUnexported_whenRegisteredInTheManifest() {
         val info = context.packageManager.getActivityInfo(
             ComponentName(context, SettingsCategoryActivity::class.java),

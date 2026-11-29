@@ -140,6 +140,9 @@
     <string name="settings_about_network_title">Network permission notes</string>
     <string name="settings_about_ptp_diag_title">USB/PTP connection diagnostics</string>
     <string name="settings_about_ptp_diag_save">Save .zip</string>
+    <string name="settings_about_ptp_diag_share">Share</string>
+    <string name="settings_about_ptp_diag_share_chooser">Share USB/PTP diagnostic report</string>
+    <string name="settings_about_ptp_diag_share_no_app">No app available to share archives; use Save .zip instead</string>
     <string name="settings_about_ptp_diag_privacy_hint">Sanitized before write: excludes raw serial numbers, photo filenames, card labels and local paths. Exports live environment and mounted USB topology even with no history.</string>
     <string name="settings_about_ptp_diag_saved">Diagnostic report saved</string>
     <string name="settings_about_ptp_diag_export_failed">Could not export the diagnostic report; try again later</string>

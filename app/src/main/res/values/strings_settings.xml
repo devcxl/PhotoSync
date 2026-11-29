@@ -140,6 +140,9 @@
     <string name="settings_about_network_title">联网权限说明</string>
     <string name="settings_about_ptp_diag_title">USB/PTP 连接诊断</string>
     <string name="settings_about_ptp_diag_save">另存为 .zip</string>
+    <string name="settings_about_ptp_diag_share">分享</string>
+    <string name="settings_about_ptp_diag_share_chooser">分享 USB/PTP 诊断报告</string>
+    <string name="settings_about_ptp_diag_share_no_app">未找到可接收压缩包的应用，请使用「另存为」</string>
     <string name="settings_about_ptp_diag_privacy_hint">已自动脱敏：不含机身序列号明文、照片文件名、SD 卡卷标与本地路径；暂无历史记录时仍会附带当前环境与已挂载 USB 拓扑。</string>
     <string name="settings_about_ptp_diag_saved">诊断报告已保存</string>
     <string name="settings_about_ptp_diag_export_failed">导出诊断报告失败，请稍后重试</string>

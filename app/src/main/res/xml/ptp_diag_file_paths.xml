@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Exposes only the ephemeral USB/PTP diagnostic report share directory inside cacheDir. -->
+    <cache-path name="ptp_diag_share" path="ptp_diag_share/"/>
+</paths>
