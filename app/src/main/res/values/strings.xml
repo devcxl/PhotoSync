@@ -125,4 +125,7 @@
     <string name="export_progress_baking_detail">正在全分辨率渲染并写入系统相册，请稍候…</string>
     <string name="export_progress_baking_detail_named">%1$s · 全分辨率渲染中…</string>
     <string name="export_progress_original_title">正在导出原图</string>
+    <string name="export_progress_denoise_detail">AI 降噪导出 · %1$d%%</string>
+    <string name="export_progress_cancel">取消</string>
+    <string name="export_progress_denoise_model_hint">AI 降噪模型未安装，已按原方式导出；可在 设置 › AI 工具 › AI 模型管理 下载</string>
 </resources>

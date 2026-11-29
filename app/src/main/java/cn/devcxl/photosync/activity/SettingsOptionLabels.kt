@@ -6,6 +6,8 @@ import cn.devcxl.photosync.R
 import cn.devcxl.photosync.editor.settings.AiIdleRelease
 import cn.devcxl.photosync.editor.settings.AiTierOverride
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
+import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
+import cn.devcxl.photosync.editor.settings.RawDenoiseIsoThreshold
 
 /** Localized one-line labels of the settings option enums, shared by values and pickers. */
 internal object SettingsOptionLabels {
@@ -36,4 +38,18 @@ internal object SettingsOptionLabels {
     /** On/off label of a boolean switch value. */
     fun onOff(context: Context, value: Boolean): String =
         context.getString(if (value) R.string.settings_value_on else R.string.settings_value_off)
+
+    /** Label of the main-screen RAW export denoise mode. */
+    fun rawDenoiseExportMode(context: Context, value: RawDenoiseExportMode): String =
+        context.getString(
+            when (value) {
+                RawDenoiseExportMode.OFF -> R.string.settings_value_denoise_off
+                RawDenoiseExportMode.AUTO_HIGH_ISO -> R.string.settings_value_denoise_auto
+                RawDenoiseExportMode.ALWAYS -> R.string.settings_value_denoise_always
+            }
+        )
+
+    /** Label of the auto-high-ISO threshold, e.g. `ISO 1600`. */
+    fun rawDenoiseIsoThreshold(context: Context, value: RawDenoiseIsoThreshold): String =
+        context.getString(R.string.settings_value_iso, value.iso)
 }

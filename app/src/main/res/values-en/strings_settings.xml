@@ -20,6 +20,9 @@
     <string name="settings_hub_tether_summary">Auto-advance %1$s · Delete link %2$s · Screen-on %3$s</string>
     <string name="settings_hub_editor_summary">%1$d px · Q%2$d · Undo %3$d</string>
     <string name="settings_hub_ai_summary">Tier %1$s · Threads %2$d · Idle %3$s</string>
+    <string name="settings_hub_ai_append_denoise">%1$s · %2$s</string>
+    <string name="settings_hub_ai_denoise_auto">RAW denoise Auto ≥%1$d · %2$d%%</string>
+    <string name="settings_hub_ai_denoise_always">RAW denoise Always · %1$d%%</string>
     <string name="settings_hub_storage_summary">Usage measured after opening</string>
     <string name="settings_hub_about_summary">v%1$s · ORT %2$s</string>
 
@@ -60,6 +63,18 @@
     <string name="settings_inpaint_brush_hint">In pixels, range 8–1200; applies when the inpaint panel next opens.</string>
     <string name="settings_live_preset_apply_ai">Apply AI parameters in live presets</string>
     <string name="settings_live_preset_apply_ai_hint">Controls whether ingest prep carries subject and sky parameters; off shortens the wait after a shot.</string>
+
+    <!-- RAW direct export AI denoise (spec §7.1) -->
+    <string name="settings_raw_denoise_group">RAW export AI denoise</string>
+    <string name="settings_raw_denoise_mode">Export denoise mode</string>
+    <string name="settings_raw_denoise_mode_hint">Off runs no inference; Auto high ISO only touches photos at or above the threshold; Always never skips by ISO.</string>
+    <string name="settings_raw_denoise_iso">Auto high-ISO threshold</string>
+    <string name="settings_raw_denoise_iso_hint">Only used by the Auto high ISO mode; photos below the threshold export the original way without inference.</string>
+    <string name="settings_raw_denoise_strength">Default denoise strength</string>
+    <string name="settings_raw_denoise_strength_hint">Range 0–100 in steps of 5; 0 means off and runs no inference.</string>
+    <string name="settings_raw_denoise_model">Denoise model (TreeNet Light)</string>
+    <string name="settings_raw_denoise_model_missing">Model not installed (tap to download)</string>
+    <string name="settings_raw_denoise_model_installed">Installed · verified</string>
 
     <!-- Cloud: read-only enable mirror on the settings hub; the cloud page owns the switch -->
     <string name="settings_cloud_enabled">Enabled</string>
@@ -148,6 +163,9 @@
     <string name="settings_effective_undo">Undo depth %1$d · threads %2$d</string>
     <string name="settings_effective_ai">Idle release %1$s · default inpaint %2$s</string>
     <string name="settings_effective_brush">Default inpaint brush %1$d px</string>
+    <string name="settings_effective_raw_denoise_mode">RAW denoise mode %1$s</string>
+    <string name="settings_effective_raw_denoise_iso">RAW denoise high-ISO threshold %1$s</string>
+    <string name="settings_effective_raw_denoise_strength">RAW denoise default strength %1$d%%</string>
     <string name="settings_effective_tether">Auto-advance %1$s · camera delete %2$s · screen on %3$s</string>
 
     <!-- Shared value formatting -->
@@ -162,4 +180,9 @@
     <string name="settings_value_px">%1$d px</string>
     <string name="settings_value_fine">Fine</string>
     <string name="settings_value_fast">Fast</string>
+    <string name="settings_value_denoise_off">Off</string>
+    <string name="settings_value_denoise_auto">Auto high ISO</string>
+    <string name="settings_value_denoise_always">Always</string>
+    <string name="settings_value_iso">ISO %1$d</string>
+    <string name="settings_value_percent">%1$d%%</string>
 </resources>

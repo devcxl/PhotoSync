@@ -269,6 +269,33 @@
         tools:text="消除默认笔刷 64 px"/>
 
     <TextView
+        android:id="@+id/settingsAboutEffectiveRawDenoiseMode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="RAW 降噪模式 高感自动"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveRawDenoiseIso"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="RAW 降噪高感门槛 ISO 1600"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveRawDenoiseStrength"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="RAW 降噪默认强度 70%"/>
+
+    <TextView
         android:id="@+id/settingsAboutEffectiveTether"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

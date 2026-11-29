@@ -1,6 +1,7 @@
 package cn.devcxl.photosync.activity
 
 import java.io.File
+import java.io.RandomAccessFile
 
 import android.app.Application
 import android.content.Context
@@ -30,7 +31,11 @@ import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.settings.PreviewMaxEdge
+import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
+import cn.devcxl.photosync.editor.settings.RawDenoiseIsoThreshold
 import cn.devcxl.photosync.editor.settings.SettingsStorage
+import cn.devcxl.photosync.editor.vision.AiModelCatalog
+import cn.devcxl.photosync.editor.vision.AiModelSpec
 
 /**
  * Seam under test: [SettingsActivity] as the level-one hub.
@@ -100,10 +105,14 @@ class SettingsActivityTest {
         )
         assertEquals(
             activity.getString(
-                R.string.settings_hub_ai_summary,
-                activity.getString(R.string.settings_value_auto),
-                2,
-                activity.getString(R.string.settings_value_seconds, 30)
+                R.string.settings_hub_ai_append_denoise,
+                activity.getString(
+                    R.string.settings_hub_ai_summary,
+                    activity.getString(R.string.settings_value_auto),
+                    2,
+                    activity.getString(R.string.settings_value_seconds, 30)
+                ),
+                activity.getString(R.string.settings_hub_ai_denoise_auto, 1600, 70)
             ),
             summary(activity, SettingsHubEntry.AI)
         )
@@ -183,6 +192,73 @@ class SettingsActivityTest {
                 started.getStringExtra(SettingsCategoryActivity.EXTRA_CATEGORY)
             )
         }
+    }
+
+    @Test
+    fun shouldAppendTheRawDenoiseSegmentOnly_whenTheExportModeIsNotOff() {
+        // The default AUTO_HIGH_ISO mode already appends the segment (threshold 1600, strength 70).
+        var activity = launch()
+        assertTrue(
+            "the default mode must append the RAW denoise segment",
+            summary(activity, SettingsHubEntry.AI).contains(
+                activity.getString(R.string.settings_hub_ai_denoise_auto, 1600, 70)
+            )
+        )
+
+        EditorSettings(context).apply {
+            aiRawDenoiseExportMode = RawDenoiseExportMode.OFF
+            aiRawDenoiseStrength = 25
+        }
+        activity = launch()
+        assertEquals(
+            "an off mode must keep the plain AI summary",
+            activity.getString(
+                R.string.settings_hub_ai_summary,
+                activity.getString(R.string.settings_value_auto),
+                2,
+                activity.getString(R.string.settings_value_seconds, 30)
+            ),
+            summary(activity, SettingsHubEntry.AI)
+        )
+        assertFalse(summary(activity, SettingsHubEntry.AI).contains("RAW"))
+
+        EditorSettings(context).apply {
+            aiRawDenoiseExportMode = RawDenoiseExportMode.ALWAYS
+            aiRawDenoiseIsoThreshold = RawDenoiseIsoThreshold.ISO_3200
+            aiRawDenoiseStrength = 55
+        }
+        activity = launch()
+        assertTrue(
+            "the always mode must show its own segment",
+            summary(activity, SettingsHubEntry.AI).endsWith(
+                activity.getString(R.string.settings_hub_ai_denoise_always, 55)
+            )
+        )
+    }
+
+    @Test
+    fun shouldKeepTheRawDenoiseSummaryFreeOfModelProbes_whenTheModelIsInstalled() {
+        writeModelFile(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT)
+        val activity = launch()
+
+        assertEquals(
+            "the hub summary must stay a pure preferences read",
+            activity.getString(
+                R.string.settings_hub_ai_append_denoise,
+                activity.getString(
+                    R.string.settings_hub_ai_summary,
+                    activity.getString(R.string.settings_value_auto),
+                    2,
+                    activity.getString(R.string.settings_value_seconds, 30)
+                ),
+                activity.getString(R.string.settings_hub_ai_denoise_auto, 1600, 70)
+            ),
+            summary(activity, SettingsHubEntry.AI)
+        )
+        assertFalse(
+            "the hub must hold no model download manager",
+            declaredCollaborators().any { it.endsWith("AiModelDownloadManager") }
+        )
     }
 
     @Test
@@ -304,5 +380,18 @@ class SettingsActivityTest {
             throw IllegalStateException("Could not create $parent")
         }
         file.writeBytes(ByteArray(bytes) { 1 })
+    }
+
+    /** Creates the pinned model file with its exact byte size so `isInstalled` would see it. */
+    private fun writeModelFile(spec: AiModelSpec) {
+        val file = File(
+            context.filesDir,
+            "${AiModelCatalog.MODELS_DIR_NAME}/${spec.id}/${spec.fileName}"
+        )
+        val parent = checkNotNull(file.parentFile) { "No parent for $file" }
+        if (!parent.isDirectory && !parent.mkdirs()) {
+            throw IllegalStateException("Could not create $parent")
+        }
+        RandomAccessFile(file, "rw").use { it.setLength(spec.byteSize) }
     }
 }
