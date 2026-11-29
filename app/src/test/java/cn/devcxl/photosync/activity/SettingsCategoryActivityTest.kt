@@ -420,6 +420,56 @@ class SettingsCategoryActivityTest {
     }
 
     @Test
+    fun shouldLaunchSafZipExport_whenSaveDiagnosticReportIsClicked() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        assertNotPlaceholder(activity, R.id.settingsAboutPtpDiagPrivacyHint)
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
+        idleMainLooper()
+
+        val requested = shadowOf(activity).nextStartedActivityForResult?.intent
+        assertNotNull("the diagnostic save button must open SAF CreateDocument", requested)
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, requested?.action)
+        assertEquals("application/zip", requested?.type)
+        val suggestedName = requested?.getStringExtra(Intent.EXTRA_TITLE).orEmpty()
+        assertTrue("default filename must end with .zip: $suggestedName", suggestedName.endsWith(".zip"))
+        assertTrue(
+            "default filename must carry photosync-ptp-diag prefix: $suggestedName",
+            suggestedName.startsWith("photosync-ptp-diag-")
+        )
+    }
+
+    @Test
+    fun shouldWriteValidSanitizedZipBundle_whenSafCreateDocumentReturnsTargetUri() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+        val outFile = File(context.cacheDir, "test-export-report.zip").apply { delete() }
+
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
+        idleMainLooper()
+        val started = shadowOf(activity).nextStartedActivityForResult
+        assertNotNull("CreateDocument request must be launched", started)
+        shadowOf(activity).receiveResult(
+            started!!.intent,
+            android.app.Activity.RESULT_OK,
+            Intent().setData(android.net.Uri.fromFile(outFile))
+        )
+
+        awaitCondition { outFile.isFile && outFile.length() > 0L }
+        val entries = linkedMapOf<String, String>()
+        java.util.zip.ZipInputStream(outFile.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+            }
+        }
+        assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
+        assertTrue(entries.getValue("environment.txt").contains("app_version="))
+        assertTrue(entries.getValue("ptp-log.txt").contains("No historical"))
+        outFile.delete()
+    }
+
+    @Test
     fun shouldStayUnexported_whenRegisteredInTheManifest() {
         val info = context.packageManager.getActivityInfo(
             ComponentName(context, SettingsCategoryActivity::class.java),

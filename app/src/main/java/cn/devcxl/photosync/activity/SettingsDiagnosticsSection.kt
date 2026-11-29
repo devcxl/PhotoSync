@@ -5,6 +5,7 @@ import java.io.File
 import android.Manifest
 import android.app.ActivityManager
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.TextView
 
 import androidx.appcompat.app.AppCompatActivity
@@ -50,6 +51,7 @@ internal class SettingsDiagnosticsSection(
     private val binding: SettingsGroupAboutBinding,
     private val editorSettings: EditorSettings,
     private val appSettings: AppSettings,
+    onSaveDiagnosticArchiveRequested: (suggestedFileName: String) -> Unit = {},
     private val downloadManager: AiModelDownloadManager =
         AiModelDownloadManager(File(activity.filesDir, AiModelCatalog.MODELS_DIR_NAME)),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -57,6 +59,19 @@ internal class SettingsDiagnosticsSection(
 ) : SettingsSection {
 
     private var snapshotJob: Job? = null
+    private val ptpDiagnostics = SettingsPtpDiagnosticsController(
+        activity = activity,
+        binding = binding,
+        appSettings = appSettings,
+        onSaveArchiveRequested = onSaveDiagnosticArchiveRequested,
+        ioDispatcher = ioDispatcher,
+        scope = scope
+    )
+
+    /** Exports the sanitized USB/PTP diagnostic `.zip` into the SAF document [uri]. */
+    fun exportDiagnosticArchive(uri: Uri) {
+        ptpDiagnostics.exportArchiveTo(uri)
+    }
 
     /** Repaints the static facts and starts the model snapshot; safe to call from `onResume`. */
     override fun refresh() {
@@ -64,10 +79,11 @@ internal class SettingsDiagnosticsSection(
         refreshModels()
     }
 
-    /** Cancels the pending model snapshot so its repaint cannot outlive the page. */
+    /** Cancels the pending model snapshot and export work so nothing outlives the page. */
     override fun release() {
         snapshotJob?.cancel()
         snapshotJob = null
+        ptpDiagnostics.release()
     }
 
     private fun renderStaticFacts() {

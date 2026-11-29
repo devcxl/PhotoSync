@@ -315,6 +315,15 @@ class SettingsActivityTest {
             summary(activity, SettingsHubEntry.STORAGE)
         )
         assertEquals(
+            "storage categories must remain the five user-managed folders",
+            5,
+            StorageCategory.entries.size
+        )
+        assertFalse(
+            "the hub must hold no diagnostic log collaborator",
+            declaredCollaborators().any { it.contains("Diagnostic") }
+        )
+        assertEquals(
             SettingsCategoryActivity::class.java.name,
             shadowOf(activity).nextStartedActivity.component?.className
         )

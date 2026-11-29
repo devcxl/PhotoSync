@@ -138,6 +138,11 @@
     <string name="settings_about_models_usage">Models use %1$s</string>
     <string name="settings_about_model_row">%1$s · %2$s · %3$s · %4$s</string>
     <string name="settings_about_network_title">Network permission notes</string>
+    <string name="settings_about_ptp_diag_title">USB/PTP connection diagnostics</string>
+    <string name="settings_about_ptp_diag_save">Save .zip</string>
+    <string name="settings_about_ptp_diag_privacy_hint">Sanitized before write: excludes raw serial numbers, photo filenames, card labels and local paths. Exports live environment and mounted USB topology even with no history.</string>
+    <string name="settings_about_ptp_diag_saved">Diagnostic report saved</string>
+    <string name="settings_about_ptp_diag_export_failed">Could not export the diagnostic report; try again later</string>
     <string name="settings_about_network_value">Requests %1$s (pulled in by the MediaPipe dependency, see TD-4). Used only when you explicitly download a model or enable cloud enhancement; everything else runs fully offline.</string>
     <string name="settings_about_network_none">No network permission requested; every feature runs offline.</string>
     <string name="settings_about_effective">Effective settings</string>

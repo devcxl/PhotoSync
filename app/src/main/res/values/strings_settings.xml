@@ -138,6 +138,11 @@
     <string name="settings_about_models_usage">模型占用 %1$s</string>
     <string name="settings_about_model_row">%1$s · %2$s · %3$s · %4$s</string>
     <string name="settings_about_network_title">联网权限说明</string>
+    <string name="settings_about_ptp_diag_title">USB/PTP 连接诊断</string>
+    <string name="settings_about_ptp_diag_save">另存为 .zip</string>
+    <string name="settings_about_ptp_diag_privacy_hint">已自动脱敏：不含机身序列号明文、照片文件名、SD 卡卷标与本地路径；暂无历史记录时仍会附带当前环境与已挂载 USB 拓扑。</string>
+    <string name="settings_about_ptp_diag_saved">诊断报告已保存</string>
+    <string name="settings_about_ptp_diag_export_failed">导出诊断报告失败，请稍后重试</string>
     <string name="settings_about_network_value">已申请 %1$s（由 MediaPipe 依赖引入，见 TD-4）。仅在你主动下载模型或启用云端增强时用于联网，其余功能完全离线运行。</string>
     <string name="settings_about_network_none">未申请网络权限；全部功能离线运行。</string>
     <string name="settings_about_effective">当前生效设置</string>

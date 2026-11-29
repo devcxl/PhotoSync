@@ -184,6 +184,46 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
+        android:text="@string/settings_about_ptp_diag_title"
+        android:textColor="@color/darkroom_text_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"/>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/settingsAboutPtpDiagSaveButton"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_glass_pill"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/settings_about_ptp_diag_save"
+            android:textAllCaps="false"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold"/>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/settingsAboutPtpDiagPrivacyHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="@string/settings_about_ptp_diag_privacy_hint"
+        android:textColor="@color/darkroom_text_muted"
+        android:textSize="11sp"/>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
         android:text="@string/settings_about_models"
         android:textColor="@color/darkroom_text_primary"
         android:textSize="14sp"
