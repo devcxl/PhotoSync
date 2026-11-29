@@ -1,6 +1,5 @@
 package cn.devcxl.photosync.activity
 
-import android.net.Uri
 import android.view.View
 import android.widget.Toast
 
@@ -11,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -18,92 +18,51 @@ import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.StorageCategory
 import cn.devcxl.photosync.data.StorageUsageReporter
 import cn.devcxl.photosync.data.StorageUsageSnapshot
-import cn.devcxl.photosync.databinding.ActivitySettingsBinding
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
-import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
-import cn.devcxl.photosync.editor.lut.CubeLutInfo
-import cn.devcxl.photosync.editor.lut.CubeLutStore
-import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.databinding.SettingsGroupStorageBinding
 
 /**
- * "Storage & cache" group: live usage of the five folders, per-category cleanup and the real LUT /
- * sky libraries.
+ * "Storage and cache" page: live usage of the five managed folders plus their cleanup actions.
+ *
+ * The binding is narrowed to this group, so the page can only touch the five category rows and the
+ * two clear buttons it inflated (ADR 0014 decision 4). Measurements run on [ioDispatcher]; the
+ * LUT and sky library dialogs moved to the pages that list the assets, so enumerating a store can
+ * never happen here.
  *
  * Cleanup never touches the `Room` database; the confirmation copy states exactly which files and
- * which edit effects are affected before anything is deleted. Measurements and library listings run
- * on [ioDispatcher] so a multi-gigabyte model folder never blocks the settings page.
+ * which edit effects are affected before anything is deleted.
  */
 internal class SettingsStorageSection(
     private val activity: AppCompatActivity,
-    private val binding: ActivitySettingsBinding,
-    private val onLutImportRequested: () -> Unit,
-    private val onSkyImportRequested: () -> Unit,
+    private val binding: SettingsGroupStorageBinding,
     private val reporter: StorageUsageReporter = StorageUsageReporter(activity.filesDir, activity.cacheDir),
-    private val lutStore: CubeLutStore = CubeLutStore(activity.filesDir),
-    private val skyStore: SkyCustomAssetStore = SkyCustomAssetStore(activity.filesDir),
-    private val editorSettings: EditorSettings = EditorSettings(activity),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope = activity.lifecycleScope
-) {
+) : SettingsSection {
 
-    private var activeLibraryDialog: AlertDialog? = null
+    private var measurement: Job? = null
 
-    /** SAF import path; the section only maps its outcome to a toast and a refresh. */
-    private val importer = SettingsAssetImporter(
-        activity = activity,
-        lutStore = lutStore,
-        skyStore = skyStore,
-        editorSettings = editorSettings,
-        onFinished = ::onImportFinished
-    )
-
-    /** Wires the five clear buttons, the one-key clear and both library entry rows. */
-    fun bind() {
+    init {
         bindClearButton(binding.settingsStorageModelsClearButton, StorageCategory.MODELS)
         bindClearButton(binding.settingsStorageAiEditsClearButton, StorageCategory.AI_EDITS)
         bindClearButton(binding.settingsStoragePreviewCacheClearButton, StorageCategory.PREVIEW_CACHE)
         bindClearButton(binding.settingsStorageLutClearButton, StorageCategory.LUTS)
         bindClearButton(binding.settingsStorageSkyClearButton, StorageCategory.SKY)
         binding.settingsStorageClearAllButton.setOnClickListener { confirmClearAll() }
-        binding.settingsLutLibraryRow.setOnClickListener { openLutLibrary() }
-        binding.settingsSkyAssetsRow.setOnClickListener { openSkyLibrary() }
-        refresh()
     }
 
-    /** Re-measures every category and repaints the group. */
-    fun refresh() {
-        scope.launch {
+    /** Re-measures every category and repaints the group; a newer resume supersedes the last run. */
+    override fun refresh() {
+        measurement?.cancel()
+        measurement = scope.launch {
             val measured = withContext(ioDispatcher) { reporter.snapshot() }
             render(measured)
         }
     }
 
-    /** Imports the `.cube` document selected through SAF. */
-    fun importLut(uri: Uri) {
-        importer.importLut(uri)
-    }
-
-    /** Imports the sky image selected through SAF with the shared preview-cache quality. */
-    fun importSky(uri: Uri) {
-        importer.importSky(uri)
-    }
-
-    private fun onImportFinished(outcome: SettingsAssetImportOutcome) {
-        when (outcome) {
-            SettingsAssetImportOutcome.LUT_IMPORTED -> {
-                toast(R.string.settings_lut_import_success)
-                refresh()
-                openLutLibrary()
-            }
-            SettingsAssetImportOutcome.LUT_WRONG_TYPE -> toast(R.string.settings_lut_import_wrong_type)
-            SettingsAssetImportOutcome.LUT_FAILED -> toast(R.string.settings_lut_import_failed)
-            SettingsAssetImportOutcome.SKY_IMPORTED -> {
-                toast(R.string.settings_sky_import_success)
-                refresh()
-                openSkyLibrary()
-            }
-            SettingsAssetImportOutcome.SKY_FAILED -> toast(R.string.settings_sky_import_failed)
-        }
+    /** Cancels the pending measurement so no repaint can land after the page is gone. */
+    override fun release() {
+        measurement?.cancel()
+        measurement = null
     }
 
     private fun render(measured: StorageUsageSnapshot) {
@@ -185,127 +144,7 @@ internal class SettingsStorageSection(
         }
     }
 
-    private fun openLutLibrary() {
-        scope.launch {
-            val luts = withContext(ioDispatcher) { lutStore.installedLuts() }
-            showLutLibrary(luts)
-        }
-    }
-
-    private fun showLutLibrary(luts: List<CubeLutInfo>) {
-        val rows = luts.map { lut ->
-            SettingsLibraryDialogView.Row(
-                title = lut.displayName,
-                subtitle = StorageUsageReporter.formatBytes(lut.byteSize)
-            )
-        }
-        showLibraryDialog(
-            titleRes = R.string.settings_lut_library_title,
-            rows = rows,
-            totalBytes = luts.sumOf { it.byteSize },
-            onDeleteRow = { index ->
-                confirmDelete(luts[index].displayName) { deleteLut(luts[index]) }
-            },
-            onImport = onLutImportRequested
-        )
-    }
-
-    private fun openSkyLibrary() {
-        scope.launch {
-            val assets = withContext(ioDispatcher) { skyStore.list() }
-            showSkyLibrary(assets)
-        }
-    }
-
-    private fun showSkyLibrary(assets: List<SkyCustomAsset>) {
-        val rows = assets.map { asset ->
-            SettingsLibraryDialogView.Row(
-                title = activity.getString(
-                    R.string.settings_library_sky_row,
-                    asset.width,
-                    asset.height,
-                    StorageUsageReporter.formatBytes(asset.byteSize)
-                ),
-                subtitle = asset.sha256.take(SHA_PREFIX_LENGTH)
-            )
-        }
-        showLibraryDialog(
-            titleRes = R.string.settings_sky_library_title,
-            rows = rows,
-            totalBytes = assets.sumOf { it.byteSize },
-            onDeleteRow = { index ->
-                val asset = assets[index]
-                confirmDelete(asset.sha256.take(SHA_PREFIX_LENGTH)) { deleteSky(asset) }
-            },
-            onImport = onSkyImportRequested
-        )
-    }
-
-    private fun deleteLut(lut: CubeLutInfo) {
-        scope.launch {
-            val deleted = withContext(ioDispatcher) { lutStore.delete(lut.id) }
-            if (deleted) {
-                toast(activity.getString(R.string.settings_library_deleted, lut.displayName))
-                refresh()
-                openLutLibrary()
-            } else {
-                toast(R.string.settings_library_delete_failed)
-            }
-        }
-    }
-
-    private fun deleteSky(asset: SkyCustomAsset) {
-        scope.launch {
-            val deleted = withContext(ioDispatcher) { skyStore.delete(asset.sha256) }
-            if (deleted) {
-                toast(activity.getString(R.string.settings_library_deleted, asset.sha256.take(SHA_PREFIX_LENGTH)))
-                refresh()
-                openSkyLibrary()
-            } else {
-                toast(R.string.settings_library_delete_failed)
-            }
-        }
-    }
-
-    private fun confirmDelete(label: String, onConfirmed: () -> Unit) {
-        // Close the library first so the confirmation and the reopened library never stack.
-        activeLibraryDialog?.dismiss()
-        activeLibraryDialog = null
-        SettingsLibraryDialogView.confirmDelete(activity, label, onConfirmed)
-    }
-
-    private fun showLibraryDialog(
-        titleRes: Int,
-        rows: List<SettingsLibraryDialogView.Row>,
-        totalBytes: Long,
-        onDeleteRow: (Int) -> Unit,
-        onImport: () -> Unit
-    ) {
-        activeLibraryDialog?.dismiss()
-        val dialog = SettingsLibraryDialogView.show(
-            activity = activity,
-            titleRes = titleRes,
-            totalBytes = totalBytes,
-            rows = rows,
-            onDeleteRow = onDeleteRow,
-            onImport = onImport
-        )
-        activeLibraryDialog = dialog
-        dialog.setOnDismissListener {
-            if (activeLibraryDialog === dialog) activeLibraryDialog = null
-        }
-    }
-
-    private fun toast(messageRes: Int) {
-        Toast.makeText(activity, messageRes, Toast.LENGTH_SHORT).show()
-    }
-
     private fun toast(message: String) {
         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
-    }
-
-    private companion object {
-        /** Prefix of a content-addressed sky digest shown as its readable label. */
-        const val SHA_PREFIX_LENGTH = 12
     }
 }
