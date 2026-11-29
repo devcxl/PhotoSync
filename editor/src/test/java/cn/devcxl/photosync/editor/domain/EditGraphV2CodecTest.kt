@@ -108,6 +108,7 @@ class EditGraphV2CodecTest {
         assertTrue(decoded.inpaint.isEmpty())
         assertEquals(SkyOps(), decoded.sky)
         assertNull(decoded.cloudLayer)
+        assertEquals(RawDenoiseOps(), decoded.rawDenoise)
         assertFalse(decoded.isIdentity())
     }
 
@@ -121,6 +122,7 @@ class EditGraphV2CodecTest {
         assertNull(decoded.cloudLayer)
         assertEquals(SubjectBackgroundMode.ORIGINAL, decoded.subject.bgMode)
         assertEquals(SkyAssetType.NONE, decoded.sky.assetType)
+        assertEquals(RawDenoiseOps(), decoded.rawDenoise)
     }
 
     @Test
@@ -173,6 +175,12 @@ class EditGraphV2CodecTest {
                 featherPx = 12.5f,
                 geometryDigest = "geo_0123456789abcdef",
                 providerTag = "openai-compatible"
+            ),
+            rawDenoise = RawDenoiseOps(
+                enabled = true,
+                strength = 85,
+                isoOverride = 6400,
+                modelId = "treenet-denoise-light"
             )
         )
 
@@ -239,6 +247,12 @@ class EditGraphV2CodecTest {
                 maskRelPath = "../mask.png",
                 opacity = 500,
                 featherPx = Float.NaN
+            ),
+            rawDenoise = RawDenoiseOps(
+                enabled = true,
+                strength = 250,
+                isoOverride = 9,
+                modelId = "unknown-artifact"
             )
         )
 
@@ -262,6 +276,10 @@ class EditGraphV2CodecTest {
         assertEquals(100, clean.sky.horizonFeather)
         assertEquals(-2, clean.sky.edgeShift)
         assertNull(clean.cloudLayer)
+        assertEquals(100, clean.rawDenoise.strength)
+        assertEquals(50, clean.rawDenoise.isoOverride)
+        assertEquals("", clean.rawDenoise.modelId)
+        assertFalse("an unknown model id must disable the pass", clean.rawDenoise.enabled)
 
         val json = EditGraphJsonCodec.encode(dirty)
         assertFalse(json.contains("NaN"))
@@ -329,5 +347,45 @@ class EditGraphV2CodecTest {
         assertFalse(
             EditGraph(cloudLayer = CloudEditLayerRef(imageRelPath = "edits/7/layer.png")).isIdentity()
         )
+        assertTrue(EditGraph(rawDenoise = RawDenoiseOps(enabled = false, strength = 90)).isIdentity())
+        assertFalse(
+            EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 0)).isIdentity()
+        )
+    }
+
+    @Test
+    fun shouldDecodeAnOlderV2DocumentAsNeutral_whenRawDenoiseIsMissing() {
+        val decoded = checkNotNull(
+            EditGraphJsonCodec.decode("{\"schema\":2,\"tone\":{\"exposure\":0.5}}")
+        )
+
+        assertEquals(RawDenoiseOps(), decoded.rawDenoise)
+        assertFalse(decoded.isIdentity())
+        assertTrue(decoded.rawDenoise.isIdentity())
+    }
+
+    @Test
+    fun shouldRoundTripANullIsoOverride_whenRawDenoiseIsEncoded() {
+        val original = EditGraph(
+            rawDenoise = RawDenoiseOps(
+                enabled = true,
+                strength = 55,
+                isoOverride = null,
+                modelId = "treenet-denoise-light"
+            )
+        )
+
+        val decoded = checkNotNull(EditGraphJsonCodec.decode(EditGraphJsonCodec.encode(original)))
+
+        assertEquals(original.rawDenoise, decoded.rawDenoise)
+        assertTrue(EditGraphJsonCodec.encode(original).contains("\"isoOverride\":null"))
+    }
+
+    @Test
+    fun shouldUpgradeSchemaTwo_whenOnlyRawDenoiseIsEnabled() {
+        val v1 = EditGraph(schema = 1, rawDenoise = RawDenoiseOps(enabled = true))
+
+        assertEquals(EditGraph.CURRENT_SCHEMA_VERSION, EditValidator.sanitize(v1).schema)
+        assertEquals(EditGraph.CURRENT_SCHEMA_VERSION, EditValidator.sanitize(EditGraph()).schema)
     }
 }

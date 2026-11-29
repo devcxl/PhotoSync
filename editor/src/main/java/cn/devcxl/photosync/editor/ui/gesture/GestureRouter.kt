@@ -59,6 +59,7 @@ enum class EditorTool {
     AI_ERASE,
     AI_SKY,
     AI_CLOUD,
+    AI_RAW_DENOISE,
     PRESET
 }
 

@@ -121,29 +121,42 @@ class CopyMaskSubjectTest {
         val mask = CopyMask.fromCheckboxState(booleanArrayOf(true, true, true, true, true, true))
 
         assertTrue(mask.includeAiSubject)
-        assertEquals(11, CopyMask.AXIS_COUNT)
+        assertEquals(12, CopyMask.AXIS_COUNT)
     }
 
     @Test
-    fun shouldReadTheSubjectAxisFromTheLastCheckbox() {
+    fun shouldReadTheSubjectAxisFromItsCheckbox() {
         val checked = BooleanArray(CopyMask.AXIS_COUNT) { true }
 
         assertTrue(CopyMask.fromCheckboxState(checked).includeAiSubject)
 
-        checked[CopyMask.AXIS_COUNT - 2] = false
+        checked[9] = false
         assertFalse(CopyMask.fromCheckboxState(checked).includeAiSubject)
         assertTrue(CopyMask.fromCheckboxState(checked).includeAiSky)
+        assertTrue(CopyMask.fromCheckboxState(checked).includeAiRawDenoise)
     }
 
     @Test
-    fun shouldReadTheSkyAxisFromTheLastCheckbox() {
+    fun shouldReadTheSkyAxisFromItsCheckbox() {
         val checked = BooleanArray(CopyMask.AXIS_COUNT) { true }
 
         assertTrue(CopyMask.fromCheckboxState(checked).includeAiSky)
 
-        checked[CopyMask.AXIS_COUNT - 1] = false
+        checked[10] = false
         assertFalse(CopyMask.fromCheckboxState(checked).includeAiSky)
         assertTrue(CopyMask.fromCheckboxState(checked).includeAiSubject)
+        assertTrue(CopyMask.fromCheckboxState(checked).includeAiRawDenoise)
+    }
+
+    @Test
+    fun shouldReadTheRawDenoiseAxisFromTheLastCheckbox() {
+        val checked = BooleanArray(CopyMask.AXIS_COUNT) { true }
+
+        assertTrue(CopyMask.fromCheckboxState(checked).includeAiRawDenoise)
+
+        checked[CopyMask.AXIS_COUNT - 1] = false
+        assertFalse(CopyMask.fromCheckboxState(checked).includeAiRawDenoise)
+        assertTrue(CopyMask.fromCheckboxState(checked).includeAiSky)
     }
 
     @Test

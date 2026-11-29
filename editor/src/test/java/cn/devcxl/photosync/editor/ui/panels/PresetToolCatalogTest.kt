@@ -14,6 +14,7 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EffectsOps
 import cn.devcxl.photosync.editor.domain.GeometryOps
 import cn.devcxl.photosync.editor.domain.PortraitOps
+import cn.devcxl.photosync.editor.domain.RawDenoiseOps
 import cn.devcxl.photosync.editor.domain.ReshapeOps
 import cn.devcxl.photosync.editor.domain.SkinOps
 import cn.devcxl.photosync.editor.domain.ToneOps
@@ -93,16 +94,32 @@ class PresetToolCatalogTest {
         assertTrue(reset.portrait.isIdentity())
     }
 
+
+    @Test
+    fun shouldExposeTheRawDenoiseToolWithItsOwnStyleAndUndoKey() {
+        val spec = checkNotNull(EditorToolCatalog.specFor(EditorTool.AI_RAW_DENOISE))
+
+        assertEquals(EditorControlStyle.RAW_DENOISE, spec.controlStyle)
+        assertEquals(EditParameterKey.AI_RAW_DENOISE, spec.parameterKey)
+        assertEquals(EditorGroup.AI, spec.group)
+        assertFalse(spec.isModified(EditGraph()))
+        assertTrue(spec.isModified(EditGraph(rawDenoise = RawDenoiseOps(enabled = true))))
+        assertEquals(
+            RawDenoiseOps(),
+            spec.reset(EditGraph(rawDenoise = RawDenoiseOps(enabled = true))).rawDenoise
+        )
+    }
+
     @Test
     fun shouldMapDefaultChecklistToTheDefaultMask_whenAllLookBoxesAreChecked() {
-        val checked = BooleanArray(11) { index -> index < 6 || index >= 9 }
+        val checked = BooleanArray(CopyMask.AXIS_COUNT) { index -> index < 6 || index in 9..10 }
 
         assertEquals(CopyMask(), CopyMask.fromCheckboxState(checked))
     }
 
     @Test
     fun shouldIncludeEveryAxis_whenEveryBoxIsChecked() {
-        val mask = CopyMask.fromCheckboxState(BooleanArray(11) { true })
+        val mask = CopyMask.fromCheckboxState(BooleanArray(CopyMask.AXIS_COUNT) { true })
 
         assertTrue(mask.includeBaseLook)
         assertTrue(mask.includeTone)
@@ -113,11 +130,12 @@ class PresetToolCatalogTest {
         assertTrue(mask.includeGeometryCropRotate)
         assertTrue(mask.includeLiquify)
         assertTrue(mask.includePortraitReshapeBody)
+        assertTrue(mask.includeAiRawDenoise)
     }
 
     @Test
     fun shouldIncludeNothing_whenEveryBoxIsUnchecked() {
-        val mask = CopyMask.fromCheckboxState(BooleanArray(11) { false })
+        val mask = CopyMask.fromCheckboxState(BooleanArray(CopyMask.AXIS_COUNT) { false })
 
         assertFalse(mask.includeBaseLook)
         assertFalse(mask.includeTone)
@@ -128,6 +146,7 @@ class PresetToolCatalogTest {
         assertFalse(mask.includeGeometryCropRotate)
         assertFalse(mask.includeLiquify)
         assertFalse(mask.includePortraitReshapeBody)
+        assertFalse(mask.includeAiRawDenoise)
     }
 
     @Test

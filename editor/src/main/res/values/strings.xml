@@ -260,4 +260,25 @@
     <string name="editor_preset_builtin_warm_sunset">暖阳日落</string>
     <string name="editor_preset_builtin_cool_nordic">冷调北欧</string>
     <string name="editor_preset_builtin_mono_silver">银盐黑白</string>
+
+    <!-- RAW AI denoise -->
+    <string name="editor_tool_ai_raw_denoise">RAW 降噪</string>
+    <string name="editor_tool_ai_raw_denoise_modified">RAW 降噪 •</string>
+    <string name="editor_raw_denoise_panel_title">线性光 RAW 降噪 · TreeNet Light</string>
+    <string name="editor_raw_denoise_enable">启用 AI 降噪</string>
+    <string name="editor_raw_denoise_strength">强度</string>
+    <string name="editor_raw_denoise_iso_auto">自动</string>
+    <string name="editor_raw_denoise_iso_auto_fmt">自动（ISO %1$d）</string>
+    <string name="editor_raw_denoise_iso_manual">手动</string>
+    <string name="editor_raw_denoise_model_status">模型：%1$s · %2$.1f MB · %3$s</string>
+    <string name="editor_raw_denoise_model_installed">已安装</string>
+    <string name="editor_raw_denoise_model_missing">未安装</string>
+    <string name="editor_raw_denoise_raw_only">仅支持 RAW 照片；JPEG 请使用细节降噪</string>
+    <string name="editor_raw_denoise_progress">RAW 降噪 %1$d/%2$d</string>
+    <string name="editor_raw_denoise_progress_eta">RAW 降噪 %1$d/%2$d · 约 %3$d 秒</string>
+    <string name="editor_raw_denoise_failed">RAW 降噪未完成，已保留原图</string>
+    <string name="editor_value_raw_denoise_modified">已开启</string>
+    <string name="editor_raw_denoise_strength_value">%1$d%%</string>
+    <string name="editor_raw_denoise_iso_value">ISO %1$d</string>
+    <string name="editor_raw_denoise_model_name">TreeNet Light</string>
 </resources>

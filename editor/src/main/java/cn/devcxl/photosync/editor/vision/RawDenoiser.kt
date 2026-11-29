@@ -69,6 +69,8 @@ class RawDenoiser(
      * @param strength Strength in `0..100`; `0` returns [source] unchanged without inference.
      * @param denoiseSpec Tile geometry row for the device tier.
      * @param isoOverride Manual ISO correction, or `null` to use `source.effectiveIso`.
+     * @param plan Precomputed tile plan, used by a Tier 2 slice whose grid is anchored to the full
+     *   frame; `null` plans the whole [source].
      * @param onProgress Called with `(completedTiles, tileCount)`; `(0, n)` before the first tile.
      * @return [RawDenoiseResult.Success] or [RawDenoiseResult.Failure].
      */
@@ -77,6 +79,7 @@ class RawDenoiser(
         strength: Int,
         denoiseSpec: RawDenoiseSpec = RawDenoiseSpec.STANDARD,
         isoOverride: Int? = null,
+        plan: RawDenoisePlan? = null,
         onProgress: (completedTiles: Int, tileCount: Int) -> Unit = { _, _ -> }
     ): RawDenoiseResult {
         val startedAt = clock()
@@ -84,16 +87,19 @@ class RawDenoiser(
         if (clampedStrength == 0) return RawDenoiseResult.Success(source, tiles = 0, elapsedMs = 0L)
         val modelFile = models.modelFile(modelSpec)
         if (!modelFile.isFile) return RawDenoiseResult.Failure(RawDenoiseFailure.MODEL_MISSING, null)
-        val plan = RawDenoisePlanner.plan(source.width, source.height, denoiseSpec)
+        val resolvedPlan = plan ?: RawDenoisePlanner.plan(source.width, source.height, denoiseSpec)
+        require(
+            resolvedPlan.sourceWidth == source.width && resolvedPlan.sourceHeight == source.height
+        ) { "Denoise plan must describe the buffer it runs on" }
         val cond = RawDenoiseConditioning.encode(
             RawDenoiseConditioning.condIso(isoOverride, source.effectiveIso)
         )
         val destination = RawDenoiseTileCodec.copyOf(source)
         val context = currentCoroutineContext()
-        onProgress(0, plan.tileCount)
+        onProgress(0, resolvedPlan.tileCount)
         val failedReason = try {
             sessionManager.withSession(modelFile) { handle ->
-                runTiles(handle, source, destination, plan, cond, clampedStrength, context, onProgress)
+                runTiles(handle, source, destination, resolvedPlan, cond, clampedStrength, context, onProgress)
             }.getOrElse { return mapSessionFailure(it) }
         } catch (cancel: CancellationException) {
             Timber.i(cancel, "RAW denoise was cancelled")
@@ -112,7 +118,7 @@ class RawDenoiser(
                 effectiveIso = source.effectiveIso,
                 rgba16fBuffer = destination
             ),
-            tiles = plan.tileCount,
+            tiles = resolvedPlan.tileCount,
             elapsedMs = elapsedMs
         )
     }

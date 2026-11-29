@@ -59,7 +59,13 @@ class CopyMaskAiIsolationTest {
             assetIdOrRelPath = "edits/1/sky_asset_${digest}.png",
             relight = 35
         ),
-        cloudLayer = sourceCloud
+        cloudLayer = sourceCloud,
+        rawDenoise = RawDenoiseOps(
+            enabled = true,
+            strength = 88,
+            isoOverride = 6400,
+            modelId = "treenet-denoise-light"
+        )
     )
 
     private fun allAxesEnabled(): CopyMask = CopyMask(
@@ -88,6 +94,7 @@ class CopyMaskAiIsolationTest {
         assertEquals(35, pasted.sky.relight)
         assertEquals("the sky mask belongs to the source frame", "", pasted.sky.maskRef)
         assertEquals(0.5f, pasted.tone.exposure, 1e-4f)
+        assertTrue("RAW denoise is a frame property by default", pasted.rawDenoise.isIdentity())
     }
 
     @Test
@@ -106,6 +113,7 @@ class CopyMaskAiIsolationTest {
 
         assertTrue(extracted.inpaint.isEmpty())
         assertNull(extracted.cloudLayer)
+        assertTrue("presets never carry a tiled inference", extracted.rawDenoise.isIdentity())
         assertEquals("", extracted.subject.maskRef)
         assertEquals(SubjectBackgroundMode.TRANSPARENT, extracted.subject.bgMode)
         assertEquals(40, extracted.subject.blur)
@@ -135,6 +143,7 @@ class CopyMaskAiIsolationTest {
         assertTrue(reset.inpaint.isEmpty())
         assertEquals(SkyOps(), reset.sky)
         assertNull(reset.cloudLayer)
+        assertEquals(RawDenoiseOps(), reset.rawDenoise)
     }
 
     @Test

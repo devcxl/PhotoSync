@@ -59,6 +59,43 @@ class CopyMaskTest {
         )
     )
 
+
+    @Test
+    fun shouldKeepTheTargetRawDenoise_whenTheAiRawDenoiseAxisIsNotChecked() {
+        val source = EditGraph(
+            rawDenoise = RawDenoiseOps(
+                enabled = true,
+                strength = 85,
+                isoOverride = 6400,
+                modelId = "treenet-denoise-light"
+            )
+        )
+        val target = EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 40))
+
+        val pasted = CopyMask().apply(source, target)
+
+        assertEquals(target.rawDenoise, pasted.rawDenoise)
+    }
+
+    @Test
+    fun shouldCopyOnlyTheRawDenoiseParameters_whenTheAxisIsChecked() {
+        val source = EditGraph(
+            rawDenoise = RawDenoiseOps(
+                enabled = true,
+                strength = 85,
+                isoOverride = 3200,
+                modelId = "treenet-denoise-light"
+            )
+        )
+
+        val mask = CopyMask(includeAiRawDenoise = true)
+        val pasted = mask.apply(source, EditGraph())
+        val extracted = mask.extract(source)
+
+        assertEquals(source.rawDenoise, pasted.rawDenoise)
+        assertEquals(source.rawDenoise, extracted.rawDenoise)
+    }
+
     @Test
     fun shouldCopyOnlyLookAxesByDefault_whenMaskIsUntouched() {
         val source = busyGraph()

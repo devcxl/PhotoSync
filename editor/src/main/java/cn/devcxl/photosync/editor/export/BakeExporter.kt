@@ -32,6 +32,8 @@ import cn.devcxl.photosync.editor.domain.SourceResidencyPlan
 import cn.devcxl.photosync.editor.domain.SourceResidencyPlanner
 import cn.devcxl.photosync.editor.domain.WarpDisplacementField
 import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.vision.DefaultRawDenoiseEngine
 import cn.devcxl.photosync.editor.render.CloudLayerBlender
 import cn.devcxl.photosync.editor.render.CloudLayerLoad
 import cn.devcxl.photosync.editor.render.InpaintOverlay
@@ -79,21 +81,27 @@ class BakeExporter(
      * [cn.devcxl.photosync.editor.domain.ActivePhotoEditRegistry] for the whole bake, so the offline
      * AI asset sweep skips the photo directory this bake is still reading.
      */
-    suspend fun bake(request: BakeRequest): BakeResult {
+    suspend fun bake(
+        request: BakeRequest,
+        onProgress: (percent: Int) -> Unit = {}
+    ): BakeResult {
         val photoId = request.photoId
         if (photoId != null) ActivePhotoEditRegistry.acquire(photoId)
         try {
-            if (!request.isRaw) return runBake(request)
-            return BakeConcurrencyGate.rawBakeMutex.withLock { runBake(request) }
+            if (!request.isRaw) return runBake(request, onProgress)
+            return BakeConcurrencyGate.rawBakeMutex.withLock { runBake(request, onProgress) }
         } finally {
             if (photoId != null) ActivePhotoEditRegistry.release(photoId)
         }
     }
 
-    private suspend fun runBake(request: BakeRequest): BakeResult = withContext(Dispatchers.Default) {
+    private suspend fun runBake(
+        request: BakeRequest,
+        onProgress: (percent: Int) -> Unit
+    ): BakeResult = withContext(Dispatchers.Default) {
         val coroutine = currentCoroutineContext()
         try {
-            bakeBlocking(request, coroutine)
+            bakeBlocking(request, coroutine, onProgress)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (oom: OutOfMemoryError) {
@@ -108,7 +116,11 @@ class BakeExporter(
         }
     }
 
-    private fun bakeBlocking(request: BakeRequest, coroutine: CoroutineContext): BakeResult {
+    private fun bakeBlocking(
+        request: BakeRequest,
+        coroutine: CoroutineContext,
+        onProgress: (percent: Int) -> Unit
+    ): BakeResult {
         if (!File(request.sourcePath).isFile) {
             return BakeResult.Failure("source file missing")
         }
@@ -133,7 +145,7 @@ class BakeExporter(
             }
             try {
                 val sourceLongEdge = maxOf(dimensions.first, dimensions.second)
-                return renderAndPublish(request, chain, plan, sourceLongEdge, coroutine)
+                return renderAndPublish(request, chain, plan, sourceLongEdge, coroutine, onProgress)
             } finally {
                 chain.close()
             }
@@ -147,16 +159,20 @@ class BakeExporter(
         chain: BakePassChain,
         plan: SourceResidencyPlan,
         sourceLongEdge: Int,
-        coroutine: CoroutineContext
+        coroutine: CoroutineContext,
+        onProgress: (percent: Int) -> Unit
     ): BakeResult {
         val graph = EditValidator.sanitize(request.graph)
+        val denoise = createRawDenoiseStage(graph, coroutine, onProgress)
         val source = BakeSourceTextures.open(
             sourcePath = request.sourcePath,
             isRaw = request.isRaw,
             plan = plan,
             sourceLongEdge = sourceLongEdge,
-            inpaint = InpaintOverlay.of(filesDir, graph)
+            inpaint = InpaintOverlay.of(filesDir, graph),
+            denoise = denoise
         ) ?: return BakeResult.Failure("source textures could not be created")
+        onProgress(DENOISE_PROGRESS_BUDGET)
         val prepass = BakePrepass(chain, source)
         try {
             val outSize = ColumnBandTiling.outputSize(source.width, source.height, graph.geometry)
@@ -370,8 +386,51 @@ class BakeExporter(
     }
 
     private companion object {
+
+        /** Share of the 0–100 bake progress the RAW denoise stage may consume. */
+        const val DENOISE_PROGRESS_BUDGET = 5
+
         /** Long edge of the cloud texture a bake samples; 2048 matches the BYOK upload budget. */
         const val CLOUD_TEXTURE_MAX_EDGE = 2048
+    }
+
+    /**
+     * Builds the denoise stage of this bake, or `null` when the pass is off / the model is absent.
+     *
+     * The editor's switch lives in the graph and is not gated by the export mode, so a RAW bake
+     * always honours it. The artifact check happens before any tile runs; a missing model is a
+     * documented skip, never a failed export.
+     */
+    private fun createRawDenoiseStage(
+        graph: EditGraph,
+        coroutine: CoroutineContext,
+        onProgress: (percent: Int) -> Unit
+    ): RawDenoiseBakeStage? {
+        val ops = graph.rawDenoise
+        if (!ops.enabled || ops.strength <= 0) return null
+        val settings = EditorSettings(context)
+        val engine = DefaultRawDenoiseEngine(
+            filesDir = filesDir,
+            tier = settings.resolveMemoryTier(context)
+        )
+        if (!engine.isInstalled()) {
+            Timber.w("RAW denoise is enabled but the model is not installed; baking without it")
+            return null
+        }
+        return RawDenoiseBakeStage(
+            engine = engine,
+            strength = ops.strength,
+            isoOverride = ops.isoOverride,
+            coroutine = coroutine,
+            onProgress = { completed, total ->
+                if (total > 0) {
+                    onProgress(
+                        (completed * DENOISE_PROGRESS_BUDGET / total)
+                            .coerceIn(0, DENOISE_PROGRESS_BUDGET)
+                    )
+                }
+            }
+        )
     }
 
     private fun totalRamBytes(): Long {

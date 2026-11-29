@@ -78,13 +78,13 @@ _Avoid_: 相机配置文件、原始模式
 以原始照片文件和当前 EditGraph 为输入，经全分辨率分块渲染与拍摄 EXIF 写回，在系统相册中生成全新成片文件的过程。去背模式（`subject.bgMode = TRANSPARENT`）输出保留 Alpha 的流式 PNG，其余路径输出 Baseline JPEG。
 _Avoid_: 覆盖保存、另存为
 
+**RawDenoiseOps（RAW 降噪参数）**:
+`EditGraph` 里的纯参数组：`enabled`、`strength(0..100)`、`isoOverride(Int?)`、`modelId`。它不引用任何像素资产，因此可安全序列化、复制、撤销；启用与否不代表结果已计算，每次打开照片仍按参数重新推理。
+_Avoid_: 降噪图层、AI 降噪结果
+
 **CopyMask（复制参数掩码）**:
 跨照片搬运参数时的子集选择器；默认只携带观感轴（`baseLook`、影调、色彩、细节、效果、人像美肤）而排除单图构图（`geometry.*`、`portrait.reshape`、`portrait.body`），确保连拍逐张套色时不会连带套上别的画幅裁切与关键点位移。
 _Avoid_: 全量复制、参数模板
-
-**BatchBake（批量烘焙队列）**:
-把多选照片按顺序排入 `WorkManager` 唯一队列（`photosync_batch_bake`）逐张全分辨率导出的后台任务；RAW 烘焙在进程内以互斥锁串行，主界面右上角展示 `正在导出 X/Y…` 进度卡片。
-_Avoid_: 多线程导出、并行烘焙
 
 **Before / After（原图对比）**:
 在主界面大图上单指长按超过 250ms（或在编辑器顶栏按住「对比」按钮）时，临时切换显示未应用任何 `EditGraph` 调整的原始画面与「未编辑原图 (Before)」状态胶囊，松手即恢复编辑后成片（After）。
@@ -185,6 +185,18 @@ _Avoid_: 插件、模型文件（指代整套分发方案时）
 
 ### AI 工具
 
+**RawDenoiseSpec（降噪分块规格）**:
+线性降噪引擎的几何参数三元组 `tile / overlap / step`，只有 `STANDARD 448/64/384` 与 `LOW 256/64/192` 两档；三者都是 16 的倍数，避免触发模型内部的补边节点，tile 原点在源坐标上全局锚定。
+_Avoid_: 分辨率档、tileSize 设置
+
+**HighlightHeadroomGuard（高光余量保护）**:
+逐像素的源域保护权重 `w_hl = 1 - smoothstep(0.92, 1.0, peak)`（`peak = max(r,g,b)`，线性且已乘 `autoBrightGain`）。`peak ≥ 1.0` 时 `w_hl = 0`，让模型无法把大于 1.0 的高光余量压成 1.0；深阴影用对称的 `w_lo` 地板避免被"编"出灰雾。
+_Avoid_: 高光恢复、HDR 合成、色调映射
+
+**AutoHighIsoGate（高感自动门槛）**:
+主界面 RAW 直出的分流判据：`AUTO_HIGH_ISO` 模式下仅当 `effectiveIso ≥ threshold` 才启用 AI 降噪；低于门槛直接跳过推理，因为模型没有"关闭"模式，`cond ≈ 0` 仍会改动画面。
+_Avoid_: ISO 阈值、噪声门限
+
 **AiModel（按需 AI 模型）**:
 经多镜像下载器或 SAF 本地导入、按字节数与 SHA-256 校验后落盘于 `<filesDir>/models/` 的端侧推理权重包，绝不随安装包内置，只在用户进入对应工具并触发操作时创建会话。
 _Avoid_: 内置插件、缓存文件、随包模型
@@ -227,6 +239,6 @@ _Avoid_: 云端原图、派生副本
 
 ### 设置
 
-**SettingsGroup（设置分组）**:
-统一设置页的一级分区，按"用户想找什么"划分——联机与相册 / 编辑器 / AI 工具 / 云端增强 / 存储与缓存 / 关于与诊断——而不是按代码模块划分。
-_Avoid_: 设置分类、标签页、偏好页面
+**SettingsCategory（设置分类）**:
+一级设置页的一行目标，也是二级详情页的渲染单位，取值为 `TETHER` / `EDITOR` / `AI` / `STORAGE` / `ABOUT` 五个（云端不在此枚举，一级行直达既有的 `CloudSettingsActivity`）。每行只带"图标 + 标题 + 一行只读摘要 + 箭头"，摘要不得触发磁盘 I/O 或推理。
+_Avoid_: 设置分组、标签页、Tab
