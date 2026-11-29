@@ -199,6 +199,7 @@
         android:textSize="12sp"/>
 
     <LinearLayout
+        style="?android:attr/buttonBarStyle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
@@ -206,6 +207,7 @@
 
         <Button
             android:id="@+id/settingsAboutPtpDiagSaveButton"
+            style="?android:attr/buttonBarButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:background="@drawable/bg_glass_pill"
@@ -221,6 +223,7 @@
 
         <Button
             android:id="@+id/settingsAboutPtpDiagShareButton"
+            style="?android:attr/buttonBarButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:layout_marginStart="8dp"
@@ -237,6 +240,7 @@
 
         <Button
             android:id="@+id/settingsAboutPtpDiagClearButton"
+            style="?android:attr/buttonBarButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:layout_marginStart="8dp"

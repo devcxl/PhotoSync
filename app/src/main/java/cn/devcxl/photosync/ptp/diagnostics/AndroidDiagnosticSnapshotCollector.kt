@@ -9,6 +9,7 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbManager
 import android.os.Build
 
+import androidx.core.content.edit
 import androidx.core.content.pm.PackageInfoCompat
 import timber.log.Timber
 
@@ -34,7 +35,7 @@ class SharedPrefsDiagnosticSaltStore(context: Context) : DiagnosticSaltStore {
     @Synchronized
     override fun rotateSalt(): String {
         val fresh = generateDiagnosticSalt()
-        prefs.edit().putString(KEY_SALT, fresh).apply()
+        prefs.edit { putString(KEY_SALT, fresh) }
         return fresh
     }
 
