@@ -1,8 +1,10 @@
 package cn.devcxl.photosync.activity
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
+import cn.devcxl.photosync.R
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
 import cn.devcxl.photosync.editor.vision.AiModelFailureReason
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
@@ -50,6 +52,43 @@ class AiModelSettingsTextTest {
         assertEquals(
             AiModelFailureUiCopy.of(AiModelFailureReason.SOURCE_GONE).actions,
             state.actions
+        )
+    }
+
+    @Test
+    fun shouldMapTheTreenetPinToItsOwnWording_whenTheRawDenoiseRowRenders() {
+        val spec = AiModelCatalog.RAW_DENOISE_TREENET_LIGHT
+
+        assertEquals("treenet-denoise-light", spec.id)
+        assertEquals(R.string.ai_models_model_treenet, AiModelSettingsText.nameRes(spec))
+        assertEquals(R.string.ai_models_model_treenet_desc, AiModelSettingsText.descriptionRes(spec))
+    }
+
+    @Test
+    fun shouldNeverFallBackToTheUnknownWording_whenEveryOnDemandModelHasCopy() {
+        for (spec in AiModelCatalog.onDemandModels) {
+            assertNotEquals(
+                "${spec.id} must ship a name",
+                R.string.ai_models_model_unknown,
+                AiModelSettingsText.nameRes(spec)
+            )
+            assertNotEquals(
+                "${spec.id} must ship a description",
+                R.string.ai_models_model_unknown,
+                AiModelSettingsText.descriptionRes(spec)
+            )
+        }
+    }
+
+    @Test
+    fun shouldKeepTheTreenetCopyDistinctFromTheInpaintCopy_whenBothModelsAreListed() {
+        assertNotEquals(
+            AiModelSettingsText.nameRes(AiModelCatalog.MI_GAN_PIPELINE),
+            AiModelSettingsText.nameRes(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT)
+        )
+        assertNotEquals(
+            AiModelSettingsText.descriptionRes(AiModelCatalog.MI_GAN_PIPELINE),
+            AiModelSettingsText.descriptionRes(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT)
         )
     }
 }

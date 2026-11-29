@@ -4,6 +4,7 @@ import java.io.File
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -112,6 +113,54 @@ class AiModelCatalogTest {
     }
 
     @Test
+    fun shouldPinTreenetLight_whenTheRawDenoiseEntryShips() {
+        val spec = AiModelCatalog.RAW_DENOISE_TREENET_LIGHT
+
+        assertEquals("treenet-denoise-light", spec.id)
+        assertEquals("1", spec.version)
+        assertEquals("treenet_light_v1.onnx", spec.fileName)
+        assertEquals(1_510_483L, spec.byteSize)
+        assertEquals(
+            "082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78",
+            spec.sha256
+        )
+        assertEquals(
+            listOf(
+                "https://huggingface.co/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx",
+                "https://hf-mirror.com/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx",
+                "https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/" +
+                    "rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx",
+                "https://hf-mirror.com/AyedaOk/rawlab-models/resolve/main/models/" +
+                    "rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx"
+            ),
+            spec.mirrorUrls
+        )
+        assertEquals("MIT", spec.license.name)
+        assertEquals(
+            "https://github.com/rymuelle/RawForge/blob/main/LICENSE",
+            spec.license.url
+        )
+        assertNull("a denoise pin must not pretend to be an inpaint variant", spec.variantHint)
+        assertTrue("the denoise entry is downloadable", spec.isDownloadable)
+        assertTrue(spec in AiModelCatalog.onDemandModels)
+        assertTrue(spec in AiModelCatalog.supportedModels)
+        assertEquals(
+            listOf(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT),
+            AiModelCatalog.importCandidates(spec)
+        )
+    }
+
+    @Test
+    fun shouldReadTheFourthMirror_whenTheVerifyScriptManifestCarriesFourUrls() {
+        val script = File(repoRoot(), "tools/verify-ai-model-catalog.sh").readLines()
+        val entry = script.first { it.trim().startsWith("RAW_DENOISE_TREENET_LIGHT|") }.trim()
+        val urls = entry.split('|').drop(6).filter { it.isNotBlank() }
+
+        assertEquals("the guard must probe all four mirrors of the denoise pin", 4, urls.size)
+        assertEquals(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT.mirrorUrls, urls)
+    }
+
+    @Test
     fun shouldMatchTheVerifyScriptManifest_whenTheCatalogChanges() {
         val scriptEntries = verifyScriptEntries()
         val catalogEntries = AiModelCatalog.supportedModels.map { spec ->
@@ -136,6 +185,7 @@ class AiModelCatalogTest {
     private fun scriptKeyOf(spec: AiModelSpec): String = when (spec.id) {
         AiModelCatalog.MODNET_PORTRAIT.id -> "MODNET_PORTRAIT"
         AiModelCatalog.MI_GAN_PIPELINE.id -> "MI_GAN_PIPELINE"
+        AiModelCatalog.RAW_DENOISE_TREENET_LIGHT.id -> "RAW_DENOISE_TREENET_LIGHT"
         AiModelCatalog.MI_GAN_GENERATOR_LEGACY.id -> "MI_GAN_GENERATOR_LEGACY"
         else -> error("Unmapped catalog id ${spec.id}")
     }
