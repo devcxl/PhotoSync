@@ -205,29 +205,40 @@ class UsbPtpConnectionController(
      * @param objectHandle The PTP handle recorded when the photo was imported.
      */
     suspend fun deleteOnCamera(objectHandle: Int): CameraDeleteResult = withContext(ioDispatcher) {
+        val handleHex = "0x%08x".format(Locale.US, objectHandle)
         val camera = stateMutex.withLock { currentCamera }
-            ?: return@withContext CameraDeleteResult.NotConnected
+            ?: return@withContext CameraDeleteResult.NotConnected.also {
+                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "not_connected"))
+            }
         if (!camera.supportsObjectDeletion) {
+            diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "not_supported"))
             return@withContext CameraDeleteResult.NotSupported
         }
         try {
             val objectInfo = camera.objectInfo(objectHandle)
-                ?: return@withContext CameraDeleteResult.NotFound
+                ?: return@withContext CameraDeleteResult.NotFound.also {
+                    diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "not_found"))
+                }
             if (objectInfo.isFolder) {
+                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "folder"))
                 // Would take every photo in the folder with it; the app never imports one.
                 return@withContext CameraDeleteResult.Failed("association_object")
             }
             if (objectInfo.isProtected) {
+                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "protected"))
                 return@withContext CameraDeleteResult.Protected
             }
             if (!camera.storageAcceptsWrites(objectInfo.storageId)) {
+                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "read_only"))
                 return@withContext CameraDeleteResult.ReadOnly
             }
             cameraDeleteResultOf(camera.deleteObject(objectHandle))
         } catch (e: PtpException) {
+            diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "failed"), e)
             Timber.w(e, "deleteOnCamera failed for handle %s", objectHandle)
             CameraDeleteResult.Failed(e.message)
         } catch (e: Exception) {
+            diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "failed"), e)
             Timber.e(e, "deleteOnCamera unexpected failure for handle %s", objectHandle)
             CameraDeleteResult.Failed(e.message)
         }

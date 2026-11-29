@@ -35,6 +35,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Locale
 
 /**
  * A connected camera: one USB link, one PTP session, and the operations the sync loop uses.
@@ -143,6 +144,17 @@ internal class PtpCamera private constructor(
         val usable = declared.filter { storageId ->
             try {
                 val info = readStorageInfo(storageId)
+                diagnosticSink.record(
+                    tag = "sync",
+                    event = "storage_info",
+                    fields = linkedMapOf(
+                        "storage" to "0x%08x".format(Locale.US, storageId),
+                        "access" to "0x%04x".format(Locale.US, info.accessCapability),
+                        "free_bytes" to info.freeSpaceBytes,
+                        "max_bytes" to info.maxCapacityBytes,
+                        "read_only" to info.isReadOnly,
+                    )
+                )
                 Timber.i(
                     "Storage 0x%08x '%s': %d of %d bytes free, access 0x%04x",
                     storageId,
@@ -156,6 +168,12 @@ internal class PtpCamera private constructor(
                 // A dead USB link is not a missing card slot; the caller has to see it.
                 throw e
             } catch (e: PtpException) {
+                diagnosticSink.record(
+                    tag = "sync",
+                    event = "storage_unusable",
+                    fields = mapOf("storage" to "0x%08x".format(Locale.US, storageId)),
+                    error = e
+                )
                 Timber.w(e, "Storage %d is not usable, skipping", storageId)
                 false
             }
@@ -175,20 +193,26 @@ internal class PtpCamera private constructor(
      * result: the missing handles did not leave the camera, they were simply not read, and
      * dropping them would make the whole card look new on the next pass.
      */
-    internal suspend fun objectHandles(storageIds: IntArray): ObjectHandles = locked {
+    internal suspend fun objectHandles(storageIds: IntArray, quietOk: Boolean = false): ObjectHandles = locked {
         val handles = mutableListOf<Int>()
         var complete = true
-        for (storageId in storageIds) {
-            try {
-                handles += readObjectHandles(storageId).toList()
-            } catch (e: PtpTransportException) {
-                // Reporting an empty card here would look like every photo vanished, and
-                // the next pass would download all of them again.
-                throw e
-            } catch (e: PtpException) {
-                Timber.w(e, "Object enumeration failed for storage %d", storageId)
-                complete = false
+        val prevSuppress = session.suppressOkLogging
+        session.suppressOkLogging = quietOk
+        try {
+            for (storageId in storageIds) {
+                try {
+                    handles += readObjectHandles(storageId).toList()
+                } catch (e: PtpTransportException) {
+                    // Reporting an empty card here would look like every photo vanished, and
+                    // the next pass would download all of them again.
+                    throw e
+                } catch (e: PtpException) {
+                    Timber.w(e, "Object enumeration failed for storage %d", storageId)
+                    complete = false
+                }
             }
+        } finally {
+            session.suppressOkLogging = prevSuppress
         }
         ObjectHandles(handles, complete)
     }
@@ -282,6 +306,15 @@ internal class PtpCamera private constructor(
      */
     internal suspend fun deleteObject(handle: Int): Int = locked {
         val response = session.transact(PtpOp.DELETE_OBJECT, handle, 0)
+        diagnosticSink.record(
+            tag = "sync",
+            event = "delete_object",
+            fields = linkedMapOf(
+                "handle" to "0x%08x".format(Locale.US, handle),
+                "code" to "0x%04x".format(Locale.US, response.code),
+                "ok" to response.isOk
+            )
+        )
         if (response.isOk) {
             handledObjects.remove(handle)
             persistHandledObjects("delete 0x%08x".format(handle))
@@ -293,8 +326,18 @@ internal class PtpCamera private constructor(
     internal fun createEventChannel(): CameraEventChannel? = profile.createEventChannel(session)
 
     /** Polls the vendor event channel without releasing the session lock. */
-    internal suspend fun pollEvents(channel: CameraEventChannel): List<cn.devcxl.photosync.ptp.camera.vendor.CameraEvent> =
-        locked { channel.poll() }
+    internal suspend fun pollEvents(
+        channel: CameraEventChannel,
+        quietOk: Boolean = false
+    ): List<cn.devcxl.photosync.ptp.camera.vendor.CameraEvent> = locked {
+        val prevSuppress = session.suppressOkLogging
+        session.suppressOkLogging = quietOk
+        try {
+            channel.poll()
+        } finally {
+            session.suppressOkLogging = prevSuppress
+        }
+    }
 
     /**
      * Stores the current handle list through [importedHandleStore].
