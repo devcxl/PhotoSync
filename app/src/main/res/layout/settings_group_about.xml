@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  "About and diagnostics" group (SettingsCategory.ABOUT): a fully read-only page. Every number is
+  an already-cached fact, so nothing here touches the network or a native session.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginStart="16dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginEnd="16dp"
+    android:layout_marginBottom="24dp"
+    android:background="@drawable/bg_glass_card"
+    android:orientation="vertical"
+    android:padding="14dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_version"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutVersionValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="0.3.1（4）"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_ram_total"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutRamTotalValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="7.6 GB"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_ram_tier"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutRamTierValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="标准（自动判定）"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_gles_device"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutGlesDeviceValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="OpenGL ES 3.2"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_gles_renderer"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutGlesRendererValue"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="2"
+            android:gravity="end"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="Adreno 640 · OpenGL ES 3.2 · Tier 1 半浮点目标"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_ort_version"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutOrtVersionValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="1.22.0"/>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/settings_about_gpu_blacklist"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="13sp"/>
+
+        <TextView
+            android:id="@+id/settingsAboutGpuBlacklistValue"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="2"
+            android:gravity="end"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            tools:text="未触发降级"/>
+    </LinearLayout>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:text="@string/settings_about_models"
+        android:textColor="@color/darkroom_text_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"/>
+
+    <TextView
+        android:id="@+id/settingsAboutModelsUsage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="模型占用 0 B"/>
+
+    <LinearLayout
+        android:id="@+id/settingsAboutModelsList"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:orientation="vertical"/>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:text="@string/settings_about_network_title"
+        android:textColor="@color/darkroom_text_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"/>
+
+    <TextView
+        android:id="@+id/settingsAboutNetworkValue"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="已申请 INTERNET / ACCESS_NETWORK_STATE（由 MediaPipe 依赖引入）"/>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:text="@string/settings_about_effective"
+        android:textColor="@color/darkroom_text_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectivePreview"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="预览长边 2048 px · 导出质量 95 · 缓存质量 92"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveUndo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="撤销深度 50 步 · 推理线程 2"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveAi"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="闲置释放 30 秒 · 消除默认档 精细"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveBrush"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="消除默认笔刷 64 px"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveTether"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="自动跳转 开 · 相机删除联动 关 · 屏幕常亮 开"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveTier"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="档位覆盖 自动 · 生效档位 标准"/>
+
+    <TextView
+        android:id="@+id/settingsAboutEffectiveLivePreset"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:textColor="@color/darkroom_text_secondary"
+        android:textSize="12sp"
+        tools:text="联机预设 开 · 套用 AI 参数 开"/>
+</LinearLayout>

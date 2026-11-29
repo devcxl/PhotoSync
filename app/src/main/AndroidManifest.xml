@@ -38,6 +38,12 @@
                   android:label="@string/settings_title"
                   android:theme="@style/Theme.PhotoSync"/>
 
+        <!-- Level-two settings page: one category per launch, only reachable from the settings hub. -->
+        <activity android:name=".activity.SettingsCategoryActivity"
+                  android:exported="false"
+                  android:label="@string/settings_title"
+                  android:theme="@style/Theme.PhotoSync"/>
+
         <activity android:name=".activity.AiModelSettingsActivity"
                   android:exported="false"
                   android:label="@string/ai_models_title"
