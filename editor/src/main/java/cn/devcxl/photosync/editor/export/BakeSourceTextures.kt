@@ -44,6 +44,7 @@ internal class BakeSourceTextures private constructor(
     private val native: NativeRgb16Image?,
     private val plan: SourceResidencyPlan,
     private val inpaint: InpaintOverlay?,
+    private val denoise: RawDenoiseBakeStage?,
     private var fullTextureId: Int,
     private var proxyTextureId: Int
 ) : AutoCloseable {
@@ -68,13 +69,17 @@ internal class BakeSourceTextures private constructor(
     val maxSliceEdgePx: Int
         get() = plan.maxSliceEdgePx
 
+    /** True when every band must reserve the RAW-denoise receptive-field halo. */
+    val usesRawDenoise: Boolean
+        get() = denoise != null
+
     /**
      * Extracts and uploads the source sub-rectangle of [request].
      *
      * When the graph carries repair patches, the slice is composed with every patch it intersects
-     * **before** it is uploaded, using the slice origin and the full source size to map the
-     * normalized boxes. A slice therefore holds exactly the pixels the same band of a full-frame
-     * texture would hold.
+     * **after** the RAW-denoise stage and **before** it is uploaded, using the slice origin and the
+     * full source size to map the normalized boxes. A slice therefore holds exactly the pixels the
+     * same band of a full-frame texture would hold.
      *
      * @return The slice texture, or `0` when extraction or upload failed.
      */
@@ -89,27 +94,37 @@ internal class BakeSourceTextures private constructor(
             reuse = sliceBuffer
         ) ?: return 0
         sliceBuffer = buffer
-        inpaint?.applyToLinearBuffer(
-            buffer = buffer,
+        val frame = LinearRawBuffer(
             width = bounds.width,
             height = bounds.height,
-            originX = bounds.left,
-            originY = bounds.top,
-            sourceWidth = width,
-            sourceHeight = height
+            autoBrightGain = autoBrightGain,
+            effectiveIso = image.effectiveIso,
+            rgba16fBuffer = buffer
         )
-        val uploaded = EditorTextureUploader.uploadLinearHalfFloat(
-            LinearRawBuffer(
-                width = bounds.width,
-                height = bounds.height,
-                autoBrightGain = autoBrightGain,
-                effectiveIso = image.effectiveIso,
-                rgba16fBuffer = buffer
-            ),
+        val staged = BakeSourceStageOrder.stage(
+            buffer = frame,
+            denoise = denoise?.let { stage ->
+                { current -> stage.denoiseSlice(current, bounds.left, bounds.top, width, height) }
+            },
+            inpaint = inpaint?.let { overlay ->
+                { current ->
+                    overlay.applyToLinearBuffer(
+                        buffer = current.rgba16fBuffer,
+                        width = current.width,
+                        height = current.height,
+                        originX = bounds.left,
+                        originY = bounds.top,
+                        sourceWidth = width,
+                        sourceHeight = height
+                    )
+                }
+            }
+        )
+        sliceTextureId = EditorTextureUploader.uploadLinearHalfFloat(
+            staged,
             existingTextureId = sliceTextureId
         )
-        sliceTextureId = uploaded
-        return uploaded
+        return sliceTextureId
     }
 
     /**
@@ -124,8 +139,12 @@ internal class BakeSourceTextures private constructor(
         val proxy = image.extractRgba16fScaled(maxEdge) ?: return 0
         // Normalized boxes resolve against the reduced frame, so the repaired areas land in the same
         // relative place as on the full-resolution export.
-        inpaint?.applyToLinearBuffer(proxy)
-        reducedTextureId = EditorTextureUploader.uploadLinearHalfFloat(proxy, 0)
+        val staged = BakeSourceStageOrder.stage(
+            buffer = proxy,
+            denoise = denoise?.let { stage -> { frame -> stage.denoiseWhole(frame) } },
+            inpaint = inpaint?.let { overlay -> { frame -> overlay.applyToLinearBuffer(frame) } }
+        )
+        reducedTextureId = EditorTextureUploader.uploadLinearHalfFloat(staged, 0)
         return reducedTextureId
     }
 
@@ -155,6 +174,7 @@ internal class BakeSourceTextures private constructor(
          *   LibRaw decode for Tier 3.
          * @param inpaint Pre-Pass A repair overlay; composed into the decode and into every Tier 2
          *   slice before upload. `null` keeps the plain source.
+         * @param denoise RAW denoise stage; applied **before** [inpaint] in every tier.
          * @return The staged textures, or `null` when decoding failed.
          */
         fun open(
@@ -162,14 +182,15 @@ internal class BakeSourceTextures private constructor(
             isRaw: Boolean,
             plan: SourceResidencyPlan,
             sourceLongEdge: Int,
-            inpaint: InpaintOverlay? = null
+            inpaint: InpaintOverlay? = null,
+            denoise: RawDenoiseBakeStage? = null
         ): BakeSourceTextures? {
             if (!File(sourcePath).isFile) {
                 Timber.e("Bake source is missing")
                 return null
             }
             return if (isRaw) {
-                openRaw(sourcePath, plan, sourceLongEdge, inpaint)
+                openRaw(sourcePath, plan, sourceLongEdge, inpaint, denoise)
             } else {
                 openBitmap(sourcePath, plan, inpaint)
             }
@@ -179,10 +200,11 @@ internal class BakeSourceTextures private constructor(
             sourcePath: String,
             plan: SourceResidencyPlan,
             sourceLongEdge: Int,
-            inpaint: InpaintOverlay?
+            inpaint: InpaintOverlay?,
+            denoise: RawDenoiseBakeStage?
         ): BakeSourceTextures? {
             if (plan.tier == SourceResidencyTier.NATIVE_SLICE) {
-                return openNativeSlice(sourcePath, plan, inpaint)
+                return openNativeSlice(sourcePath, plan, inpaint, denoise)
             }
             val maxEdge = if (plan.decodeHalfSize) {
                 // Half size keeps a 100MP sensor inside the budget; the texture cap keeps the
@@ -197,11 +219,15 @@ internal class BakeSourceTextures private constructor(
                 Timber.e(oom, "OOM while decoding the bake RAW source")
                 null
             } ?: return null
-            // Compose before the proxy is derived and before the texture upload, so the proxy and the
-            // full frame always describe the same repaired pixels.
-            inpaint?.applyToLinearBuffer(linear)
-            val proxyBuffer = linear.downscaledTo(PROXY_MAX_EDGE_PX)
-            val full = EditorTextureUploader.uploadLinearHalfFloat(linear, 0)
+            // Denoise, then compose the repairs, before the proxy is derived and before the upload,
+            // so the proxy and the full frame always describe the same pixels.
+            val staged = BakeSourceStageOrder.stage(
+                buffer = linear,
+                denoise = denoise?.let { stage -> { frame -> stage.denoiseWhole(frame) } },
+                inpaint = inpaint?.let { overlay -> { frame -> overlay.applyToLinearBuffer(frame) } }
+            )
+            val proxyBuffer = staged.downscaledTo(PROXY_MAX_EDGE_PX)
+            val full = EditorTextureUploader.uploadLinearHalfFloat(staged, 0)
             if (full == 0) return null
             val proxy = EditorTextureUploader.uploadLinearHalfFloat(proxyBuffer, 0)
             if (proxy == 0) {
@@ -209,13 +235,14 @@ internal class BakeSourceTextures private constructor(
                 return null
             }
             return BakeSourceTextures(
-                width = linear.width,
-                height = linear.height,
+                width = staged.width,
+                height = staged.height,
                 isLinear = true,
-                autoBrightGain = linear.autoBrightGain,
+                autoBrightGain = staged.autoBrightGain,
                 native = null,
                 plan = plan,
                 inpaint = inpaint,
+                denoise = denoise,
                 fullTextureId = full,
                 proxyTextureId = proxy
             )
@@ -224,7 +251,8 @@ internal class BakeSourceTextures private constructor(
         private fun openNativeSlice(
             sourcePath: String,
             plan: SourceResidencyPlan,
-            inpaint: InpaintOverlay?
+            inpaint: InpaintOverlay?,
+            denoise: RawDenoiseBakeStage?
         ): BakeSourceTextures? {
             val native = try {
                 cn.devcxl.photosync.wrapper.NativeRgb16.decode(sourcePath, halfSize = false)
@@ -237,8 +265,12 @@ internal class BakeSourceTextures private constructor(
                 native.close()
                 return null
             }
-            inpaint?.applyToLinearBuffer(proxyBuffer)
-            val proxy = EditorTextureUploader.uploadLinearHalfFloat(proxyBuffer, 0)
+            val stagedProxy = BakeSourceStageOrder.stage(
+                buffer = proxyBuffer,
+                denoise = denoise?.let { stage -> { frame -> stage.denoiseWhole(frame) } },
+                inpaint = inpaint?.let { overlay -> { frame -> overlay.applyToLinearBuffer(frame) } }
+            )
+            val proxy = EditorTextureUploader.uploadLinearHalfFloat(stagedProxy, 0)
             if (proxy == 0) {
                 native.close()
                 return null
@@ -251,6 +283,7 @@ internal class BakeSourceTextures private constructor(
                 native = native,
                 plan = plan,
                 inpaint = inpaint,
+                denoise = denoise,
                 fullTextureId = 0,
                 proxyTextureId = proxy
             )
@@ -295,6 +328,7 @@ internal class BakeSourceTextures private constructor(
                 native = null,
                 plan = plan,
                 inpaint = inpaint,
+                denoise = null,
                 fullTextureId = full,
                 proxyTextureId = proxyTexture
             )

@@ -436,11 +436,53 @@ data class CloudEditLayerRef(
 )
 
 /**
+ * Non-destructive RAW AI denoise parameters (spec §8.1).
+ *
+ * This group is **pure parameters**: it never references a pixel asset and nothing about it is
+ * persisted beyond the JSON document. `enabled` only states the user's intent; the pixels are
+ * recomputed from the source every time the editor opens, because a full-resolution linear frame
+ * (183 MiB at 24 MP) would exceed the 64 MiB AI asset budget.
+ *
+ * @property enabled Turns the TreeNet Light pass on.
+ * @property strength Blend factor in `0..100`; `0` is the identity.
+ * @property isoOverride Manual ISO correction, or `null` to use the frame's `effectiveIso`.
+ * @property modelId Catalog entry to run; blank selects the pinned TreeNet Light default.
+ */
+data class RawDenoiseOps(
+    val enabled: Boolean = false,
+    val strength: Int = DEFAULT_STRENGTH,
+    val isoOverride: Int? = null,
+    val modelId: String = ""
+) {
+
+    /** True when this group must be skipped by the renderer. */
+    fun isIdentity(): Boolean = !enabled
+
+    companion object {
+
+        /** Default strength of a freshly enabled group, shared with `EditorSettings`. */
+        const val DEFAULT_STRENGTH = 70
+
+        /** Legal lower bound of [strength]. */
+        const val MIN_STRENGTH = 0
+
+        /** Legal upper bound of [strength]. */
+        const val MAX_STRENGTH = 100
+
+        /** Legal lower bound of a manual [isoOverride]. */
+        const val MIN_ISO_OVERRIDE = 50
+
+        /** Legal upper bound of a manual [isoOverride], the conditioning formula's ceiling. */
+        const val MAX_ISO_OVERRIDE = 65_535
+    }
+}
+
+/**
  * Non-destructive parametric edit graph v2 for a single photo.
  *
- * Schema v2 adds the optional AI groups ([subject], [inpaint], [sky] and [cloudLayer]). Every one
- * defaults to a neutral value, so a v1 document and an untouched v2 graph both report
- * [isIdentity] and keep the renderer's zero-cost short circuit.
+ * Schema v2 adds the optional AI groups ([subject], [inpaint], [sky], [cloudLayer] and
+ * [rawDenoise]). Every one defaults to a neutral value, so a v1 document and an untouched v2 graph
+ * both report [isIdentity] and keep the renderer's zero-cost short circuit.
  */
 data class EditGraph(
     val schema: Int = CURRENT_SCHEMA_VERSION,
@@ -454,7 +496,8 @@ data class EditGraph(
     val subject: SubjectOps = SubjectOps(),
     val inpaint: List<InpaintPatchRef> = emptyList(),
     val sky: SkyOps = SkyOps(),
-    val cloudLayer: CloudEditLayerRef? = null
+    val cloudLayer: CloudEditLayerRef? = null,
+    val rawDenoise: RawDenoiseOps = RawDenoiseOps()
 ) {
     /**
      * Returns true when every parameter equals its neutral default so no edit record needs
@@ -471,7 +514,8 @@ data class EditGraph(
             subject.isIdentity() &&
             inpaint.isEmpty() &&
             sky.isIdentity() &&
-            cloudLayer == null
+            cloudLayer == null &&
+            rawDenoise.isIdentity()
 
     /**
      * True when Pass A (crop, rotate, straighten, perspective, lateral CA or warp mesh) must run;

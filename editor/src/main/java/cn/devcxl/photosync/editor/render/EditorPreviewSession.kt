@@ -41,9 +41,17 @@ internal class EditorPreviewSession(
     previewCacheJpegQuality: Int = PreviewCacheWriter.DEFAULT_PREVIEW_JPEG_QUALITY
 ) {
 
-    /** The source the canvas renders: the untouched decode or its inpaint-composed copy. */
+    /** The decode the canvas renders: the untouched decode or its inpaint-composed copy. */
     var source: EditorSource? = null
         private set
+
+    /** The untouched decode, before RAW denoise and repair; the comparison source. */
+    val untouchedSource: EditorSource?
+        get() = originalSource
+
+    /** Longest edge of the drag proxy derived from the linear base. */
+    val proxyMaxEdgePx: Int
+        get() = minOf(EditorSourceLoader.LINEAR_PROXY_MAX_EDGE_PX, previewMaxEdgePx)
 
     private val cacheRenderer = PreviewCacheRenderer(
         cacheDir = cacheDir,
@@ -53,9 +61,14 @@ internal class EditorPreviewSession(
         jpegQuality = previewCacheJpegQuality
     )
     private var originalSource: EditorSource? = null
+    private var denoisedSource: EditorSource? = null
     private var composedSource: EditorSource? = null
     private var appliedInpaint: List<InpaintPatchRef> = emptyList()
     private var stagedSky: SkyLayerPixels? = null
+
+    /** The decode denoise and repair compose from: the denoised base when one is staged. */
+    private val baseSource: EditorSource?
+        get() = denoisedSource ?: originalSource
 
     /**
      * True when the staged source is a 16-bit linear RAW buffer, i.e. the `BaseLook` toggle can
@@ -73,6 +86,8 @@ internal class EditorPreviewSession(
         val loaded = EditorSourceLoader.load(sourcePath, isRaw, preferLinear, previewMaxEdgePx)
         composedSource?.release()
         composedSource = null
+        denoisedSource?.release()
+        denoisedSource = null
         appliedInpaint = emptyList()
         originalSource = loaded
         source = loaded
@@ -92,19 +107,20 @@ internal class EditorPreviewSession(
      *
      * @return True when the canvas source changed and a new frame is required.
      */
-    fun applyInpaintOverlay(graph: EditGraph): Boolean {
+    fun applyInpaintOverlay(graph: EditGraph, force: Boolean = false): Boolean {
         val original = originalSource ?: return false
-        if (graph.inpaint == appliedInpaint) return false
+        if (!force && graph.inpaint == appliedInpaint) return false
         appliedInpaint = graph.inpaint
+        val base = baseSource ?: original
         if (graph.inpaint.isEmpty()) {
-            restoreOriginalSource(original)
+            restoreOriginalSource(base)
             return true
         }
         val overlay = InpaintOverlay.of(filesDir, graph) ?: return false
-        val composed = EditorSourceComposer.compose(original, overlay)
+        val composed = EditorSourceComposer.compose(base, overlay)
         if (composed == null) {
             Timber.w("Inpaint overlay could not be composed; keeping the unrepaired preview")
-            restoreOriginalSource(original)
+            restoreOriginalSource(base)
             return true
         }
         // The previous copy is only dropped here: the GL thread may still be uploading it, so it is
@@ -113,6 +129,30 @@ internal class EditorPreviewSession(
         source = composed
         renderer.setSource(composed)
         renderer.setCompareSource(original)
+        return true
+    }
+
+    /**
+     * Replaces the base the canvas and the repair overlay compose from with [denoised], or restores
+     * the untouched decode when `null`.
+     *
+     * The compare source is always the **untouched** decode, so press-and-hold shows the frame
+     * before denoise, repair and grading. Called from the main thread by
+     * [cn.devcxl.photosync.editor.ui.EditorRawDenoiseCoordinator].
+     *
+     * @return True when the canvas source changed and a new frame is required.
+     */
+    fun setDenoisedBase(denoised: EditorSource.LinearRawSource?, graph: EditGraph): Boolean {
+        val current = baseSource ?: return false
+        if (denoised != null) {
+            denoisedSource = denoised
+        } else {
+            denoisedSource?.release()
+            denoisedSource = null
+        }
+        if (baseSource == current) return false
+        appliedInpaint = emptyList()
+        applyInpaintOverlay(graph, force = true)
         return true
     }
 
@@ -232,8 +272,9 @@ internal class EditorPreviewSession(
      * [PreviewCacheWriter] (the CPU reference implementation) whenever the GPU cannot reproduce the
      * graph exactly.
      *
-     * The cache is always rendered from the **untouched** decode with `graph.inpaint` composed in, so
-     * a repeated save can never stack the same patch twice.
+     * The cache is rendered from the **untouched** decode (or the denoised base when RAW denoise is
+     * staged) with `graph.inpaint` composed in, so a repeated save can never stack the same patch
+     * twice. With denoise enabled the gallery and the canvas agree on the noise level.
      *
      * @param warpField Composed displacement grid (face MLS + body + liquify) so the cache matches
      *   the canvas exactly.
@@ -245,7 +286,7 @@ internal class EditorPreviewSession(
         warpField: WarpDisplacementField? = null,
         skinMask: FloatArray? = null
     ): String? {
-        val base = originalSource ?: return null
+        val base = baseSource ?: return null
         return cacheRenderer.render(base, graph, warpField, skinMask)
     }
 
@@ -260,17 +301,19 @@ internal class EditorPreviewSession(
         return PostPassAFrameRenderer.render(current, graph, warpField, inpaint = null)
     }
 
-    private fun restoreOriginalSource(original: EditorSource) {
+    private fun restoreOriginalSource(base: EditorSource) {
         composedSource = null
-        source = original
-        renderer.setSource(original)
-        renderer.setCompareSource(null)
+        source = base
+        renderer.setSource(base)
+        renderer.setCompareSource(if (denoisedSource != null) originalSource else null)
     }
 
     /** Releases staged textures and recycles any bitmaps owned by the source. */
     fun release() {
         composedSource?.release()
         composedSource = null
+        denoisedSource?.release()
+        denoisedSource = null
         originalSource?.release()
         originalSource = null
         source = null

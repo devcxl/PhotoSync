@@ -51,7 +51,8 @@ data class SourceSliceBounds(
 data class SourceSliceRequest(
     val rect: SourceSliceRect,
     val bounds: SourceSliceBounds,
-    val exceedsUploadLimit: Boolean
+    val exceedsUploadLimit: Boolean,
+    val denoiseHaloPx: Int = 0
 )
 
 /**
@@ -65,6 +66,15 @@ object SourceSlicePlanner {
 
     /** Extra source pixels around the inverse-mapped border for bilinear texel centres. */
     const val MARGIN_PX = 4
+
+    /**
+     * Receptive-field halo the RAW denoiser needs around a Tier 2 slice.
+     *
+     * The pass is anchored to the global tile grid, so a band never re-plans the grid from its own
+     * origin; the halo only keeps the blended tile ramps away from the exported core. The caller
+     * passes `0` when the graph does not run RAW denoise, which keeps the fast path byte-identical.
+     */
+    const val DENOISE_HALO_PX = 64
 
     /** Samples per band edge when bounding the inverse image. */
     const val SAMPLES_PER_EDGE = 4
@@ -81,6 +91,7 @@ object SourceSlicePlanner {
      * @param marginPx Bilinear safety margin in source pixels.
      * @param maxEdgePx Longest slice edge the uploader accepts.
      * @param extraMarginUv Extra normalized UV margin added when Pass A carries a warp field.
+     * @param denoiseHaloPx Extra source pixels added outside [marginPx] for the RAW denoise pass.
      */
     fun plan(
         postCropToPreCrop: Mat3,
@@ -91,7 +102,8 @@ object SourceSlicePlanner {
         sourceHeight: Int,
         marginPx: Int = MARGIN_PX,
         maxEdgePx: Int = SourceResidencyPlanner.MAX_SLICE_EDGE_PX,
-        extraMarginUv: Float = 0.0f
+        extraMarginUv: Float = 0.0f,
+        denoiseHaloPx: Int = 0
     ): SourceSliceRequest {
         require(cropWidth > 0 && cropHeight > 0) { "Crop frame must be positive" }
         require(sourceWidth > 0 && sourceHeight > 0) { "Source frame must be positive" }
@@ -115,11 +127,13 @@ object SourceSlicePlanner {
             return SourceSliceRequest(SourceSliceRect.FULL, fullBounds(sourceWidth, sourceHeight), false)
         }
         val warpMargin = extraMarginUv.takeIf { it.isFinite() && it > 0.0f } ?: 0.0f
+        val denoiseHalo = denoiseHaloPx.coerceAtLeast(0)
+        val totalMargin = marginPx + denoiseHalo
         val bounds = clampBounds(
-            left = floor((minU - warpMargin) * sourceWidth).toInt() - marginPx,
-            top = floor((minV - warpMargin) * sourceHeight).toInt() - marginPx,
-            right = ceil((maxU + warpMargin) * sourceWidth).toInt() + marginPx,
-            bottom = ceil((maxV + warpMargin) * sourceHeight).toInt() + marginPx,
+            left = floor((minU - warpMargin) * sourceWidth).toInt() - totalMargin,
+            top = floor((minV - warpMargin) * sourceHeight).toInt() - totalMargin,
+            right = ceil((maxU + warpMargin) * sourceWidth).toInt() + totalMargin,
+            bottom = ceil((maxV + warpMargin) * sourceHeight).toInt() + totalMargin,
             sourceWidth = sourceWidth,
             sourceHeight = sourceHeight
         )
@@ -130,7 +144,12 @@ object SourceSlicePlanner {
             width = bounds.width.toFloat() / sourceWidth,
             height = bounds.height.toFloat() / sourceHeight
         )
-        return SourceSliceRequest(rect = rect, bounds = bounds, exceedsUploadLimit = exceeds)
+        return SourceSliceRequest(
+            rect = rect,
+            bounds = bounds,
+            exceedsUploadLimit = exceeds,
+            denoiseHaloPx = denoiseHalo
+        )
     }
 
     private fun boundarySamples(

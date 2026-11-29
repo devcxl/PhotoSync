@@ -38,6 +38,7 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 - **Detail and effects** — clarity, texture, dehaze, sharpen, noise reduction, 3D LUT (.cube), grain, vignette, lateral CA/defringe
 - **Geometry** — crop, rotate/flip, perspective, liquify brush with persisted displacement grids
 - **RAW** — 16-bit linear decode with Base Look (Camera Default / Linear Neutral), preserving highlight headroom
+- **RAW AI denoise** — TreeNet Light linear-domain denoise conditioned on effective ISO, with a highlight-headroom guard; the editor offers an on/off switch, a 0–100 strength slider and auto/manual ISO, and strength changes only re-blend a cached frame
 
 **Portrait**
 - **Skin** — smoothing and even tone (MediaPipe segmentation)
@@ -49,18 +50,18 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 - **Independent foreground/background grading** — separate exposure, temperature and saturation offsets
 - **Smart erase** — MI-GAN repair for any painted area: source-pixel brush (8–1200 px with small/medium/large presets), fine/fast modes, and progressive batch commits you can stop while keeping finished work
 - **Sky replacement** — model-free classic sky segmentation, four 0 KB procedural skies, optional CC0 cloud pack (not bundled) and OKLab foreground relighting
-- **On-demand model manager** — MODNet and MI-GAN never ship in the APK; the "AI models" page downloads from ordered mirrors or imports a local `.onnx`, verified by exact byte size and SHA-256
+- **RAW denoise model** — TreeNet Light (1.4 MB) is downloaded or imported like MODNet and MI-GAN, verified by exact byte size and SHA-256
+- **On-demand model manager** — MODNet, MI-GAN and TreeNet never ship in the APK; the "AI models" page downloads from ordered mirrors or imports a local `.onnx`
 - **Optional cloud enhancement (off by default)** — pure BYOK OpenAI-compatible / Gemini / self-hosted ComfyUI; HTTPS only, redirects disabled, every EXIF tag and embedded thumbnail stripped before upload
 
 **Settings and diagnostics**
-- **Unified settings page** — one gear entry with six groups: tethering and gallery, editor, AI tools, cloud enhancement, storage and cache, about and diagnostics
+- **Category hub and detail pages** — the gear opens a hub whose rows show only icon, title and a zero-I/O summary; the tethering, editor, AI, storage and about pages load on demand, while cloud credentials still open the existing cloud page directly
 - **Storage and diagnostics** — per-category usage and cleanup for models, AI edit assets, preview cache, LUTs and skies, plus a read-only summary of the effective settings
 
 **Tethered darkroom**
 - **User presets** — save/apply a look including portrait work, plus five built-in presets
 - **LiveTetherPreset** — new captures automatically receive the active preset
-- **Copy/paste between photos** — choose the axes to carry (grade, skin, reshape, geometry, liquify)
-- **Batch export** — queue a multi-selection for background export
+- **Copy/paste between photos** — choose the axes to carry (grade, skin, reshape, geometry, liquify; RAW-denoise parameters are off by default and require an explicit check)
 
 **RAW and export**
 - **RAW decoding** — LibRaw + lcms2, 20+ formats including ARW, CR3, NEF, DNG, RAF
@@ -73,7 +74,7 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 - Quickly import RAW/JPEG to a tablet or large screen for review
 - On-location finishing: apply a preset, liquify and face/body reshaping before delivery
 - On-location delivery: cut out the subject onto a transparent PNG, erase passers-by, replace the sky
-- Batch export to local storage, no compression, no cloud upload
+- Full-resolution export to local storage, no compression, no cloud upload
 
 ## Quick Start
 
@@ -98,7 +99,6 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 | On-device AI | ONNX Runtime 1.22.0 (CPU / XNNPACK; models are downloaded on demand and never bundled) |
 | Secrets | AndroidKeyStore (AES-256-GCM, used only by the opt-in BYOK cloud enhancement) |
 | Rendering | OpenGL ES 3.0 offscreen chain (Pass A–D) |
-| Background work | WorkManager (batch export) |
 | Architecture | MVVM + Clean Architecture |
 | Min version | Android 7.0 (API 24) |
 

@@ -47,6 +47,7 @@ enum class EditParameterKey {
     AI_INPAINT,
     AI_SKY,
     AI_CLOUD,
+    AI_RAW_DENOISE,
     PRESET
 }
 

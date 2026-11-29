@@ -31,10 +31,12 @@ object EditValidator {
         val inpaint = sanitizeInpaint(graph.inpaint)
         val sky = sanitizeSky(graph.sky)
         val cloudLayer = sanitizeCloudLayer(graph.cloudLayer)
+        val rawDenoise = sanitizeRawDenoise(graph.rawDenoise)
         val carriesAiOps = graph.subject != SubjectOps() ||
             graph.inpaint.isNotEmpty() ||
             graph.sky != SkyOps() ||
-            graph.cloudLayer != null
+            graph.cloudLayer != null ||
+            rawDenoise.enabled
         return EditGraph(
             schema = if (carriesAiOps) {
                 EditGraph.CURRENT_SCHEMA_VERSION
@@ -51,7 +53,8 @@ object EditValidator {
             subject = subject,
             inpaint = inpaint,
             sky = sky,
-            cloudLayer = cloudLayer
+            cloudLayer = cloudLayer,
+            rawDenoise = rawDenoise
         )
     }
 
@@ -272,4 +275,28 @@ object EditValidator {
             providerTag = layer.providerTag.trim().take(MAX_PROVIDER_TAG_LENGTH)
         )
     }
+
+    /**
+     * Clamps the pure RAW-denoise parameters and refuses an unknown model id.
+     *
+     * Only the pinned catalog default (`""`) and a known TreeNet id may enable the pass; anything
+     * else is treated as a stale row: the id is cleared and the switch is turned off, so a hostile
+     * document can never point the loader at an arbitrary artifact.
+     */
+    private fun sanitizeRawDenoise(ops: RawDenoiseOps): RawDenoiseOps {
+        val modelId = ops.modelId.trim()
+        val idIsKnown = modelId.isEmpty() || modelId == RAW_DENOISE_MODEL_ID
+        return RawDenoiseOps(
+            enabled = ops.enabled && idIsKnown,
+            strength = ops.strength.coerceIn(RawDenoiseOps.MIN_STRENGTH, RawDenoiseOps.MAX_STRENGTH),
+            isoOverride = ops.isoOverride?.coerceIn(
+                RawDenoiseOps.MIN_ISO_OVERRIDE,
+                RawDenoiseOps.MAX_ISO_OVERRIDE
+            ),
+            modelId = if (idIsKnown) modelId else ""
+        )
+    }
+
+    /** Id of the only RAW-denoise artifact this schema knows how to run. */
+    private const val RAW_DENOISE_MODEL_ID = "treenet-denoise-light"
 }

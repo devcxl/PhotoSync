@@ -105,7 +105,8 @@ internal class BakeBandEncoder(
             sourceWidth = source.width,
             sourceHeight = source.height,
             maxEdgePx = source.maxSliceEdgePx,
-            extraMarginUv = frameTemplate.maxWarpDisplacementUv
+            extraMarginUv = frameTemplate.maxWarpDisplacementUv,
+            denoiseHaloPx = if (source.usesRawDenoise) SourceSlicePlanner.DENOISE_HALO_PX else 0
         )
         if (request.exceedsUploadLimit) {
             val reduced = source.uploadReducedFullFrame(source.maxSliceEdgePx)

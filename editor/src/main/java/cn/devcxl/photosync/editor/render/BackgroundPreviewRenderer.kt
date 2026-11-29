@@ -25,7 +25,10 @@ import cn.devcxl.photosync.editor.export.BakeConcurrencyGate
 import cn.devcxl.photosync.editor.export.BakePortraitSupport
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.vision.DefaultRawDenoiseEngine
 import cn.devcxl.photosync.editor.vision.PortraitPreviewCache
+import cn.devcxl.photosync.editor.vision.RawDenoiseFailure
+import cn.devcxl.photosync.editor.vision.RawDenoiseResult
 import cn.devcxl.photosync.editor.vision.SkyMask
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
@@ -183,10 +186,16 @@ object BackgroundPreviewRenderer {
             }
             // Preparation owns the lease until the GPU dispatch takes it over.
             val prepStartedAt = SystemClock.elapsedRealtime()
+            val denoised = try {
+                denoisePreviewSource(context, filesDir, lease.source, graph)
+            } catch (cancelled: CancellationException) {
+                lease.close()
+                throw cancelled
+            }
             val request = PreviewFailurePolicy.prepareOrRelease(lease) {
                 buildRequest(
                     context, filesDir, outDir, sourcePath, isRaw, graph, lease.source,
-                    subjectMaskOverride, skyMaskOverride
+                    subjectMaskOverride, skyMaskOverride, denoised
                 )
             }
             prepareMs = SystemClock.elapsedRealtime() - prepStartedAt
@@ -236,7 +245,7 @@ object BackgroundPreviewRenderer {
                 val cpuStartedAt = SystemClock.elapsedRealtime()
                 // Bounded: one CPU preview at a time, and a RAW preview yields to a running bake.
                 val rendered = PreviewCpuGate.render(isRaw) {
-                    renderOnCpu(outDir, request, cpuLease.source)
+                    renderOnCpu(outDir, request, request.source)
                 }
                 cpuMs = SystemClock.elapsedRealtime() - cpuStartedAt
                 if (rendered != null && sourceChanged(version)) {
@@ -375,18 +384,21 @@ object BackgroundPreviewRenderer {
         graph: EditGraph,
         source: EditorSource,
         subjectMaskOverride: SubjectMask?,
-        skyMaskOverride: SkyMask?
+        skyMaskOverride: SkyMask?,
+        denoised: EditorSource? = null
     ): OffscreenPreviewRequest {
+        val renderSource = denoised ?: source
         val portrait = resolvePortrait(context, filesDir, sourcePath, isRaw, graph, source)
         val inpaint = InpaintOverlay.of(filesDir, graph)
-        val subject = subjectMaskOverride?.let { SubjectCompositeLoader.fromSource(source, it) }
-            ?: SubjectCompositeLoader.resolve(graph, source, filesDir, inpaint)
-        val (outWidth, outHeight) = OffscreenPreviewFrames.outputSize(graph, source.width, source.height)
+        val subject = subjectMaskOverride?.let { SubjectCompositeLoader.fromSource(renderSource, it) }
+            ?: SubjectCompositeLoader.resolve(graph, renderSource, filesDir, inpaint)
+        val (outWidth, outHeight) =
+            OffscreenPreviewFrames.outputSize(graph, renderSource.width, renderSource.height)
         val sky = if (graph.sky.isIdentity()) {
             null
         } else {
             SkyPreparer.prepare(
-                source = source,
+                source = renderSource,
                 graph = graph,
                 filesDir = filesDir,
                 outputWidth = outWidth,
@@ -395,7 +407,7 @@ object BackgroundPreviewRenderer {
             )
         }
         return OffscreenPreviewRequest(
-            source = source,
+            source = renderSource,
             graph = graph,
             warpField = portrait.warpField,
             skinMask = portrait.skinMask,
@@ -407,6 +419,58 @@ object BackgroundPreviewRenderer {
             sky = sky,
             jpegQuality = EditorSettings(context).previewCacheJpegQuality
         )
+    }
+
+    /**
+     * Runs the RAW denoise pass for the cached preview.
+     *
+     * A JPEG graph, a disabled switch, a zero strength or a missing artifact all return `null`, so
+     * the caller keeps the untouched decode. The inference is serialized with a running full-size
+     * bake on [BakeConcurrencyGate.rawBakeMutex]; an OOM abandons only this cache write.
+     */
+    private suspend fun denoisePreviewSource(
+        context: Context,
+        filesDir: File,
+        source: EditorSource,
+        graph: EditGraph
+    ): EditorSource? {
+        val linear = source as? EditorSource.LinearRawSource ?: return null
+        val ops = graph.rawDenoise
+        if (!ops.enabled || ops.strength <= 0) return null
+        return BakeConcurrencyGate.rawBakeMutex.withLock {
+            val engine = DefaultRawDenoiseEngine(
+                filesDir = filesDir,
+                tier = EditorSettings(context).resolveMemoryTier(context)
+            )
+            if (!engine.isInstalled()) {
+                Timber.w("RAW preview denoise skipped: the TreeNet artifact is not installed")
+                return@withLock null
+            }
+            try {
+                when (
+                    val result = engine.run(
+                        source = linear.full,
+                        strength = ops.strength,
+                        isoOverride = ops.isoOverride
+                    )
+                ) {
+                    is RawDenoiseResult.Success -> EditorSource.LinearRawSource(
+                        full = result.buffer,
+                        proxy = result.buffer.downscaledTo(EditorSourceLoader.LINEAR_PROXY_MAX_EDGE_PX)
+                    )
+                    is RawDenoiseResult.Failure -> {
+                        if (result.reason == RawDenoiseFailure.CANCELLED) {
+                            throw CancellationException("RAW preview denoise cancelled")
+                        }
+                        Timber.w("RAW preview denoise failed (%s); keeping the original", result.reason)
+                        null
+                    }
+                }
+            } catch (oom: OutOfMemoryError) {
+                Timber.e(oom, "OOM while denoising a background preview")
+                null
+            }
+        }
     }
 
     /** Runs the CPU reference renderer; every expected failure is logged and yields `null`. */

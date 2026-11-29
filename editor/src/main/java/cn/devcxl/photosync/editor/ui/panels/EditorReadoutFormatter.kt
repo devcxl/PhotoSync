@@ -130,6 +130,7 @@ internal class EditorReadoutFormatter(private val context: Context) {
             EditorTool.SKIN_SMOOTH to R.string.editor_value_skin_modified,
             EditorTool.FACE_RESHAPE to R.string.editor_value_reshape_modified,
             EditorTool.BODY_RESHAPE to R.string.editor_value_body_modified,
+            EditorTool.AI_RAW_DENOISE to R.string.editor_value_raw_denoise_modified,
             EditorTool.PRESET to R.string.editor_value_preset_modified
         )
 

@@ -18,6 +18,11 @@ package cn.devcxl.photosync.editor.domain
  * either keep its own mask or recompute one from its own image. `sky` follows the same rule: its
  * *parameters* are a reusable look, but the source's sky mask is dropped so the target computes its
  * own from its own horizon.
+ *
+ * [includeAiRawDenoise] is a **pure parameter axis** and defaults to `false`. Noise is a
+ * frame-correlated property (two shots of the same scene at different ISOs need different
+ * strengths), and carrying it would make one paste trigger a full tiled inference on the target.
+ * When the user explicitly checks it, only the parameters travel; no linear pixels are ever copied.
  */
 data class CopyMask(
     val includeBaseLook: Boolean = true,
@@ -30,7 +35,8 @@ data class CopyMask(
     val includeLiquify: Boolean = false,
     val includePortraitReshapeBody: Boolean = false,
     val includeAiSubject: Boolean = true,
-    val includeAiSky: Boolean = true
+    val includeAiSky: Boolean = true,
+    val includeAiRawDenoise: Boolean = false
 ) {
 
     /**
@@ -49,7 +55,8 @@ data class CopyMask(
             effects = pick(includeEffects, source.effects, target.effects),
             portrait = mergePortrait(source.portrait, target.portrait),
             subject = mergeSubject(source.subject, target.subject),
-            sky = mergeSky(source.sky, target.sky)
+            sky = mergeSky(source.sky, target.sky),
+            rawDenoise = pick(includeAiRawDenoise, source.rawDenoise, target.rawDenoise)
         )
         return EditValidator.sanitize(merged)
     }
@@ -113,7 +120,7 @@ data class CopyMask(
     companion object {
 
         /** Number of independently selectable axes in the copy checklist. */
-        const val AXIS_COUNT = 11
+        const val AXIS_COUNT = 12
 
         /**
          * Maps the `AXIS_COUNT` copy-checklist checkboxes onto a mask.
@@ -132,7 +139,8 @@ data class CopyMask(
             includeLiquify = checked.getOrElse(7) { false },
             includePortraitReshapeBody = checked.getOrElse(8) { false },
             includeAiSubject = checked.getOrElse(9) { true },
-            includeAiSky = checked.getOrElse(10) { true }
+            includeAiSky = checked.getOrElse(10) { true },
+            includeAiRawDenoise = checked.getOrElse(11) { false }
         )
     }
 }
@@ -177,7 +185,8 @@ object PresetGraphMerger {
      * additionally clear its [LiquifySession] mesh when it applies this reset; the history
      * coordinator records both halves as one undoable step. The external AI payloads referenced by
      * `subject`, `inpaint` and `cloudLayer` become unreferenced and are reclaimed by the offline
-     * [AiAssetStore] collector.
+     * [AiAssetStore] collector. The RAW-denoise group carries parameters only, so resetting it is
+     * just another neutral assignment.
      */
     fun resetToOriginal(target: EditGraph): EditGraph = EditValidator.sanitize(
         target.copy(
@@ -191,7 +200,8 @@ object PresetGraphMerger {
             subject = SubjectOps(),
             inpaint = emptyList(),
             sky = SkyOps(),
-            cloudLayer = null
+            cloudLayer = null,
+            rawDenoise = RawDenoiseOps()
         )
     )
 

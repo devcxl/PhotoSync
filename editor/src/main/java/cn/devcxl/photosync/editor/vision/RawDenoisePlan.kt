@@ -164,6 +164,102 @@ object RawDenoisePlanner {
         )
     }
 
+    /**
+     * Plans the slice-local tiles of a [regionWidth] × [regionHeight] sub-frame of a larger source.
+     *
+     * A Tier 2 bake uploads one inverse-mapped slice at a time, yet the model must see the **same**
+     * global grid as a full-frame run, otherwise two adjacent bands would get different
+     * squeeze-excitation statistics and a visible low-frequency seam. Interior origins therefore
+     * keep the global `k × step` phase; the first and last tiles of the region are clamped to the
+     * region edge (the tail tile uses `regionExtent - tile`), so every region pixel is still
+     * covered. Those clamped edge tiles are the documented residual risk of Tier 2.
+     *
+     * @param sourceWidth Full upright source width the global grid is anchored to.
+     * @param sourceHeight Full upright source height the global grid is anchored to.
+     * @param regionLeft Left edge of the extracted slice in source pixels.
+     * @param regionTop Top edge of the extracted slice in source pixels.
+     * @param regionWidth Width of the extracted slice; must be positive.
+     * @param regionHeight Height of the extracted slice; must be positive.
+     * @param spec Tile geometry row.
+     * @return A plan whose tile origins are relative to the region.
+     */
+    fun planRegion(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        regionLeft: Int,
+        regionTop: Int,
+        regionWidth: Int,
+        regionHeight: Int,
+        spec: RawDenoiseSpec = RawDenoiseSpec.STANDARD
+    ): RawDenoisePlan {
+        require(sourceWidth > 0 && sourceHeight > 0) { "Denoise region needs a positive source size" }
+        require(regionWidth > 0 && regionHeight > 0) { "Denoise region must not be empty" }
+        require(regionLeft >= 0 && regionTop >= 0) { "Denoise region origin must not be negative" }
+        require(regionLeft + regionWidth <= sourceWidth) { "Denoise region must fit the source width" }
+        require(regionTop + regionHeight <= sourceHeight) { "Denoise region must fit the source height" }
+        val columns = regionSegments(sourceWidth, regionLeft, regionWidth, spec)
+        val rows = regionSegments(sourceHeight, regionTop, regionHeight, spec)
+        val tiles = ArrayList<RawDenoiseTile>(columns.size * rows.size)
+        for (rowIndex in rows.indices) {
+            for (columnIndex in columns.indices) {
+                val column = columns[columnIndex]
+                val row = rows[rowIndex]
+                tiles += RawDenoiseTile(
+                    index = tiles.size,
+                    column = columnIndex,
+                    row = rowIndex,
+                    originX = column.origin,
+                    originY = row.origin,
+                    extentWidth = column.extent,
+                    extentHeight = row.extent,
+                    validWidth = minOf(column.extent, regionWidth - column.origin),
+                    validHeight = minOf(row.extent, regionHeight - row.origin),
+                    leftOverlapPx = overlapBefore(columns, columnIndex),
+                    rightOverlapPx = overlapAfter(columns, columnIndex),
+                    topOverlapPx = overlapBefore(rows, rowIndex),
+                    bottomOverlapPx = overlapAfter(rows, rowIndex)
+                )
+            }
+        }
+        return RawDenoisePlan(
+            sourceWidth = regionWidth,
+            sourceHeight = regionHeight,
+            spec = spec,
+            tiles = tiles.toList()
+        )
+    }
+
+    /**
+     * Region-local axis segments that keep the global grid phase.
+     *
+     * The global segments are computed exactly like [plan]; only those intersecting the region
+     * survive, translated by `-regionOrigin`. The region's own first and last segments are added
+     * so a slice whose boundaries fall between two global origins is still fully covered.
+     */
+    private fun regionSegments(
+        fullExtent: Int,
+        regionOrigin: Int,
+        regionExtent: Int,
+        spec: RawDenoiseSpec
+    ): List<AxisSegment> {
+        val tile = spec.tileSizePx
+        if (regionExtent <= tile) {
+            return listOf(
+                AxisSegment(origin = 0, extent = alignUp(regionExtent, RawDenoiseSpec.TILE_ALIGNMENT_PX))
+            )
+        }
+        val tailLocal = regionExtent - tile
+        val origins = linkedSetOf(0, tailLocal)
+        for (segment in segments(fullExtent, spec)) {
+            val start = segment.origin - regionOrigin
+            val end = start + segment.extent
+            if (end <= 0 || start >= regionExtent) continue
+            origins += start.coerceIn(0, tailLocal)
+        }
+        return origins.sorted().map { AxisSegment(origin = it, extent = tile) }
+    }
+
+
     /** One axis segment: a tile origin plus the extent the model sees. */
     private data class AxisSegment(val origin: Int, val extent: Int)
 
