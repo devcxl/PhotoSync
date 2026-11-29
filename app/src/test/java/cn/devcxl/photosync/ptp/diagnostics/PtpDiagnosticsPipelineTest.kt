@@ -1,10 +1,10 @@
 package cn.devcxl.photosync.ptp.diagnostics
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.ZipInputStream
 
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -34,7 +34,7 @@ class PtpDiagnosticsPipelineTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun shouldCapture14FieldDeviceInfoRecoveryAnd0x201eParamsInExportedZip() = runBlocking {
+    fun shouldCapture14FieldDeviceInfoRecoveryAnd0x201eParams_whenExportingZip() = runBlocking {
         val logDir = tempFolder.newFolder("ptp_diagnostics")
         val saltStore = InMemoryDiagnosticSaltStore("fixed-test-salt")
         val store = RollingPtpDiagnosticStore(
@@ -43,12 +43,18 @@ class PtpDiagnosticsPipelineTest {
             writerDispatcher = Dispatchers.Unconfined
         )
         val rawSerial = "PANASONIC-SECRET-99887766"
+        val manyOps = IntArray(80) { 0x9000 + it } + intArrayOf(
+            PtpOp.GET_DEVICE_INFO,
+            PtpOp.OPEN_SESSION,
+            PtpOp.CLOSE_SESSION
+        )
         val transport = DiagnosticFakeTransport(
             deviceInfoPayload = full14FieldDeviceInfoPayload(
                 manufacturer = "Panasonic",
                 model = "DC-S5",
                 deviceVersion = "2.9",
-                serialNumber = rawSerial
+                serialNumber = rawSerial,
+                operations = manyOps
             ),
             injectStaleHeaderOnce = true,
             injectSessionAlreadyOpenParam = 0x0000_0007
@@ -69,11 +75,10 @@ class PtpDiagnosticsPipelineTest {
 
         val bundler = DiagnosticReportBundler(DiagnosticSanitizer(saltStore))
         val zipBytes = ByteArrayOutputStream().also { out ->
-            bundler.writeZip(out, minimalEnvSnapshot()) { logText }
+            bundler.writeZip(out, DiagnosticTestFixtures.minimalEnvSnapshot()) { logText }
         }.toByteArray()
 
-        val entries = unzipUtf8(zipBytes)
-        val ptpLog = entries.getValue("ptp-log.txt")
+        val ptpLog = DiagnosticTestFixtures.unzipUtf8(zipBytes).getValue("ptp-log.txt")
 
         assertFalse("Raw serial must never reach disk or zip", ptpLog.contains(rawSerial))
         assertTrue(ptpLog.contains("serial=${store.sanitizer.fingerprintSerial(rawSerial)}"))
@@ -86,6 +91,7 @@ class PtpDiagnosticsPipelineTest {
         assertTrue(ptpLog.contains("props=0x5001"))
         assertTrue(ptpLog.contains("capture_formats=0x3801"))
         assertTrue(ptpLog.contains("image_formats=0x3801,0x3808"))
+        assertTrue("80+ opcode table must not be truncated at 240 chars", ptpLog.contains("0x904f"))
         assertTrue("0x201E response code must be logged", ptpLog.contains("code=0x201e"))
         assertTrue("0x201E response param (SessionID) must be logged", ptpLog.contains("0x00000007"))
         assertTrue("Transaction timing must be logged", ptpLog.contains("ms="))
@@ -96,7 +102,7 @@ class PtpDiagnosticsPipelineTest {
     }
 
     @Test
-    fun shouldRollTwoFilesUnderCapAndSurviveProcessRestart() = runBlocking {
+    fun shouldRollTwoFilesUnderCapAndSurviveRestart_whenLogsExceedSingleFileLimit() = runBlocking {
         val logDir = tempFolder.newFolder("rolling_cap")
         val saltStore = InMemoryDiagnosticSaltStore("roll-salt")
         val store = RollingPtpDiagnosticStore(
@@ -120,7 +126,6 @@ class PtpDiagnosticsPipelineTest {
         val files = logDir.listFiles().orEmpty().filter { it.isFile }
         assertTrue("At most two rolling files may exist, found ${files.size}", files.size <= 2)
 
-        // Simulate a fresh process opening the same directory.
         val restartedStore = RollingPtpDiagnosticStore(
             directory = logDir,
             saltStore = saltStore,
@@ -133,7 +138,7 @@ class PtpDiagnosticsPipelineTest {
     }
 
     @Test
-    fun shouldIsolateIoFailuresWithoutBreakingPtpConnect() = runBlocking {
+    fun shouldIsolateIoFailures_whenDiagnosticDirectoryIsUnwritable() = runBlocking {
         val blockedFile: File = tempFolder.newFile("not_a_directory")
         val store = RollingPtpDiagnosticStore(
             directory = blockedFile,
@@ -163,8 +168,8 @@ class PtpDiagnosticsPipelineTest {
     fun shouldRecordDroppedCount_whenBoundedQueueOverflows() = runBlocking {
         val logDir = tempFolder.newFolder("overflow_test")
         val pendingTasks = ArrayDeque<Runnable>()
-        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
-            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        val manualDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
                 pendingTasks.addLast(block)
             }
         }
@@ -182,39 +187,20 @@ class PtpDiagnosticsPipelineTest {
             pendingTasks.removeFirst().run()
         }
 
-        val currentFile = File(logDir, "ptp-current.log")
-        val text = currentFile.readText(Charsets.UTF_8)
+        val text = File(logDir, "ptp-current.log").readText(Charsets.UTF_8)
         assertTrue("Overflow must record dropped count=3: $text", text.contains("queue_dropped count=3"))
         assertTrue("Latest records must be retained", text.contains("seq=6"))
         assertFalse("Oldest records must be evicted under backpressure", text.contains("seq=0"))
     }
 
-    private fun minimalEnvSnapshot() = DiagnosticEnvironmentSnapshot(
-        appVersionName = "0.3.1",
-        appVersionCode = 4L,
-        buildType = "debug",
-        androidSdkInt = 35,
-        androidRelease = "15",
-        deviceManufacturer = "Test",
-        deviceModel = "Model",
-        primaryAbi = "arm64-v8a",
-        libRawVersion = "0.21.2",
-        autoFollowEnabled = true,
-        deleteOnCamera = false,
-        keepScreenOn = true,
-        livePresetEnabled = true,
-        livePresetApplyAi = true,
-        usbDevices = emptyList(),
-        generatedAtUtc = "2026-11-30T15:00:00Z"
-    )
-
     private fun full14FieldDeviceInfoPayload(
         manufacturer: String,
         model: String,
         deviceVersion: String,
-        serialNumber: String
+        serialNumber: String,
+        operations: IntArray = intArrayOf(PtpOp.GET_DEVICE_INFO, PtpOp.OPEN_SESSION, PtpOp.CLOSE_SESSION)
     ): ByteArray {
-        val writer = PtpByteWriter(256)
+        val writer = PtpByteWriter(512)
         fun ptpString(value: String?) {
             if (value.isNullOrEmpty()) {
                 writer.u8(0)
@@ -224,37 +210,25 @@ class PtpDiagnosticsPipelineTest {
             writer.bytes(value.toByteArray(Charsets.UTF_16LE))
             writer.u16(0)
         }
-        fun u16Array(vararg values: Int) {
+        fun u16Array(values: IntArray) {
             writer.u32(values.size)
             values.forEach { writer.u16(it) }
         }
-        writer.u16(100) // 1. standardVersion
-        writer.u32(0x0000_000B) // 2. vendorExtensionId
-        writer.u16(100) // 3. vendorExtensionVersion
-        ptpString("panasonic.com: 1.0") // 4. vendorExtensionDesc
-        writer.u16(0) // 5. functionalMode
-        u16Array(PtpOp.GET_DEVICE_INFO, PtpOp.OPEN_SESSION, PtpOp.CLOSE_SESSION) // 6. operationsSupported
-        u16Array(0x4002) // 7. eventsSupported
-        u16Array(0x5001) // 8. devicePropertiesSupported
-        u16Array(0x3801) // 9. captureFormats
-        u16Array(0x3801, 0x3808) // 10. imageFormats
-        ptpString(manufacturer) // 11. manufacturer
-        ptpString(model) // 12. model
-        ptpString(deviceVersion) // 13. deviceVersion
-        ptpString(serialNumber) // 14. serialNumber
+        writer.u16(100)
+        writer.u32(0x0000_000B)
+        writer.u16(100)
+        ptpString("panasonic.com: 1.0")
+        writer.u16(0)
+        u16Array(operations)
+        u16Array(intArrayOf(0x4002))
+        u16Array(intArrayOf(0x5001))
+        u16Array(intArrayOf(0x3801))
+        u16Array(intArrayOf(0x3801, 0x3808))
+        ptpString(manufacturer)
+        ptpString(model)
+        ptpString(deviceVersion)
+        ptpString(serialNumber)
         return writer.build()
-    }
-
-    private fun unzipUtf8(bytes: ByteArray): Map<String, String> {
-        val result = linkedMapOf<String, String>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                result[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
-                zis.closeEntry()
-            }
-        }
-        return result
     }
 
     private class DiagnosticFakeTransport(
@@ -304,10 +278,7 @@ class PtpDiagnosticsPipelineTest {
 
         override fun readHeader(): PtpContainerHeader = headers.removeFirst()
 
-        override fun readBody(length: Int): ByteArray {
-            if (length == 0) return ByteArray(0)
-            return bodies.removeFirst()
-        }
+        override fun readBody(length: Int): ByteArray = if (length == 0) ByteArray(0) else bodies.removeFirst()
 
         override fun openBody(length: Int): PtpBody = object : PtpBody {
             override val remaining: Int = 0

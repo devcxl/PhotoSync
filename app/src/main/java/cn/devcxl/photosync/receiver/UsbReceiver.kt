@@ -9,11 +9,15 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.widget.Toast
+
+import timber.log.Timber
+
 import cn.devcxl.photosync.App
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.ptp.detect.isSupportedCamera
 import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
-import timber.log.Timber
+import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
+import cn.devcxl.photosync.ptp.diagnostics.recordUsbEnumeration
 
 /**
  * Broadcast receiver that listens for USB device attach/detach events.
@@ -37,7 +41,7 @@ class UsbReceiver : BroadcastReceiver() {
         when (intent.action) {
             UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                 Timber.d("USB device attached: %s", intent)
-                recordUsbBroadcast(app, "attached", device, isCamera)
+                recordUsbBroadcast(context, app, "attached", device, isCamera)
                 controller?.refreshAvailableCameras()
                 if (isCamera) {
                     Toast.makeText(context, context.getString(R.string.usb_inserted), Toast.LENGTH_SHORT).show()
@@ -45,7 +49,7 @@ class UsbReceiver : BroadcastReceiver() {
             }
             UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                 Timber.d("USB device detached: %s", intent)
-                recordUsbBroadcast(app, "detached", device, isCamera)
+                recordUsbBroadcast(context, app, "detached", device, isCamera)
                 controller?.onUsbDetached(device)
                 if (isCamera) {
                     Toast.makeText(context, context.getString(R.string.usb_removed), Toast.LENGTH_SHORT).show()
@@ -54,7 +58,13 @@ class UsbReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun recordUsbBroadcast(app: App?, action: String, device: UsbDevice?, isCamera: Boolean) {
+    private fun recordUsbBroadcast(
+        context: Context,
+        app: App?,
+        action: String,
+        device: UsbDevice?,
+        isCamera: Boolean
+    ) {
         val sink = app?.ptpDiagnosticStore ?: return
         val fields = linkedMapOf<String, Any?>(
             "action" to action,
@@ -67,5 +77,10 @@ class UsbReceiver : BroadcastReceiver() {
             fields["class"] = "${device.deviceClass}/${device.deviceSubclass}/${device.deviceProtocol}"
         }
         sink.record(tag = "usb", event = "broadcast", fields = fields)
+        val manager = context.applicationContext.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
+        val mounted = manager.deviceList.values
+            .sortedBy { it.deviceName }
+            .map { AndroidDiagnosticSnapshotCollector.snapshotUsbDevice(manager, it) }
+        sink.recordUsbEnumeration("broadcast_$action", mounted)
     }
 }

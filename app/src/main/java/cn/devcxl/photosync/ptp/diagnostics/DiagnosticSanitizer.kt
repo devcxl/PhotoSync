@@ -48,7 +48,8 @@ private const val SALT_BYTES = 16
  *
  * Strips local filesystem paths, collapses control characters, reduces camera object names to safe
  * lowercase extensions, and replaces raw hardware serial numbers with salted 8-hex-char SHA-256
- * fingerprints.
+ * fingerprints. Pure hexadecimal code lists (such as `DeviceInfo` operation/property tables) bypass
+ * the free-text 240-char cap so real cameras with 100+ opcodes are never truncated.
  */
 class DiagnosticSanitizer(
     private val saltStore: DiagnosticSaltStore
@@ -70,6 +71,10 @@ class DiagnosticSanitizer(
         }
         return "sn#$prefix"
     }
+
+    /** Formats the serial token for a USB device according to whether permission is held. */
+    fun formatSerialToken(hasPermission: Boolean, serial: String?): String =
+        if (!hasPermission) SERIAL_UNPRIVILEGED else fingerprintSerial(serial)
 
     /**
      * Normalizes Linux USB bus paths (`/dev/bus/usb/001/002` -> `usb/001/002`) while redacting any
@@ -111,7 +116,9 @@ class DiagnosticSanitizer(
             "usb/${match.groupValues[1]}/${match.groupValues[2]}"
         }
         val redacted = LOCAL_PATH_REGEX.replace(withUsb, PATH_PLACEHOLDER)
-        return collapseControlChars(redacted).take(MAX_VALUE_LENGTH)
+        val collapsed = collapseControlChars(redacted)
+        val cap = if (HEX_CODE_LIST_REGEX.matches(collapsed)) MAX_TABLE_VALUE_LENGTH else MAX_TEXT_VALUE_LENGTH
+        return collapsed.take(cap)
     }
 
     /** Sanitizes a single diagnostic field value and quotes it when whitespace is present. */
@@ -151,9 +158,11 @@ class DiagnosticSanitizer(
         private const val FINGERPRINT_BYTES = 4
         private const val FINGERPRINT_HEX_LENGTH = 8
         private const val MAX_EXTENSION_LENGTH = 8
-        private const val MAX_VALUE_LENGTH = 240
+        private const val MAX_TEXT_VALUE_LENGTH = 240
+        private const val MAX_TABLE_VALUE_LENGTH = 4096
 
         private val USB_BUS_PATH_REGEX = Regex("/dev/bus/usb/(\\d+)/(\\d+)")
+        private val HEX_CODE_LIST_REGEX = Regex("^0x[0-9a-fA-F]{4,8}(?:,0x[0-9a-fA-F]{4,8})*$")
         private val LOCAL_PATH_REGEX = Regex(
             "(?:(?:/data|/storage|/sdcard|/mnt|/emulated|/proc|/sys|/vendor|/system|/tmp)" +
                 "|file://)[^\\s,;\"'()\\]]*"

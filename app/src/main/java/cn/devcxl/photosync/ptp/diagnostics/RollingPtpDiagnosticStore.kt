@@ -22,8 +22,8 @@ import timber.log.Timber
  * - [record] sanitizes and formats on the caller thread, then enqueues non-blockingly onto a
  *   bounded in-memory ring (dropping oldest entries under backpressure).
  * - A single serialized IO dispatcher drains the queue, flushes after every drained batch, rotates
- *   between `ptp-current.log` and `ptp-previous.log`, and serializes snapshot reads and clears so
- *   exports never observe half-written lines.
+ *   atomically between `ptp-current.log` and `ptp-previous.log`, and serializes snapshot reads and
+ *   clears so exports never observe half-written lines.
  * - All disk/permission errors are isolated and rate-limited to `Timber.w`; they never propagate
  *   back to USB/PTP callers.
  */
@@ -65,8 +65,7 @@ class RollingPtpDiagnosticStore(
         tag: String,
         event: String,
         fields: Map<String, Any?>,
-        error: Throwable?,
-        sessionTag: String?
+        error: Throwable?
     ) {
         val mergedFields = if (error == null) {
             fields
@@ -78,9 +77,8 @@ class RollingPtpDiagnosticStore(
                 if (!msg.isNullOrBlank()) put("err_msg", msg)
             }
         }
-        val session = sessionTag ?: activeSessionTag
         val payload = sanitizer.formatKv(event, mergedFields)
-        val line = "${clockUtc()} [$session] [$tag] $payload"
+        val line = "${clockUtc()} [$activeSessionTag] [$tag] $payload"
         enqueue(line)
     }
 
@@ -138,8 +136,8 @@ class RollingPtpDiagnosticStore(
         }
         try {
             saltStore.rotateSalt()
-        } catch (error: RuntimeException) {
-            warnIoRateLimited("Failed to rotate diagnostic salt during clear", error)
+        } catch (error: SecurityException) {
+            warnIoRateLimited("Permission denied rotating diagnostic salt", error)
         }
     }
 
@@ -192,8 +190,6 @@ class RollingPtpDiagnosticStore(
             warnIoRateLimited("Diagnostic log write failed", error)
         } catch (error: SecurityException) {
             warnIoRateLimited("Diagnostic log write denied", error)
-        } catch (error: RuntimeException) {
-            warnIoRateLimited("Unexpected diagnostic log write error", error)
         }
     }
 
@@ -210,10 +206,13 @@ class RollingPtpDiagnosticStore(
         appendAndFlush(entryBytes)
     }
 
+    /**
+     * Atomically replaces [previousFile] with [currentFile] on POSIX/Android via direct `renameTo`,
+     * falling back to copy-then-delete only when the filesystem refuses in-place rename.
+     */
     private fun rotateIfNeeded(nextBytes: Long) {
         val currentSize = if (currentFile.isFile) currentFile.length() else 0L
         if (currentSize > 0L && currentSize + nextBytes > maxFileBytes) {
-            deleteQuietly(previousFile)
             if (!currentFile.renameTo(previousFile)) {
                 currentFile.copyTo(previousFile, overwrite = true)
                 deleteQuietly(currentFile)

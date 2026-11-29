@@ -40,11 +40,8 @@ import cn.devcxl.photosync.editor.render.GlCapabilityRegistry
 import cn.devcxl.photosync.editor.render.GlCapabilityReport
 
 /**
- * "About & diagnostics" group: a fully read-only page.
- *
- * Every number comes from an already-cached fact — package metadata, `ActivityManager`, the last GL
- * probe, the pinned ONNX Runtime version, the model probe journal — and never from a network call or
- * a native session. A model that was never probed is shown as "not probed" rather than as installed.
+ * "About & diagnostics" group: renders cached device/model/settings facts without modifying any
+ * preference keys, and hosts the USB/PTP diagnostic report save/share/clear actions (ADR 0016).
  */
 internal class SettingsDiagnosticsSection(
     private val activity: AppCompatActivity,
@@ -123,18 +120,13 @@ internal class SettingsDiagnosticsSection(
     }
 
     private fun renderMemory() {
-        val manager = activity.getSystemService(ActivityManager::class.java)
-        val totalMem = manager?.let { am ->
-            ActivityManager.MemoryInfo().also(am::getMemoryInfo).totalMem
-        } ?: 0L
+        val totalMem = totalMemoryBytes()
         binding.settingsAboutRamTotalValue.text = StorageUsageReporter.formatBytes(totalMem)
-
         val detected = DeviceMemoryTier.fromTotalMemoryBytes(totalMem)
         val effective = editorSettings.resolveMemoryTier(detected)
         val detectedLabel = tierLabel(detected)
         val effectiveLabel = tierLabel(effective)
-        val override = editorSettings.tierOverride
-        binding.settingsAboutRamTierValue.text = if (override == AiTierOverride.AUTO) {
+        binding.settingsAboutRamTierValue.text = if (editorSettings.tierOverride == AiTierOverride.AUTO) {
             activity.getString(
                 R.string.settings_ram_tier_value,
                 effectiveLabel,
@@ -148,6 +140,11 @@ internal class SettingsDiagnosticsSection(
                 detectedLabel
             )
         }
+    }
+
+    private fun totalMemoryBytes(): Long {
+        val manager = activity.getSystemService(ActivityManager::class.java) ?: return 0L
+        return ActivityManager.MemoryInfo().also(manager::getMemoryInfo).totalMem
     }
 
     private fun renderGl() {
@@ -335,12 +332,7 @@ internal class SettingsDiagnosticsSection(
         )
     }
 
-    private fun deviceTier(): DeviceMemoryTier {
-        val manager = activity.getSystemService(ActivityManager::class.java) ?: return DeviceMemoryTier.LOW
-        val info = ActivityManager.MemoryInfo()
-        manager.getMemoryInfo(info)
-        return DeviceMemoryTier.fromTotalMemoryBytes(info.totalMem)
-    }
+    private fun deviceTier(): DeviceMemoryTier = DeviceMemoryTier.fromTotalMemoryBytes(totalMemoryBytes())
 
     private fun tierLabel(tier: DeviceMemoryTier): String = activity.getString(
         if (tier == DeviceMemoryTier.LOW) R.string.settings_value_low else R.string.settings_value_standard

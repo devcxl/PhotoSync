@@ -8,17 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
-import cn.devcxl.photosync.App
-import cn.devcxl.photosync.ptp.camera.CameraSyncEngine
-import cn.devcxl.photosync.ptp.camera.ImportedHandleStore
-import cn.devcxl.photosync.ptp.camera.PtpCamera
-import cn.devcxl.photosync.ptp.detect.isSupportedCamera
-import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
-import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
-import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
-import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
-import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
-import cn.devcxl.photosync.ptp.protocol.PtpException
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +23,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+
+import cn.devcxl.photosync.App
+import cn.devcxl.photosync.ptp.camera.CameraSyncEngine
+import cn.devcxl.photosync.ptp.camera.ImportedHandleStore
+import cn.devcxl.photosync.ptp.camera.PtpCamera
+import cn.devcxl.photosync.ptp.detect.isSupportedCamera
+import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
+import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
+import cn.devcxl.photosync.ptp.diagnostics.recordUsbEnumeration
+import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
+import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
+import cn.devcxl.photosync.ptp.protocol.PtpException
 
 /**
  * Owns the USB PTP session: detects attached cameras, connects, disconnects, and hands the
@@ -208,37 +211,37 @@ class UsbPtpConnectionController(
         val handleHex = "0x%08x".format(Locale.US, objectHandle)
         val camera = stateMutex.withLock { currentCamera }
             ?: return@withContext CameraDeleteResult.NotConnected.also {
-                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "not_connected"))
+                recordDeleteOutcome(handleHex, "not_connected")
             }
         if (!camera.supportsObjectDeletion) {
-            diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "not_supported"))
+            recordDeleteOutcome(handleHex, "not_supported")
             return@withContext CameraDeleteResult.NotSupported
         }
         try {
             val objectInfo = camera.objectInfo(objectHandle)
                 ?: return@withContext CameraDeleteResult.NotFound.also {
-                    diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "not_found"))
+                    recordDeleteOutcome(handleHex, "not_found")
                 }
             if (objectInfo.isFolder) {
-                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "folder"))
+                recordDeleteOutcome(handleHex, "folder")
                 // Would take every photo in the folder with it; the app never imports one.
                 return@withContext CameraDeleteResult.Failed("association_object")
             }
             if (objectInfo.isProtected) {
-                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "protected"))
+                recordDeleteOutcome(handleHex, "protected")
                 return@withContext CameraDeleteResult.Protected
             }
             if (!camera.storageAcceptsWrites(objectInfo.storageId)) {
-                diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "read_only"))
+                recordDeleteOutcome(handleHex, "read_only")
                 return@withContext CameraDeleteResult.ReadOnly
             }
             cameraDeleteResultOf(camera.deleteObject(objectHandle))
         } catch (e: PtpException) {
-            diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "failed"), e)
+            recordDeleteOutcome(handleHex, "failed", e)
             Timber.w(e, "deleteOnCamera failed for handle %s", objectHandle)
             CameraDeleteResult.Failed(e.message)
         } catch (e: Exception) {
-            diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to "failed"), e)
+            recordDeleteOutcome(handleHex, "failed", e)
             Timber.e(e, "deleteOnCamera unexpected failure for handle %s", objectHandle)
             CameraDeleteResult.Failed(e.message)
         }
@@ -469,33 +472,15 @@ class UsbPtpConnectionController(
         diagnosticSink.record(tag = "conn", event = "state", fields = fields)
     }
 
+    private fun recordDeleteOutcome(handleHex: String, result: String, error: Throwable? = null) {
+        diagnosticSink.record("sync", "delete_camera", mapOf("handle" to handleHex, "result" to result), error)
+    }
+
     private fun recordUsbDeviceEnumeration(trigger: String) {
-        val devices = usbManager.deviceList.values.sortedBy { it.deviceName }
-        diagnosticSink.record("usb", "enum", mapOf("trigger" to trigger, "count" to devices.size))
-        devices.forEach { device ->
-            val snap = AndroidDiagnosticSnapshotCollector.snapshotUsbDevice(usbManager, device)
-            val serialToken = if (snap.hasPermission) {
-                diagnosticSink.sanitizer.fingerprintSerial(snap.serialNumber)
-            } else {
-                "unprivileged"
-            }
-            diagnosticSink.record(
-                tag = "usb",
-                event = "enum_device",
-                fields = linkedMapOf(
-                    "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(snap.busName),
-                    "vid" to "0x%04x".format(Locale.US, snap.vendorId),
-                    "pid" to "0x%04x".format(Locale.US, snap.productId),
-                    "class" to "${snap.deviceClass}/${snap.deviceSubclass}/${snap.deviceProtocol}",
-                    "ifaces" to snap.interfaces.size,
-                    "manufacturer" to snap.manufacturerName,
-                    "product" to snap.productName,
-                    "perm" to snap.hasPermission,
-                    "camera" to snap.isSupportedCamera,
-                    "serial" to serialToken
-                )
-            )
-        }
+        val snapshots = usbManager.deviceList.values
+            .sortedBy { it.deviceName }
+            .map { AndroidDiagnosticSnapshotCollector.snapshotUsbDevice(usbManager, it) }
+        diagnosticSink.recordUsbEnumeration(trigger, snapshots)
     }
 
     /**

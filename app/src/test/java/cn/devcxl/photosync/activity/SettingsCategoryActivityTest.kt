@@ -446,23 +446,17 @@ class SettingsCategoryActivityTest {
 
         activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
         idleMainLooper()
-        val started = shadowOf(activity).nextStartedActivityForResult
-        assertNotNull("CreateDocument request must be launched", started)
+        val started = checkNotNull(shadowOf(activity).nextStartedActivityForResult) {
+            "CreateDocument request must be launched"
+        }
         shadowOf(activity).receiveResult(
-            started!!.intent,
+            started.intent,
             android.app.Activity.RESULT_OK,
             Intent().setData(android.net.Uri.fromFile(outFile))
         )
 
         awaitCondition { outFile.isFile && outFile.length() > 0L }
-        val entries = linkedMapOf<String, String>()
-        java.util.zip.ZipInputStream(outFile.inputStream()).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
-                zis.closeEntry()
-            }
-        }
+        val entries = cn.devcxl.photosync.ptp.diagnostics.DiagnosticTestFixtures.unzipUtf8(outFile)
         assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
         assertTrue(entries.getValue("environment.txt").contains("app_version="))
         assertTrue(entries.getValue("ptp-log.txt").contains("No historical"))
@@ -503,14 +497,7 @@ class SettingsCategoryActivityTest {
 
         val generatedFiles = shareDir.listFiles().orEmpty().filter { it.name.endsWith(".zip") }
         assertEquals("Exactly one fresh share zip should exist", 1, generatedFiles.size)
-        val entries = linkedMapOf<String, String>()
-        java.util.zip.ZipInputStream(generatedFiles.single().inputStream()).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
-                zis.closeEntry()
-            }
-        }
+        val entries = cn.devcxl.photosync.ptp.diagnostics.DiagnosticTestFixtures.unzipUtf8(generatedFiles.single())
         assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
         shareDir.deleteRecursively()
     }

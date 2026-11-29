@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.ptp.diagnostics
 
+import java.util.Locale
+
 /**
  * Pure-JVM explicit sink for structured USB/PTP diagnostic events.
  *
@@ -23,8 +25,7 @@ interface PtpDiagnosticSink {
         tag: String,
         event: String,
         fields: Map<String, Any?> = emptyMap(),
-        error: Throwable? = null,
-        sessionTag: String? = null
+        error: Throwable? = null
     )
 
     /** Zero-overhead sink used by default in pure-JVM tests. */
@@ -35,8 +36,53 @@ interface PtpDiagnosticSink {
             tag: String,
             event: String,
             fields: Map<String, Any?>,
-            error: Throwable?,
-            sessionTag: String?
+            error: Throwable?
         ) = Unit
+    }
+}
+
+/**
+ * Records a full mounted-USB device enumeration (including unsupported devices, interfaces and
+ * endpoints) into [this] diagnostic sink.
+ */
+internal fun PtpDiagnosticSink.recordUsbEnumeration(
+    trigger: String,
+    devices: List<UsbDeviceSnapshot>
+) {
+    record("usb", "enum", mapOf("trigger" to trigger, "count" to devices.size))
+    devices.forEach { device ->
+        val bus = sanitizer.sanitizeUsbBusName(device.busName)
+        record(
+            tag = "usb",
+            event = "enum_device",
+            fields = linkedMapOf(
+                "bus" to bus,
+                "vid" to "0x%04x".format(Locale.US, device.vendorId),
+                "pid" to "0x%04x".format(Locale.US, device.productId),
+                "bcd" to device.bcdVersion,
+                "class" to "${device.deviceClass}/${device.deviceSubclass}/${device.deviceProtocol}",
+                "manufacturer" to device.manufacturerName,
+                "product" to device.productName,
+                "perm" to device.hasPermission,
+                "camera" to device.isSupportedCamera,
+                "serial" to sanitizer.formatSerialToken(device.hasPermission, device.serialNumber),
+                "ifaces" to device.interfaces.size
+            )
+        )
+        device.interfaces.forEach { iface ->
+            val endpoints = iface.endpoints.joinToString(",") { ep ->
+                "0x%02x:%s:%s:%d".format(Locale.US, ep.address, ep.direction, ep.type, ep.maxPacketSize)
+            }.ifEmpty { "none" }
+            record(
+                tag = "usb",
+                event = "enum_iface",
+                fields = linkedMapOf(
+                    "bus" to bus,
+                    "id" to iface.id,
+                    "class" to "${iface.interfaceClass}/${iface.interfaceSubclass}/${iface.interfaceProtocol}",
+                    "endpoints" to endpoints
+                )
+            )
+        }
     }
 }

@@ -274,9 +274,13 @@ internal class PtpCamera private constructor(
                     }
                     return@locked false
                 }
+                var bytesTransferred = 0
                 try {
-                    writeStream(start.body, target, total, onProgress)
-                    val response = session.finishData()
+                    bytesTransferred = writeStream(start.body, target, total) { transferred, declared ->
+                        bytesTransferred = transferred
+                        onProgress(transferred, declared)
+                    }
+                    val response = session.finishData(actualBytesRead = bytesTransferred)
                     if (!response.isOk) {
                         target.delete()
                         Timber.w("GetObject(0x%08x) finished with %s", handle, response.code)
@@ -286,6 +290,7 @@ internal class PtpCamera private constructor(
                     }
                 } catch (e: Exception) {
                     target.delete()
+                    session.abortStream(bytesTransferred, e)
                     // Once the data phase started, the rest of it is still on the wire
                     // whatever failed — a USB error, or a disk that filled up before one
                     // byte was read. Issuing another command now would read those bytes as
@@ -381,7 +386,7 @@ internal class PtpCamera private constructor(
         target: File,
         total: Int,
         onProgress: (Int, Int) -> Unit,
-    ) {
+    ): Int {
         target.parentFile?.let { parent ->
             if (!parent.exists() && !parent.mkdirs()) {
                 throw IOException("Unable to create ${parent.absolutePath}")
@@ -406,6 +411,7 @@ internal class PtpCamera private constructor(
                 }
             }
         }
+        return transferred
     }
 
     private fun readStorageIds(): IntArray {

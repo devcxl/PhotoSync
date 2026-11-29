@@ -1,8 +1,9 @@
 package cn.devcxl.photosync.ptp.transport
 
+import timber.log.Timber
+
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
-import timber.log.Timber
 
 /**
  * Orders the USB-level recovery steps for an interrupted PTP pipe.

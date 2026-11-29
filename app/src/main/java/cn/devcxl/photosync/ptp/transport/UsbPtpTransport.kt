@@ -8,12 +8,13 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import kotlinx.coroutines.delay
+import timber.log.Timber
+
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
 import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
-import kotlinx.coroutines.delay
-import timber.log.Timber
 
 /**
  * PTP-over-USB transport for one device.
@@ -46,9 +47,15 @@ internal class UsbPtpTransport private constructor(
 
     private val recoveryControl = PtpRecoveryControl(
         PtpControlTransfer { requestType, request, buffer, length, timeoutMs ->
-            connection.controlTransfer(
+            val result = connection.controlTransfer(
                 requestType, request, 0, usbInterface.id, buffer, length, timeoutMs
             )
+            diagnosticSink.record(
+                tag = "usb",
+                event = "control_transfer",
+                fields = mapOf("req" to "0x%02x".format(Locale.US, request), "result" to result)
+            )
+            result
         }
     )
 

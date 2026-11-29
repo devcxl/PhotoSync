@@ -89,6 +89,9 @@ class AndroidDiagnosticSnapshotCollector(
             .map { device -> snapshotUsbDevice(manager, device) }
     }
 
+    /** Reads the app `versionName` for report headers and archive filenames. */
+    fun readVersionName(): String = readPackageVersion(context.applicationContext).first
+
     private fun readPackageVersion(appContext: Context): Pair<String, Long> = try {
         val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
         val name = info.versionName?.takeIf { it.isNotBlank() } ?: "unknown"
@@ -103,9 +106,6 @@ class AndroidDiagnosticSnapshotCollector(
     } catch (error: LinkageError) {
         Timber.d(error, "LibRaw native library unavailable in current runtime")
         "unavailable"
-    } catch (error: RuntimeException) {
-        Timber.w(error, "Unable to read LibRaw version for diagnostic snapshot")
-        "unavailable"
     }
 
     companion object {
@@ -113,7 +113,7 @@ class AndroidDiagnosticSnapshotCollector(
         internal fun snapshotUsbDevice(manager: UsbManager, device: UsbDevice): UsbDeviceSnapshot {
             val hasPermission = try {
                 manager.hasPermission(device)
-            } catch (error: RuntimeException) {
+            } catch (error: SecurityException) {
                 Timber.w(error, "UsbManager.hasPermission failed for diagnostic snapshot")
                 false
             }

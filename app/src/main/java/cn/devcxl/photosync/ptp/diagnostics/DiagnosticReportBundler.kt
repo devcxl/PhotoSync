@@ -66,10 +66,7 @@ class DiagnosticReportBundler(
     }
 
     private fun StringBuilder.appendUsbDevice(index: Int, device: UsbDeviceSnapshot) {
-        val serialToken = when {
-            !device.hasPermission -> DiagnosticSanitizer.SERIAL_UNPRIVILEGED
-            else -> sanitizer.fingerprintSerial(device.serialNumber)
-        }
+        val serialToken = sanitizer.formatSerialToken(device.hasPermission, device.serialNumber)
         appendLine(
             "device[$index] bus=${sanitizer.sanitizeUsbBusName(device.busName)} " +
                 "vid=0x%04x pid=0x%04x bcd=%s class=%d/%d/%d ".format(

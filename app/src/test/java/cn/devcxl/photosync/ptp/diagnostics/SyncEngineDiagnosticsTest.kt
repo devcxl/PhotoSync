@@ -1,12 +1,8 @@
 package cn.devcxl.photosync.ptp.diagnostics
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.util.zip.ZipInputStream
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -41,7 +37,7 @@ class SyncEngineDiagnosticsTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun shouldLogStorageFallbackAndSanitizedImport_withoutLeakingFilenameOrVolumeLabel() = runBlocking {
+    fun shouldLogStorageFallbackAndSanitizedImport_whenEventChannelDegradesAndTransfersFile() = runBlocking {
         val logDir = tempFolder.newFolder("sync_diag_logs")
         val downloadDir = tempFolder.newFolder("sync_downloads")
         val saltStore = InMemoryDiagnosticSaltStore("sync-salt")
@@ -113,15 +109,17 @@ class SyncEngineDiagnosticsTest {
         val logText = store.readMergedLog().orEmpty()
         val bundler = DiagnosticReportBundler(DiagnosticSanitizer(saltStore))
         val zipBytes = ByteArrayOutputStream().also { out ->
-            bundler.writeZip(out, minimalEnvSnapshot()) { logText }
+            bundler.writeZip(out, DiagnosticTestFixtures.minimalEnvSnapshot()) { logText }
         }.toByteArray()
-        val ptpLog = unzipUtf8(zipBytes).getValue("ptp-log.txt")
+        val ptpLog = DiagnosticTestFixtures.unzipUtf8(zipBytes).getValue("ptp-log.txt")
 
         assertTrue("Storage metadata must be recorded", ptpLog.contains("storage_info"))
         assertTrue("Storage ID must be logged", ptpLog.contains("storage=0x00010001"))
         assertTrue("Trigger selection must be recorded", ptpLog.contains("trigger_selected"))
         assertTrue("Event fallback to poll must be recorded", ptpLog.contains("event_fallback_to_poll"))
+        assertTrue("Import start must be recorded", ptpLog.contains("import_start"))
         assertTrue("Sanitized import summary must be recorded", ptpLog.contains("import_done"))
+        assertTrue("Streaming tx must retain request handle param", ptpLog.contains("req_params=0x00001002"))
         assertTrue("Only safe lowercase extension may appear", ptpLog.contains("ext=.arw"))
         assertTrue("Delete result must be recorded", ptpLog.contains("delete_object"))
 
@@ -133,7 +131,7 @@ class SyncEngineDiagnosticsTest {
     }
 
     @Test
-    fun shouldCoalesceSteadyStateIdlePollsIntoSingleSummary() = runBlocking {
+    fun shouldCoalesceSteadyStateIdlePollsIntoSingleSummary_whenNoNewObjectsArrive() = runBlocking {
         val logDir = tempFolder.newFolder("idle_coalesce_logs")
         val store = RollingPtpDiagnosticStore(
             directory = logDir,
@@ -147,7 +145,6 @@ class SyncEngineDiagnosticsTest {
             nowMs = { clockMs }
         )
 
-        // First successful idle poll + 25 quiet polls within one 60s window
         repeat(26) { index ->
             clockMs += 2_000L
             coalescer.onIdlePoll(channel = "poll_list", elapsedMs = 4L)
@@ -164,42 +161,61 @@ class SyncEngineDiagnosticsTest {
         assertTrue(lines[1].contains("count=25"))
     }
 
-    private fun minimalEnvSnapshot() = DiagnosticEnvironmentSnapshot(
-        appVersionName = "0.3.1",
-        appVersionCode = 4L,
-        buildType = "debug",
-        androidSdkInt = 35,
-        androidRelease = "15",
-        deviceManufacturer = "Test",
-        deviceModel = "Model",
-        primaryAbi = "arm64-v8a",
-        libRawVersion = "0.21.2",
-        autoFollowEnabled = true,
-        deleteOnCamera = false,
-        keepScreenOn = true,
-        livePresetEnabled = true,
-        livePresetApplyAi = true,
-        usbDevices = emptyList(),
-        generatedAtUtc = "2026-11-30T15:30:00Z"
-    )
+    @Test
+    fun shouldRecordPartialTransferBytesAndStreamError_whenDownloadAbortsMidBody() = runBlocking {
+        val logDir = tempFolder.newFolder("abort_diag_logs")
+        val downloadDir = tempFolder.newFolder("abort_downloads")
+        val store = RollingPtpDiagnosticStore(
+            directory = logDir,
+            saltStore = InMemoryDiagnosticSaltStore("abort-salt"),
+            writerDispatcher = Dispatchers.Unconfined
+        )
+        val transport = SyncFakeTransport(
+            storageVolumeLabel = "SECRET_LABEL",
+            storageDescription = "SECRET_DESC",
+            objectFilename = "CLIENT_RAW_01.CR3",
+            objectPayload = ByteArray(600 * 1024) { 0x33 },
+            failStreamAfterBytes = 300 * 1024
+        )
+        val camera = PtpCamera.connectWithTransport(
+            usbDevice = null,
+            transport = transport,
+            ioDispatcher = Dispatchers.Unconfined,
+            settleDelaysMs = longArrayOf(0L),
+            diagnosticSink = store
+        )
+        camera.openSession()
 
-    private fun unzipUtf8(bytes: ByteArray): Map<String, String> {
-        val result = linkedMapOf<String, String>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                result[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
-                zis.closeEntry()
-            }
+        val engine = CameraSyncEngine(
+            camera = camera,
+            downloadDirectory = { downloadDir },
+            transferListener = null,
+            downloadedListener = null,
+            pollIntervalMs = 5L
+        )
+        var caught: Throwable? = null
+        try {
+            engine.run()
+        } catch (error: cn.devcxl.photosync.ptp.protocol.PtpTransportException) {
+            caught = error
         }
-        return result
+        assertTrue("Mid-body abort must propagate PtpTransportException", caught != null)
+        camera.close()
+
+        val ptpLog = store.readMergedLog().orEmpty()
+        assertTrue("import_failed must record transferred_bytes", ptpLog.contains("transferred_bytes="))
+        assertTrue("import_failed must record total_bytes", ptpLog.contains("total_bytes=${600 * 1024}"))
+        assertTrue("Aborted streaming tx must record tx_error with actual_bytes", ptpLog.contains("tx_error"))
+        assertTrue("Aborted streaming tx must record actual_bytes", ptpLog.contains("actual_bytes="))
+        assertFalse("Filename stem must never leak on abort", ptpLog.contains("CLIENT_RAW_01"))
     }
 
     private class SyncFakeTransport(
         private val storageVolumeLabel: String,
         private val storageDescription: String,
         private val objectFilename: String,
-        private val objectPayload: ByteArray
+        private val objectPayload: ByteArray,
+        private val failStreamAfterBytes: Int? = null
     ) : PtpTransport {
 
         private val headers = ArrayDeque<PtpContainerHeader>()
@@ -209,7 +225,8 @@ class SyncEngineDiagnosticsTest {
         override fun writeContainer(bytes: ByteArray) {
             val header = PtpContainerHeader.parse(bytes)
             when (header.code) {
-                PtpOp.GET_DEVICE_INFO -> enqueueDataAndOk(PtpOp.GET_DEVICE_INFO, header.transactionId, deviceInfoBytes())
+                PtpOp.GET_DEVICE_INFO ->
+                    enqueueDataAndOk(PtpOp.GET_DEVICE_INFO, header.transactionId, deviceInfoBytes())
                 PtpOp.OPEN_SESSION, PtpOp.CLOSE_SESSION, PtpOp.DELETE_OBJECT ->
                     enqueueResponse(PtpStatus.OK, header.transactionId)
 
@@ -257,6 +274,9 @@ class SyncEngineDiagnosticsTest {
             return object : PtpBody {
                 override val remaining: Int get() = data.size - offset
                 override fun read(dest: ByteArray, destOffset: Int, count: Int): Int {
+                    if (failStreamAfterBytes != null && offset >= failStreamAfterBytes) {
+                        throw cn.devcxl.photosync.ptp.protocol.PtpTransportException("simulated mid-transfer drop")
+                    }
                     val toRead = minOf(count, remaining)
                     System.arraycopy(data, offset, dest, destOffset, toRead)
                     offset += toRead

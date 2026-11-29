@@ -3,10 +3,10 @@ package cn.devcxl.photosync.activity
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 
@@ -14,6 +14,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,7 @@ import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 /**
  * Owns the USB/PTP connection diagnostics section inside `SettingsCategory.ABOUT`.
  *
- * Keeps export/share/clear I/O and diagnostic UI actions separated from the static facts renderer
+ * Keeps diagnostic bundle save/share/clear I/O and UI actions separated from static facts rendering
  * so [SettingsDiagnosticsSection] stays focused and single-responsibility.
  */
 internal class SettingsPtpDiagnosticsController(
@@ -55,7 +56,8 @@ internal class SettingsPtpDiagnosticsController(
 
     init {
         binding.settingsAboutPtpDiagSaveButton.setOnClickListener {
-            onSaveArchiveRequested(DiagnosticReportBundler.defaultArchiveFileName(readVersionName()))
+            val fileName = DiagnosticReportBundler.defaultArchiveFileName(snapshotCollector.readVersionName())
+            onSaveArchiveRequested(fileName)
         }
         binding.settingsAboutPtpDiagShareButton.setOnClickListener {
             shareArchive()
@@ -152,23 +154,20 @@ internal class SettingsPtpDiagnosticsController(
         if (!shareDir.isDirectory && !shareDir.mkdirs()) {
             throw IOException("Unable to create diagnostic share directory")
         }
-        val fileName = DiagnosticReportBundler.defaultArchiveFileName(readVersionName())
+        val fileName = DiagnosticReportBundler.defaultArchiveFileName(snapshotCollector.readVersionName())
         val target = File(shareDir, fileName)
-        val bundler = buildBundler()
-        val snapshot = snapshotCollector.collect()
-        val logText = diagnosticStore.readMergedLog()
-        FileOutputStream(target).use { out ->
-            bundler.writeZip(out, snapshot) { logText }
-        }
+        FileOutputStream(target).use { out -> writeDiagnosticZip(out) }
         FileProvider.getUriForFile(activity, "${activity.packageName}$FILE_PROVIDER_SUFFIX", target)
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: IOException) {
         Timber.w(error, "Failed to write diagnostic zip for sharing")
         null
+    } catch (error: SecurityException) {
+        Timber.w(error, "Permission denied preparing diagnostic share zip")
+        null
     } catch (error: IllegalArgumentException) {
         Timber.w(error, "FileProvider rejected diagnostic share path")
-        null
-    } catch (error: RuntimeException) {
-        Timber.w(error, "Unexpected failure preparing diagnostic share zip")
         null
     }
 
@@ -191,28 +190,26 @@ internal class SettingsPtpDiagnosticsController(
     }
 
     private suspend fun writeBundleToUri(uri: Uri): Boolean = try {
-        val bundler = buildBundler()
-        val snapshot = snapshotCollector.collect()
-        val logText = diagnosticStore.readMergedLog()
         val output = activity.contentResolver.openOutputStream(uri)
             ?: throw IOException("ContentResolver returned null output stream")
-        output.use { stream ->
-            bundler.writeZip(stream, snapshot) { logText }
-        }
+        output.use { stream -> writeDiagnosticZip(stream) }
         true
+    } catch (error: CancellationException) {
+        throw error
     } catch (error: IOException) {
         Timber.w(error, "Failed to write diagnostic zip to SAF document")
         false
     } catch (error: SecurityException) {
         Timber.w(error, "Permission denied while writing diagnostic zip")
         false
-    } catch (error: RuntimeException) {
-        Timber.w(error, "Unexpected failure while exporting diagnostic zip")
-        false
     }
 
-    private fun buildBundler(): DiagnosticReportBundler =
-        DiagnosticReportBundler(diagnosticStore.sanitizer)
+    private suspend fun writeDiagnosticZip(output: OutputStream) {
+        val bundler = DiagnosticReportBundler(diagnosticStore.sanitizer)
+        val snapshot = snapshotCollector.collect()
+        val logText = diagnosticStore.readMergedLog()
+        bundler.writeZip(output, snapshot) { logText }
+    }
 
     private fun cleanShareDirectory(dir: File) {
         if (!dir.isDirectory) return
@@ -221,15 +218,6 @@ internal class SettingsPtpDiagnosticsController(
                 Timber.w("Could not remove stale diagnostic share entry")
             }
         }
-    }
-
-    private fun readVersionName(): String = try {
-        activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
-            ?.takeIf { it.isNotBlank() }
-            ?: "unknown"
-    } catch (error: PackageManager.NameNotFoundException) {
-        Timber.w(error, "Package version unavailable for diagnostic archive filename")
-        "unknown"
     }
 
     companion object {

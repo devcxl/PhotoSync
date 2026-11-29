@@ -1,9 +1,6 @@
 package cn.devcxl.photosync.ptp.diagnostics
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.util.zip.ZipInputStream
-
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -100,7 +97,7 @@ class DiagnosticReportBundlerTest {
             bundler.writeZip(out, snapshot) { null }
         }.toByteArray()
 
-        val entries = unzipUtf8(zipBytes)
+        val entries = DiagnosticTestFixtures.unzipUtf8(zipBytes)
         assertEquals(setOf("environment.txt", "ptp-log.txt"), entries.keys)
 
         val env = entries.getValue("environment.txt")
@@ -127,7 +124,7 @@ class DiagnosticReportBundlerTest {
     }
 
     @Test
-    fun shouldSanitizePathsFilenamesAndRotateSaltedSerialFingerprints() {
+    fun shouldSanitizePathsFilenamesAndRotateSaltedSerialFingerprints_whenRedactingSensitiveInputs() {
         val saltStore = InMemoryDiagnosticSaltStore("salt-alpha")
         val sanitizer = DiagnosticSanitizer(saltStore)
 
@@ -160,17 +157,5 @@ class DiagnosticReportBundlerTest {
     fun shouldFormatDefaultArchiveFileName_whenGivenVersionAndTimestamp() {
         val name = DiagnosticReportBundler.defaultArchiveFileName("0.3.1", "20261130-143022")
         assertEquals("photosync-ptp-diag-0.3.1-20261130-143022.zip", name)
-    }
-
-    private fun unzipUtf8(bytes: ByteArray): Map<String, String> {
-        val result = linkedMapOf<String, String>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                result[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
-                zis.closeEntry()
-            }
-        }
-        return result
     }
 }
