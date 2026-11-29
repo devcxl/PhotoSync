@@ -1,6 +1,7 @@
 package cn.devcxl.photosync.activity
 
 import java.io.File
+import java.io.RandomAccessFile
 
 import android.app.Application
 import android.content.ComponentName
@@ -12,6 +13,7 @@ import android.view.View
 import android.widget.CompoundButton
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 
 import org.junit.Assert.assertEquals
@@ -39,8 +41,11 @@ import cn.devcxl.photosync.data.StorageUsageReporter
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.settings.PreviewMaxEdge
+import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
+import cn.devcxl.photosync.editor.settings.RawDenoiseIsoThreshold
 import cn.devcxl.photosync.editor.settings.SettingsStorage
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
+import cn.devcxl.photosync.editor.vision.AiModelSpec
 
 /**
  * Seam under test: [SettingsCategoryActivity] — one level-two page per [SettingsCategory].
@@ -146,6 +151,104 @@ class SettingsCategoryActivityTest {
         )
         assertEquals(activity.getString(R.string.settings_value_px, 64), text(activity, R.id.settingsInpaintBrushValue))
         assertTrue(switchState(activity, R.id.settingsLivePresetApplyAiSwitch))
+        assertEquals(
+            activity.getString(R.string.settings_value_denoise_auto),
+            text(activity, R.id.settingsRawDenoiseModeValue)
+        )
+        assertEquals(
+            activity.getString(R.string.settings_value_iso, 1600),
+            text(activity, R.id.settingsRawDenoiseIsoValue)
+        )
+        assertEquals(
+            activity.getString(R.string.settings_value_percent, 70),
+            text(activity, R.id.settingsRawDenoiseStrengthValue)
+        )
+        assertEquals(
+            activity.getString(R.string.settings_raw_denoise_model_missing),
+            text(activity, R.id.settingsRawDenoiseModelValue)
+        )
+        assertTrue(
+            "the auto mode must keep the threshold row interactive",
+            activity.findViewById<View>(R.id.settingsRawDenoiseIsoRow).isEnabled
+        )
+    }
+
+    @Test
+    fun shouldDisableTheThresholdRow_whenTheModeIsNotAutoHighIso() {
+        EditorSettings(context).aiRawDenoiseExportMode = RawDenoiseExportMode.ALWAYS
+        val activity = launch(SettingsCategory.AI).get()
+
+        val row = activity.findViewById<View>(R.id.settingsRawDenoiseIsoRow)
+        assertFalse("always mode must not offer an ISO threshold", row.isEnabled)
+        assertEquals(0.4f, row.alpha)
+        row.performClick()
+        assertNull(
+            "a dimmed row must not open its picker",
+            ShadowDialog.getLatestDialog()
+        )
+    }
+
+    @Test
+    fun shouldPersistTheRawDenoiseModeAndThreshold_whenTheirRowsChange() {
+        val activity = launch(SettingsCategory.AI).get()
+        val settings = EditorSettings(context)
+
+        activity.findViewById<View>(R.id.settingsRawDenoiseModeRow).performClick()
+        selectChoice(awaitDialog(), RawDenoiseExportMode.ALWAYS.ordinal)
+        assertEquals(RawDenoiseExportMode.ALWAYS, settings.aiRawDenoiseExportMode)
+        assertEquals(
+            activity.getString(R.string.settings_value_denoise_always),
+            text(activity, R.id.settingsRawDenoiseModeValue)
+        )
+        assertFalse(activity.findViewById<View>(R.id.settingsRawDenoiseIsoRow).isEnabled)
+
+        settings.aiRawDenoiseExportMode = RawDenoiseExportMode.AUTO_HIGH_ISO
+        val autoActivity = launch(SettingsCategory.AI).get()
+        autoActivity.findViewById<View>(R.id.settingsRawDenoiseIsoRow).performClick()
+        selectChoice(awaitDialog(), RawDenoiseIsoThreshold.ISO_6400.ordinal)
+
+        assertEquals(RawDenoiseIsoThreshold.ISO_6400, settings.aiRawDenoiseIsoThreshold)
+        assertEquals(
+            autoActivity.getString(R.string.settings_value_iso, 6400),
+            text(autoActivity, R.id.settingsRawDenoiseIsoValue)
+        )
+    }
+
+    @Test
+    fun shouldPersistTheRawDenoiseStrengthInSteps_whenTheRangeIsConfirmed() {
+        val activity = launch(SettingsCategory.AI).get()
+        val settings = EditorSettings(context)
+
+        activity.findViewById<View>(R.id.settingsRawDenoiseStrengthRow).performClick()
+        val dialog = awaitDialog()
+        val seekBar = checkNotNull(findSeekBar(dialog)) { "the strength dialog must show a slider" }
+        seekBar.progress = 15
+        idleMainLooper()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        idleMainLooper()
+
+        assertEquals(75, settings.aiRawDenoiseStrength)
+        assertEquals(
+            activity.getString(R.string.settings_value_percent, 75),
+            text(activity, R.id.settingsRawDenoiseStrengthValue)
+        )
+    }
+
+    @Test
+    fun shouldShowTheInstalledModelStateAndOpenModelManagement_whenTheModelRowIsTapped() {
+        writeModelFile(AiModelCatalog.RAW_DENOISE_TREENET_LIGHT)
+        val activity = launch(SettingsCategory.AI).get()
+
+        assertEquals(
+            activity.getString(R.string.settings_raw_denoise_model_installed),
+            text(activity, R.id.settingsRawDenoiseModelValue)
+        )
+        activity.findViewById<View>(R.id.settingsRawDenoiseModelRow).performClick()
+
+        assertEquals(
+            AiModelSettingsActivity::class.java.name,
+            shadowOf(activity).nextStartedActivity.component?.className
+        )
     }
 
     @Test
@@ -277,9 +380,31 @@ class SettingsCategoryActivityTest {
         assertNotPlaceholder(activity, R.id.settingsAboutEffectiveUndo)
         assertNotPlaceholder(activity, R.id.settingsAboutEffectiveAi)
         assertNotPlaceholder(activity, R.id.settingsAboutEffectiveBrush)
+        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveRawDenoiseMode)
+        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveRawDenoiseIso)
+        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveRawDenoiseStrength)
         assertNotPlaceholder(activity, R.id.settingsAboutEffectiveTether)
         assertNotPlaceholder(activity, R.id.settingsAboutEffectiveTier)
         assertNotPlaceholder(activity, R.id.settingsAboutEffectiveLivePreset)
+
+        assertEquals(
+            activity.getString(
+                R.string.settings_effective_raw_denoise_mode,
+                activity.getString(R.string.settings_value_denoise_auto)
+            ),
+            text(activity, R.id.settingsAboutEffectiveRawDenoiseMode)
+        )
+        assertEquals(
+            activity.getString(
+                R.string.settings_effective_raw_denoise_iso,
+                activity.getString(R.string.settings_value_iso, 1600)
+            ),
+            text(activity, R.id.settingsAboutEffectiveRawDenoiseIso)
+        )
+        assertEquals(
+            activity.getString(R.string.settings_effective_raw_denoise_strength, 70),
+            text(activity, R.id.settingsAboutEffectiveRawDenoiseStrength)
+        )
 
         awaitCondition {
             activity.findViewById<LinearLayout>(R.id.settingsAboutModelsList).childCount ==
@@ -382,6 +507,31 @@ class SettingsCategoryActivityTest {
         throw AssertionError("Timed out waiting for a settings dialog", error)
     }
 
+    /** Triggers the single-choice item listener of [dialog] without relying on a laid-out list. */
+    private fun selectChoice(dialog: androidx.appcompat.app.AlertDialog, index: Int) {
+        val list = checkNotNull(dialog.listView) { "the dialog has no choice list" }
+        val listener = checkNotNull(list.onItemClickListener) {
+            "the dialog list has no item listener"
+        }
+        listener.onItemClick(list, null, index, index.toLong())
+    }
+
+    /** Finds the first [SeekBar] inside [dialog]'s content window. */
+    private fun findSeekBar(dialog: androidx.appcompat.app.AlertDialog): SeekBar? {
+        val decor = dialog.window?.decorView ?: return null
+        return findFirst(decor, SeekBar::class.java)
+    }
+
+    private fun <T : View> findFirst(root: View, type: Class<T>): T? {
+        if (type.isInstance(root)) return type.cast(root)
+        if (root is android.view.ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findFirst(root.getChildAt(index), type)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun awaitCondition(condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
@@ -417,6 +567,19 @@ class SettingsCategoryActivityTest {
             throw IllegalStateException("Could not create $parent")
         }
         file.writeBytes(ByteArray(bytes) { 1 })
+    }
+
+    /** Creates the pinned model file with its exact byte size so `isInstalled` sees it. */
+    private fun writeModelFile(spec: AiModelSpec) {
+        val file = File(
+            context.filesDir,
+            "${AiModelCatalog.MODELS_DIR_NAME}/${spec.id}/${spec.fileName}"
+        )
+        val parent = checkNotNull(file.parentFile) { "No parent for $file" }
+        if (!parent.isDirectory && !parent.mkdirs()) {
+            throw IllegalStateException("Could not create $parent")
+        }
+        RandomAccessFile(file, "rw").use { it.setLength(spec.byteSize) }
     }
 
     private companion object {

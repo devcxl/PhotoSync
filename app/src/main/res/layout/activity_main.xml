@@ -751,6 +751,7 @@
             android:paddingBottom="20dp">
 
             <ProgressBar
+                android:id="@+id/exportProgressBar"
                 android:layout_width="36dp"
                 android:layout_height="36dp"
                 android:indeterminate="true"
@@ -778,6 +779,22 @@
                 android:text="@string/export_progress_baking_detail"
                 android:textColor="@color/darkroom_text_secondary"
                 android:textSize="11sp"/>
+
+            <TextView
+                android:id="@+id/exportProgressCancel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="?attr/selectableItemBackground"
+                android:paddingStart="16dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="8dp"
+                android:text="@string/export_progress_cancel"
+                android:textColor="@color/accent_blue"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:visibility="gone"/>
         </LinearLayout>
     </FrameLayout>
 

@@ -118,4 +118,7 @@
     <string name="export_progress_baking_detail">Rendering at full resolution and saving to gallery…</string>
     <string name="export_progress_baking_detail_named">%1$s · Rendering at full resolution…</string>
     <string name="export_progress_original_title">Exporting Original</string>
+    <string name="export_progress_denoise_detail">AI denoise export · %1$d%%</string>
+    <string name="export_progress_cancel">Cancel</string>
+    <string name="export_progress_denoise_model_hint">The AI denoise model is not installed, so the original export ran instead. Download it under Settings › AI Tools › AI model management.</string>
 </resources>

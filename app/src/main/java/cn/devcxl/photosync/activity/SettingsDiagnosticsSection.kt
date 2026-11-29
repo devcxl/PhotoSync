@@ -26,6 +26,7 @@ import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
 import cn.devcxl.photosync.editor.settings.AiTierOverride
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.settings.EditorSettingsSnapshot
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
 import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
@@ -282,6 +283,7 @@ internal class SettingsDiagnosticsSection(
         )
         binding.settingsAboutEffectiveBrush.text =
             activity.getString(R.string.settings_effective_brush, editor.inpaintBrushPx)
+        renderEffectiveRawDenoise(editor)
         binding.settingsAboutEffectiveTether.text = activity.getString(
             R.string.settings_effective_tether,
             SettingsOptionLabels.onOff(activity, app.autoFollowEnabled),
@@ -297,6 +299,22 @@ internal class SettingsDiagnosticsSection(
             R.string.settings_effective_live_preset,
             SettingsOptionLabels.onOff(activity, app.livePresetEnabled),
             SettingsOptionLabels.onOff(activity, app.livePresetApplyAi)
+        )
+    }
+
+    /** Renders the three RAW direct-export denoise facts of the effective-settings block. */
+    private fun renderEffectiveRawDenoise(editor: EditorSettingsSnapshot) {
+        binding.settingsAboutEffectiveRawDenoiseMode.text = activity.getString(
+            R.string.settings_effective_raw_denoise_mode,
+            SettingsOptionLabels.rawDenoiseExportMode(activity, editor.rawDenoiseExportMode)
+        )
+        binding.settingsAboutEffectiveRawDenoiseIso.text = activity.getString(
+            R.string.settings_effective_raw_denoise_iso,
+            SettingsOptionLabels.rawDenoiseIsoThreshold(activity, editor.rawDenoiseIsoThreshold)
+        )
+        binding.settingsAboutEffectiveRawDenoiseStrength.text = activity.getString(
+            R.string.settings_effective_raw_denoise_strength,
+            editor.rawDenoiseStrength
         )
     }
 

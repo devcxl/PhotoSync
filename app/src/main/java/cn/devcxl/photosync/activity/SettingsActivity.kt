@@ -14,6 +14,7 @@ import cn.devcxl.photosync.databinding.ActivitySettingsBinding
 import cn.devcxl.photosync.databinding.ItemSettingsCategoryBinding
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
 import cn.devcxl.photosync.editor.vision.OnnxRuntimeInfo
 
 /**
@@ -87,12 +88,7 @@ class SettingsActivity : AppCompatActivity() {
             editorSettings.undoDepth
         )
 
-        SettingsHubEntry.AI -> getString(
-            R.string.settings_hub_ai_summary,
-            SettingsOptionLabels.tierOverride(this, editorSettings.tierOverride),
-            editorSettings.intraOpThreads,
-            SettingsOptionLabels.idleRelease(this, editorSettings.idleRelease)
-        )
+        SettingsHubEntry.AI -> aiSummary()
 
         SettingsHubEntry.CLOUD -> getString(
             if (cloudStore.isCloudEnabled()) {
@@ -117,6 +113,40 @@ class SettingsActivity : AppCompatActivity() {
     } catch (error: PackageManager.NameNotFoundException) {
         Timber.w(error, "Package info unavailable for the settings hub summary")
         getString(R.string.settings_about_version_unknown)
+    }
+
+    /**
+     * Base AI summary plus the RAW-denoise segment when the export mode is not off.
+     *
+     * Everything here is a `SharedPreferences` read: the hub never asks whether the model file
+     * exists, because that answer belongs to the AI page (ADR 0014 decision 2).
+     */
+    private fun aiSummary(): String {
+        val base = getString(
+            R.string.settings_hub_ai_summary,
+            SettingsOptionLabels.tierOverride(this, editorSettings.tierOverride),
+            editorSettings.intraOpThreads,
+            SettingsOptionLabels.idleRelease(this, editorSettings.idleRelease)
+        )
+        val denoise = rawDenoiseSummary() ?: return base
+        return getString(R.string.settings_hub_ai_append_denoise, base, denoise)
+    }
+
+    /** One-line RAW denoise summary, or `null` when the export path is off. */
+    private fun rawDenoiseSummary(): String? {
+        val strength = editorSettings.aiRawDenoiseStrength
+        return when (editorSettings.aiRawDenoiseExportMode) {
+            RawDenoiseExportMode.OFF -> null
+            RawDenoiseExportMode.AUTO_HIGH_ISO -> getString(
+                R.string.settings_hub_ai_denoise_auto,
+                editorSettings.aiRawDenoiseIsoThreshold.iso,
+                strength
+            )
+            RawDenoiseExportMode.ALWAYS -> getString(
+                R.string.settings_hub_ai_denoise_always,
+                strength
+            )
+        }
     }
 
     private fun open(entry: SettingsHubEntry) {

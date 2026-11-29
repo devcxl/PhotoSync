@@ -33,31 +33,33 @@ internal object SettingsControlDialogs {
             .show()
     }
 
-    /** Shows a slider over [range], labelling the live value through [formatter]. */
+    /** Shows a slider over [range] in [step] increments, labelling the live value via [formatter]. */
     fun showRange(
         activity: Activity,
         titleRes: Int,
         range: IntRange,
         current: Int,
+        step: Int = 1,
         formatter: (Int) -> CharSequence,
         onValue: (Int) -> Unit
     ) {
+        require(step > 0) { "Slider step must be positive" }
         val density = activity.resources.displayMetrics.density
         val horizontalPadding = (24 * density).roundToInt()
         val topPadding = (8 * density).roundToInt()
-        var selected = current.coerceIn(range.first, range.last)
+        var selected = snapToStep(current, range, step)
         val valueText = TextView(activity).apply {
             text = formatter(selected)
             textSize = 18f
             setTextColor(ContextCompat.getColor(activity, R.color.darkroom_text_primary))
         }
         val seekBar = SeekBar(activity).apply {
-            max = range.last - range.first
-            progress = selected - range.first
+            max = stepsIn(range, step)
+            progress = stepsFrom(range, selected, step)
         }
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                selected = range.first + progress
+                selected = valueAtStep(progress, range, step)
                 valueText.text = formatter(selected)
             }
 
@@ -78,4 +80,21 @@ internal object SettingsControlDialogs {
             .setNegativeButton(R.string.dialog_cancel, null)
             .show()
     }
+
+    /** Number of selectable steps of [range], e.g. `0..100` by `5` is 20. */
+    private fun stepsIn(range: IntRange, step: Int): Int =
+        ((range.last - range.first) / step).coerceAtLeast(0)
+
+    /** Step index of [value], clamped into [range] first. */
+    private fun stepsFrom(range: IntRange, value: Int, step: Int): Int =
+        ((value.coerceIn(range.first, range.last) - range.first) / step)
+            .coerceIn(0, stepsIn(range, step))
+
+    /** Selectable value of step index [progress], anchored at [range]'s first value. */
+    private fun valueAtStep(progress: Int, range: IntRange, step: Int): Int =
+        range.first + progress.coerceIn(0, stepsIn(range, step)) * step
+
+    /** Snaps [value] down to the nearest selectable value of [range] and [step]. */
+    private fun snapToStep(value: Int, range: IntRange, step: Int): Int =
+        valueAtStep(stepsFrom(range, value, step), range, step)
 }
