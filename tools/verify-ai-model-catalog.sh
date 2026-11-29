@@ -122,14 +122,14 @@ verify_full_download() {
     return 0
 }
 
-# key|id|fileName|version|byteSize|sha256|url1|url2|url3
-while IFS='|' read -r key id file version size sha url1 url2 url3; do
+# key|id|fileName|version|byteSize|sha256|url1|url2|url3|url4
+while IFS='|' read -r key id file version size sha url1 url2 url3 url4; do
     [[ -z "${key:-}" || "$key" == \#* ]] && continue
     [[ "$key" != "CATALOG-BEGIN" && "$key" != "CATALOG-END" ]] || continue
 
     checked_models=$((checked_models + 1))
     urls=()
-    for candidate in "${url1:-}" "${url2:-}" "${url3:-}"; do
+    for candidate in "${url1:-}" "${url2:-}" "${url3:-}" "${url4:-}"; do
         [[ -n "$candidate" ]] && urls+=("$candidate")
     done
 
@@ -163,6 +163,7 @@ done <<'CATALOG'
 # CATALOG-BEGIN
 MODNET_PORTRAIT|modnet-portrait-512|modnet_portrait_512_v1.onnx|1|25888640|07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9|https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx|https://hf-mirror.com/Xenova/modnet/resolve/main/onnx/model.onnx
 MI_GAN_PIPELINE|migan-pipeline-512|migan_pipeline_512_v1.onnx|1|28079181|6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b|https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx|https://hf-mirror.com/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx|https://huggingface.co/anyisalin/migan-onnx/resolve/main/onnx/model.onnx
+RAW_DENOISE_TREENET_LIGHT|treenet-denoise-light|treenet_light_v1.onnx|1|1510483|082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78|https://huggingface.co/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx|https://hf-mirror.com/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx|https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx|https://hf-mirror.com/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx
 MI_GAN_GENERATOR_LEGACY|migan-generator-512|migan_generator_512_v1.onnx|1|28026303|522048b4fc3fae7adff3af48859cd8d19412d02a8a9420614f3d4474a0901bfe
 # CATALOG-END
 CATALOG

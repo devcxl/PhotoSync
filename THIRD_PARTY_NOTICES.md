@@ -87,6 +87,34 @@ LGPL-2.1 第 6 条要求：把该库组合进非 LGPL 应用分发二进制时�
 - **合规说明**：仓库自身以 MIT 分发，随应用分发的声明保留在上游仓库
   `LICENSE-WEIGHTS` 与本文件；若上游权重许可发生变化，删除该按需模型即可，不影响安装包其余部分。
 
+## TreeNet Light（RAW 线性降噪）
+
+- **版本**：TreeNet Light ONNX 导出（`treenet_light_v1.onnx`，**1,510,483 B**）
+- **上游**：https://github.com/rymuelle/RawForge
+- **导出来源**：权重由上游发布，**本仓库不重新导出、不改写权重**；四个镜像逐字节一致
+  （2026-11-29 全量下载后 SHA-256 全部命中
+  `082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78`）：
+  1. `https://huggingface.co/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx`
+  2. `https://hf-mirror.com/agriggio/smart-onnx-models/resolve/main/treenet-light.onnx`
+  3. `https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx`
+  4. `https://hf-mirror.com/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-rawforge-shadowweightedl1-light/1.0/model.onnx`
+- **许可（如实写法）**：**MIT**（上游 `rymuelle/RawForge` 仓库 API 实测 `spdx_id: MIT`，
+  `AyedaOk/rawlab-models` 的逐模型 `model.json` 也声明 `"spdx": "MIT"`）；
+  **但** `agriggio/smart-onnx-models` 的 HuggingFace 卡片是**仓库级 Apache-2.0**（同仓还混放
+  SAM2 / Big-LaMa 等模型，统一声明），**与本模型的 MIT 声明不一致**。该不一致记录为规范 `TD-6`；
+  若上游或托管方统一声明，本条随之更新。
+- **分发方式**：**不内置于安装包**。设置页「AI 模型管理」按需下载（四镜像顺序回退），或由用户通过
+  SAF 导入本地 `.onnx` 文件；两条路径都先校验固化的精确字节数与 SHA-256
+  （`082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78`）才会启用模型。
+- **图契约**：`input` `tensor(float16)` `[1,3,H,W]`（线性 Rec.2020，动态 H/W）+ `cond`
+  `tensor(float16)` `[1,1]`（`min(iso,65535)/6400`），输出 `output` 同形 FP16；opset 18、零自定义算子。
+  模型自身把输出硬裁剪到 `[0,1]`，因此应用侧对 `>1.0` 的线性高光做逐像素源域保护
+  （`HighlightHeadroomGuard`），不依赖模型透传。
+- **用途**：高感 RAW 的线性域 AI 降噪（RAW 直出与编辑器烘焙）。JPEG 照片不使用此模型：
+  8-bit sRGB 不是它的输入域。
+- **合规说明**：跨用户设备分发的只有权重文件与上述声明；删除该按需模型即可移除全部相关字节，
+  不影响安装包其余部分。
+
 ## 程序化天空（P3）
 
 - **实现**：`editor/src/main/java/cn/devcxl/photosync/editor/domain/ProceduralSky.kt` 与

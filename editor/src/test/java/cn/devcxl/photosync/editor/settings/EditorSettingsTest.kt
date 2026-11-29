@@ -243,4 +243,114 @@ class EditorSettingsTest {
             preferences.all.keys.none { it in EditorSettings.ALL_KEYS }
         )
     }
+
+    @Test
+    fun shouldUseTheDocumentedRawDenoiseDefaults_whenNothingPersisted() {
+        assertEquals(RawDenoiseExportMode.AUTO_HIGH_ISO, settings.aiRawDenoiseExportMode)
+        assertEquals(RawDenoiseIsoThreshold.ISO_1600, settings.aiRawDenoiseIsoThreshold)
+        assertEquals(1600, settings.aiRawDenoiseIsoThreshold.iso)
+        assertEquals(70, settings.aiRawDenoiseStrength)
+    }
+
+    @Test
+    fun shouldPersistTheRawDenoiseKeys_whenWritten() {
+        settings.aiRawDenoiseExportMode = RawDenoiseExportMode.ALWAYS
+        settings.aiRawDenoiseIsoThreshold = RawDenoiseIsoThreshold.ISO_6400
+        settings.aiRawDenoiseStrength = 35
+
+        val reopened = EditorSettings(SettingsStorage.open(context))
+        assertEquals(RawDenoiseExportMode.ALWAYS, reopened.aiRawDenoiseExportMode)
+        assertEquals(RawDenoiseIsoThreshold.ISO_6400, reopened.aiRawDenoiseIsoThreshold)
+        assertEquals(6400, reopened.aiRawDenoiseIsoThreshold.iso)
+        assertEquals(35, reopened.aiRawDenoiseStrength)
+    }
+
+    @Test
+    fun shouldClampTheRawDenoiseStrength_whenWritingOutOfRange() {
+        settings.aiRawDenoiseStrength = -5
+        assertEquals(0, settings.aiRawDenoiseStrength)
+
+        settings.aiRawDenoiseStrength = 150
+        assertEquals(100, settings.aiRawDenoiseStrength)
+
+        preferences.edit().putInt(EditorSettings.KEY_AI_RAW_DENOISE_STRENGTH, 42).commit()
+        assertEquals(42, settings.aiRawDenoiseStrength)
+    }
+
+    @Test
+    fun shouldFallBackToDefaults_whenARawDenoiseEnumIsUnknown() {
+        preferences.edit()
+            .putString(EditorSettings.KEY_AI_RAW_DENOISE_EXPORT_MODE, "SOMETIMES")
+            .putString(EditorSettings.KEY_AI_RAW_DENOISE_ISO_THRESHOLD, "ISO_1800")
+            .putInt(EditorSettings.KEY_AI_RAW_DENOISE_STRENGTH, -1)
+            .commit()
+
+        assertEquals(RawDenoiseExportMode.AUTO_HIGH_ISO, settings.aiRawDenoiseExportMode)
+        assertEquals(RawDenoiseIsoThreshold.ISO_1600, settings.aiRawDenoiseIsoThreshold)
+        assertEquals(0, settings.aiRawDenoiseStrength)
+    }
+
+    @Test
+    fun shouldListTheRawDenoiseKeys_whenCheckingAllKeys() {
+        assertTrue(EditorSettings.KEY_AI_RAW_DENOISE_EXPORT_MODE in EditorSettings.ALL_KEYS)
+        assertTrue(EditorSettings.KEY_AI_RAW_DENOISE_ISO_THRESHOLD in EditorSettings.ALL_KEYS)
+        assertTrue(EditorSettings.KEY_AI_RAW_DENOISE_STRENGTH in EditorSettings.ALL_KEYS)
+        assertTrue(EditorSettings.ALL_KEYS.none(EditorSettings::isMeasuredTileMsKey))
+    }
+
+    @Test
+    fun shouldRecogniseBothMeasuredPrefixes_whenCheckingAMeasuredKey() {
+        val inpaintKey = settings.measuredInpaintTileMsKey(DeviceMemoryTier.STANDARD, "PIPELINE_UINT8")
+        val denoiseKey = settings.measuredRawDenoiseTileMsKey(DeviceMemoryTier.LOW, "LOW")
+
+        assertEquals("ai_inpaint_tile_ms_standard_PIPELINE_UINT8", inpaintKey)
+        assertEquals("ai_raw_denoise_tile_ms_low_LOW", denoiseKey)
+        assertTrue(EditorSettings.isMeasuredTileMsKey(inpaintKey))
+        assertTrue(EditorSettings.isMeasuredTileMsKey(denoiseKey))
+        assertFalse(EditorSettings.isMeasuredTileMsKey(EditorSettings.KEY_AI_RAW_DENOISE_STRENGTH))
+        assertFalse(inpaintKey in EditorSettings.ALL_KEYS)
+    }
+
+    @Test
+    fun shouldKeepTheRawDenoiseTileTimesApart_whenTierAndSpecDiffer() {
+        assertNull(settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD"))
+        settings.setMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD", 210L)
+        settings.setMeasuredRawDenoiseTileMs(DeviceMemoryTier.LOW, "LOW", 88L)
+
+        assertEquals(210L, settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD"))
+        assertEquals(88L, settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.LOW, "LOW"))
+        assertNull(settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "LOW"))
+
+        settings.setMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD", 0L)
+        assertNull(settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD"))
+        settings.setMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "  ", 500L)
+        assertNull(settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "  "))
+    }
+
+    @Test
+    fun shouldReportTheRawDenoiseValues_whenSnapshotting() {
+        settings.aiRawDenoiseExportMode = RawDenoiseExportMode.OFF
+        settings.aiRawDenoiseIsoThreshold = RawDenoiseIsoThreshold.ISO_3200
+        settings.aiRawDenoiseStrength = 55
+
+        val snapshot = settings.snapshot()
+        assertEquals(RawDenoiseExportMode.OFF, snapshot.rawDenoiseExportMode)
+        assertEquals(RawDenoiseIsoThreshold.ISO_3200, snapshot.rawDenoiseIsoThreshold)
+        assertEquals(55, snapshot.rawDenoiseStrength)
+    }
+
+    @Test
+    fun shouldDropTheRawDenoiseKeysAndTimes_whenResetAll() {
+        settings.aiRawDenoiseExportMode = RawDenoiseExportMode.ALWAYS
+        settings.setMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD", 210L)
+
+        settings.resetAll()
+
+        assertEquals(RawDenoiseExportMode.AUTO_HIGH_ISO, settings.aiRawDenoiseExportMode)
+        assertNull(settings.getMeasuredRawDenoiseTileMs(DeviceMemoryTier.STANDARD, "STANDARD"))
+        assertTrue(
+            "resetAll must clear every measured denoise key",
+            preferences.all.keys.none { EditorSettings.isMeasuredTileMsKey(it) }
+        )
+    }
 }

@@ -182,7 +182,25 @@ class AppSettingsTest {
             AppSettings.ALL_KEYS.none { it.startsWith(EditorSettings.MEASURED_TILE_MS_KEY_PREFIX) }
         )
         assertTrue(
+            "measured denoise tile keys must stay inside the editor namespace",
+            AppSettings.ALL_KEYS.none {
+                it.startsWith(EditorSettings.RAW_DENOISE_MEASURED_TILE_MS_KEY_PREFIX)
+            }
+        )
+        assertTrue(
             AppSettings.ALL_KEYS.none { EditorSettings.isMeasuredTileMsKey(it) }
+        )
+        assertTrue(
+            "the inpaint prefix must be recognised as a measured key",
+            EditorSettings.isMeasuredTileMsKey(
+                EditorSettings.MEASURED_TILE_MS_KEY_PREFIX + "standard_PIPELINE_UINT8"
+            )
+        )
+        assertTrue(
+            "the denoise prefix must be recognised as a measured key",
+            EditorSettings.isMeasuredTileMsKey(
+                EditorSettings.RAW_DENOISE_MEASURED_TILE_MS_KEY_PREFIX + "standard_STANDARD"
+            )
         )
     }
 

@@ -16,6 +16,8 @@
     <string name="ai_models_model_modnet_desc">512×512 FP32 · 生成人像主体蒙版，用于主体虚化与透明导出</string>
     <string name="ai_models_model_migan">MI-GAN 智能消除</string>
     <string name="ai_models_model_migan_desc">512×512 生成器-only · 涂抹区域内容修复（P2）</string>
+    <string name="ai_models_model_treenet">RAW 降噪（TreeNet Light）</string>
+    <string name="ai_models_model_treenet_desc">线性光 RAW 降噪，1.4 MB，按 ISO 条件推理</string>
     <string name="ai_models_model_unknown">未知模型</string>
     <string name="ai_models_meta">体积：%1$s · 版本：%2$s</string>
     <string name="ai_models_license">许可证：%1$s</string>

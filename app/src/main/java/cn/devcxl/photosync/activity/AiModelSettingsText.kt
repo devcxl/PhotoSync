@@ -24,6 +24,7 @@ internal object AiModelSettingsText {
         AiModelCatalog.MODNET_PORTRAIT.id -> R.string.ai_models_model_modnet
         AiModelCatalog.MI_GAN_PIPELINE.id,
         AiModelCatalog.MI_GAN_GENERATOR_LEGACY.id -> R.string.ai_models_model_migan
+        AiModelCatalog.RAW_DENOISE_TREENET_LIGHT.id -> R.string.ai_models_model_treenet
         else -> R.string.ai_models_model_unknown
     }
 
@@ -32,6 +33,7 @@ internal object AiModelSettingsText {
         AiModelCatalog.MODNET_PORTRAIT.id -> R.string.ai_models_model_modnet_desc
         AiModelCatalog.MI_GAN_PIPELINE.id,
         AiModelCatalog.MI_GAN_GENERATOR_LEGACY.id -> R.string.ai_models_model_migan_desc
+        AiModelCatalog.RAW_DENOISE_TREENET_LIGHT.id -> R.string.ai_models_model_treenet_desc
         else -> R.string.ai_models_model_unknown
     }
 

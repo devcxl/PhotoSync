@@ -80,7 +80,10 @@ data class EditorSettingsSnapshot(
     val intraOpThreads: Int,
     val idleRelease: AiIdleRelease,
     val inpaintDefaultMode: InpaintQualityMode,
-    val inpaintBrushPx: Int
+    val inpaintBrushPx: Int,
+    val rawDenoiseExportMode: RawDenoiseExportMode,
+    val rawDenoiseIsoThreshold: RawDenoiseIsoThreshold,
+    val rawDenoiseStrength: Int
 )
 
 /**
@@ -249,6 +252,54 @@ class EditorSettings(private val preferences: SharedPreferences) {
         }
 
     /**
+     * Main-screen RAW export denoise mode.
+     *
+     * Key [KEY_AI_RAW_DENOISE_EXPORT_MODE]. Enum [RawDenoiseExportMode]; default
+     * [RawDenoiseExportMode.AUTO_HIGH_ISO]. Read through `AutoHighIsoGate` together with the
+     * threshold and the strength so no call site re-derives the six spec rules.
+     */
+    var aiRawDenoiseExportMode: RawDenoiseExportMode
+        get() = readEnum(KEY_AI_RAW_DENOISE_EXPORT_MODE, RawDenoiseExportMode.AUTO_HIGH_ISO)
+        set(value) {
+            preferences.edit().putString(KEY_AI_RAW_DENOISE_EXPORT_MODE, value.name).apply()
+        }
+
+    /**
+     * ISO threshold of [RawDenoiseExportMode.AUTO_HIGH_ISO].
+     *
+     * Key [KEY_AI_RAW_DENOISE_ISO_THRESHOLD]. Enum [RawDenoiseIsoThreshold]; default
+     * [RawDenoiseIsoThreshold.ISO_1600]. Ignored in the other two modes.
+     */
+    var aiRawDenoiseIsoThreshold: RawDenoiseIsoThreshold
+        get() = readEnum(KEY_AI_RAW_DENOISE_ISO_THRESHOLD, RawDenoiseIsoThreshold.ISO_1600)
+        set(value) {
+            preferences.edit().putString(KEY_AI_RAW_DENOISE_ISO_THRESHOLD, value.name).apply()
+        }
+
+    /**
+     * Default strength of the RAW denoiser.
+     *
+     * Key [KEY_AI_RAW_DENOISE_STRENGTH]. Int [MIN_RAW_DENOISE_STRENGTH]..
+     * [MAX_RAW_DENOISE_STRENGTH]; default [DEFAULT_RAW_DENOISE_STRENGTH]. The export path and the
+     * editor's first activation both start from this value; `0` means "no change at all".
+     */
+    var aiRawDenoiseStrength: Int
+        get() = clampedInt(
+            KEY_AI_RAW_DENOISE_STRENGTH,
+            DEFAULT_RAW_DENOISE_STRENGTH,
+            MIN_RAW_DENOISE_STRENGTH,
+            MAX_RAW_DENOISE_STRENGTH
+        )
+        set(value) {
+            writeClampedInt(
+                KEY_AI_RAW_DENOISE_STRENGTH,
+                value,
+                MIN_RAW_DENOISE_STRENGTH,
+                MAX_RAW_DENOISE_STRENGTH
+            )
+        }
+
+    /**
      * Resolves [detected] through the user override.
      *
      * `AUTO` returns [detected] unchanged, `LOW`/`STANDARD` pin the corresponding tier. Every AI call
@@ -293,6 +344,37 @@ class EditorSettings(private val preferences: SharedPreferences) {
     fun measuredInpaintTileMsKey(tier: DeviceMemoryTier, variantKey: String): String =
         MEASURED_TILE_MS_KEY_PREFIX + tier.name.lowercase(Locale.ROOT) + "_" + variantKey.trim()
 
+    /**
+     * Measured single-tile RAW denoise time persisted by the previous run.
+     *
+     * @param specKey Denoise spec name (e.g. `STANDARD`) so the two tile sizes keep separate readings.
+     * @return Milliseconds, or `null` when nothing was measured for this tier/spec yet.
+     */
+    fun getMeasuredRawDenoiseTileMs(tier: DeviceMemoryTier, specKey: String): Long? {
+        if (specKey.isBlank()) return null
+        val key = measuredRawDenoiseTileMsKey(tier, specKey)
+        return preferences.getLong(key, 0L).takeIf { it > 0L }
+    }
+
+    /**
+     * Stores the measured single-tile RAW denoise time.
+     *
+     * Non-positive readings are rejected by removing the entry, so an eta estimate can never read a
+     * zero that would silently look like a measurement.
+     */
+    fun setMeasuredRawDenoiseTileMs(tier: DeviceMemoryTier, specKey: String, ms: Long) {
+        if (specKey.isBlank()) return
+        val editor = preferences.edit()
+        val key = measuredRawDenoiseTileMsKey(tier, specKey)
+        if (ms > 0L) editor.putLong(key, ms) else editor.remove(key)
+        editor.apply()
+    }
+
+    /** Namespaced key of one measured denoise tile time, e.g. `ai_raw_denoise_tile_ms_low_LOW`. */
+    fun measuredRawDenoiseTileMsKey(tier: DeviceMemoryTier, specKey: String): String =
+        RAW_DENOISE_MEASURED_TILE_MS_KEY_PREFIX +
+            tier.name.lowercase(Locale.ROOT) + "_" + specKey.trim()
+
     /** Current effective values, for the read-only diagnostics summary. */
     fun snapshot(): EditorSettingsSnapshot = EditorSettingsSnapshot(
         previewMaxEdge = previewMaxEdge,
@@ -303,7 +385,10 @@ class EditorSettings(private val preferences: SharedPreferences) {
         intraOpThreads = intraOpThreads,
         idleRelease = idleRelease,
         inpaintDefaultMode = inpaintDefaultMode,
-        inpaintBrushPx = inpaintBrushPx
+        inpaintBrushPx = inpaintBrushPx,
+        rawDenoiseExportMode = aiRawDenoiseExportMode,
+        rawDenoiseIsoThreshold = aiRawDenoiseIsoThreshold,
+        rawDenoiseStrength = aiRawDenoiseStrength
     )
 
     /** Removes every editor/AI key, including persisted tile timings, so defaults apply again. */
@@ -342,11 +427,17 @@ class EditorSettings(private val preferences: SharedPreferences) {
         const val KEY_AI_IDLE_RELEASE = "ai_idle_release"
         const val KEY_AI_INPAINT_DEFAULT_MODE = "ai_inpaint_default_mode"
         const val KEY_AI_INPAINT_BRUSH_PX = "ai_inpaint_brush_px"
+        const val KEY_AI_RAW_DENOISE_EXPORT_MODE = "ai_raw_denoise_export_mode"
+        const val KEY_AI_RAW_DENOISE_ISO_THRESHOLD = "ai_raw_denoise_iso_threshold"
+        const val KEY_AI_RAW_DENOISE_STRENGTH = "ai_raw_denoise_strength"
 
         /** Prefix of the per-tier/per-variant measured tile times. */
         const val MEASURED_TILE_MS_KEY_PREFIX = "ai_inpaint_tile_ms_"
 
-        /** Every statically declared key; dynamic tile-time keys carry [MEASURED_TILE_MS_KEY_PREFIX]. */
+        /** Prefix of the per-tier/per-spec measured RAW denoise tile times. */
+        const val RAW_DENOISE_MEASURED_TILE_MS_KEY_PREFIX = "ai_raw_denoise_tile_ms_"
+
+        /** Every statically declared key; dynamic tile-time keys carry the two measured prefixes. */
         val ALL_KEYS: Set<String> = setOf(
             KEY_PREVIEW_MAX_EDGE,
             KEY_EXPORT_JPEG_QUALITY,
@@ -356,7 +447,10 @@ class EditorSettings(private val preferences: SharedPreferences) {
             KEY_AI_INTRA_OP_THREADS,
             KEY_AI_IDLE_RELEASE,
             KEY_AI_INPAINT_DEFAULT_MODE,
-            KEY_AI_INPAINT_BRUSH_PX
+            KEY_AI_INPAINT_BRUSH_PX,
+            KEY_AI_RAW_DENOISE_EXPORT_MODE,
+            KEY_AI_RAW_DENOISE_ISO_THRESHOLD,
+            KEY_AI_RAW_DENOISE_STRENGTH
         )
 
         const val MIN_EXPORT_JPEG_QUALITY = 85
@@ -379,9 +473,15 @@ class EditorSettings(private val preferences: SharedPreferences) {
         const val MAX_INPAINT_BRUSH_PX = 1200
         const val DEFAULT_INPAINT_BRUSH_PX = 64
 
+        const val MIN_RAW_DENOISE_STRENGTH = 0
+        const val MAX_RAW_DENOISE_STRENGTH = 100
+        const val DEFAULT_RAW_DENOISE_STRENGTH = 70
+
         private val DEFAULT_PREVIEW_MAX_EDGE = PreviewMaxEdge.EDGE_2048
 
-        /** True when [key] is one of the per-tier/per-variant measured tile times. */
-        fun isMeasuredTileMsKey(key: String): Boolean = key.startsWith(MEASURED_TILE_MS_KEY_PREFIX)
+        /** True when [key] is one of the per-tier measured tile times of either AI tile engine. */
+        fun isMeasuredTileMsKey(key: String): Boolean =
+            key.startsWith(MEASURED_TILE_MS_KEY_PREFIX) ||
+                key.startsWith(RAW_DENOISE_MEASURED_TILE_MS_KEY_PREFIX)
     }
 }
