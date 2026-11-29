@@ -1,5 +1,6 @@
 package cn.devcxl.photosync.ptp.transport
 
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
 import timber.log.Timber
 
@@ -17,9 +18,11 @@ internal class PtpUsbRecovery(
     private val drain: () -> Unit,
     private val reset: () -> Unit,
     private val clearHalt: () -> Unit,
+    private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
 ) {
     /** Full reset of a wedged pipe, without a transaction id to cancel. */
     fun resetDevice() {
+        diagnosticSink.record("usb", "recovery_reset_start")
         drain()
         reset()
         clearHalt()
@@ -37,20 +40,35 @@ internal class PtpUsbRecovery(
      * later reset.
      */
     fun cancelAndResetDevice(transactionId: Int?) {
+        diagnosticSink.record(
+            tag = "usb",
+            event = "recovery_cancel_reset_start",
+            fields = mapOf("tid" to (transactionId ?: "unknown"))
+        )
         drain()
         when (val result = recoveryControl.sendCancel(transactionId)) {
             RecoveryResult.Ready -> {
+                diagnosticSink.record("usb", "recovery_cancel", mapOf("outcome" to "ready"))
                 // SIC §7.2.1.1 requires polling status while cancellation is in progress.
                 awaitDeviceReady(operation = "cancel", failWhenBusy = false, failOnError = false)
                 drain()
             }
-            RecoveryResult.Unavailable ->
+            RecoveryResult.Unavailable -> {
+                diagnosticSink.record("usb", "recovery_cancel", mapOf("outcome" to "unavailable"))
                 Timber.w(
                     "PTP CancelRequest unavailable (timeout, disconnect, STALL or unknown " +
                         "transaction id); resetting device",
                 )
-            is RecoveryResult.Error ->
+            }
+            is RecoveryResult.Error -> {
+                diagnosticSink.record(
+                    tag = "usb",
+                    event = "recovery_cancel",
+                    fields = mapOf("outcome" to "error", "detail" to result.detail),
+                    error = result.cause
+                )
                 Timber.w(result.cause, "PTP CancelRequest failed: %s; resetting device", result.detail)
+            }
             RecoveryResult.BusyTimeout -> error("CancelRequest does not poll device status")
         }
         reset()
@@ -67,18 +85,30 @@ internal class PtpUsbRecovery(
      */
     private fun awaitDeviceReady(operation: String, failWhenBusy: Boolean, failOnError: Boolean) {
         when (val status = recoveryControl.awaitReady()) {
-            RecoveryResult.Ready -> Timber.d("PTP device ready after %s", operation)
+            RecoveryResult.Ready -> {
+                diagnosticSink.record("usb", "recovery_status", mapOf("op" to operation, "outcome" to "ready"))
+                Timber.d("PTP device ready after %s", operation)
+            }
             RecoveryResult.BusyTimeout -> {
+                diagnosticSink.record("usb", "recovery_status", mapOf("op" to operation, "outcome" to "busy_timeout"))
                 Timber.w("PTP device remained busy after %s", operation)
                 if (failWhenBusy) throw PtpTransportException("PTP device remained busy after $operation")
             }
-            RecoveryResult.Unavailable ->
+            RecoveryResult.Unavailable -> {
+                diagnosticSink.record("usb", "recovery_status", mapOf("op" to operation, "outcome" to "unavailable"))
                 Timber.w(
                     "PTP device status unavailable after %s (timeout, disconnect or STALL); " +
                         "proceeding with bounded retry",
                     operation,
                 )
+            }
             is RecoveryResult.Error -> {
+                diagnosticSink.record(
+                    tag = "usb",
+                    event = "recovery_status",
+                    fields = mapOf("op" to operation, "outcome" to "error", "detail" to status.detail),
+                    error = status.cause
+                )
                 Timber.w(status.cause, "PTP device status after %s: %s", operation, status.detail)
                 if (failOnError) {
                     throw PtpTransportException(

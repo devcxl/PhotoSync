@@ -30,12 +30,20 @@ class PtpDatasetTest {
         val info = PtpDeviceInfo.parse(dataset)
 
         assertEquals(0x0000_b000, info.vendorExtensionId)
+        assertEquals(100, info.standardVersion)
+        assertEquals(100, info.vendorExtensionVersion)
+        assertEquals("microsoft.com: 1.0", info.vendorExtensionDesc)
+        assertEquals(0, info.functionalMode)
+        assertEquals(setOf(0x5001), info.devicePropertiesSupported)
+        assertEquals(setOf(0x3801), info.captureFormats)
+        assertEquals(setOf(0x3801), info.imageFormats)
         assertTrue(info.supportsOperation(PtpOp.DELETE_OBJECT))
         assertFalse(info.supportsOperation(PtpOp.GET_STORAGE_IDS))
         assertEquals(setOf(PtpEvent.OBJECT_ADDED), info.eventsSupported)
         assertEquals("Canon", info.manufacturer)
         assertEquals("EOS R6", info.model)
         assertEquals("1.0.0", info.deviceVersion)
+        assertEquals("0123456789", info.serialNumber)
     }
 
     @Test

@@ -16,9 +16,9 @@ class UsbPermissionReceiver : BroadcastReceiver() {
         // The extras are dropped by the immutable permission PendingIntent, so this
         // broadcast only wakes the controller, which re-checks UsbManager.hasPermission().
         Timber.d("USB permission result received, re-checking device permission")
-        (context.applicationContext as? App)
-            ?.usbPtpConnectionController
-            ?.onUsbPermissionResult()
+        val app = context.applicationContext as? App
+        app?.ptpDiagnosticStore?.record(tag = "usb", event = "permission_broadcast")
+        app?.usbPtpConnectionController?.onUsbPermissionResult()
     }
 
 }

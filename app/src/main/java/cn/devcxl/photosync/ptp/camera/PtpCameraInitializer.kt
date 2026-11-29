@@ -1,5 +1,8 @@
 package cn.devcxl.photosync.ptp.camera
 
+import java.util.Locale
+
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceException
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceInfo
 import cn.devcxl.photosync.ptp.protocol.PtpException
@@ -28,6 +31,7 @@ internal class PtpCameraInitializer(
     private val session: PtpSession,
     private val readDeviceInfo: () -> PtpDeviceInfo,
     private val onDeviceInfo: (PtpDeviceInfo) -> Unit,
+    private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
 ) {
 
     /**
@@ -57,6 +61,7 @@ internal class PtpCameraInitializer(
                 transport.drainPendingInput()
                 val info = readDeviceInfo()
                 onDeviceInfo(info)
+                recordDeviceInfo(info)
                 Timber.i(
                     "Connected to %s %s (fw %s, vendor extension 0x%04x, %d operations, %d events)",
                     info.manufacturer,
@@ -69,6 +74,16 @@ internal class PtpCameraInitializer(
                 return
             } catch (e: PtpProtocolException) {
                 lastError = e
+                diagnosticSink.record(
+                    tag = "ptp",
+                    event = "init_retry",
+                    fields = mapOf(
+                        "attempt" to attempt + 1,
+                        "total" to delays.size,
+                        "reason" to "framing"
+                    ),
+                    error = e
+                )
                 Timber.w(
                     e,
                     "GetDeviceInfo attempt %d/%d got unexpected framing; %s",
@@ -78,6 +93,16 @@ internal class PtpCameraInitializer(
                 )
             } catch (e: PtpTransportException) {
                 lastError = e
+                diagnosticSink.record(
+                    tag = "ptp",
+                    event = "init_retry",
+                    fields = mapOf(
+                        "attempt" to attempt + 1,
+                        "total" to delays.size,
+                        "reason" to "transport"
+                    ),
+                    error = e
+                )
                 Timber.w(
                     e,
                     "GetDeviceInfo attempt %d/%d transport failed; %s",
@@ -88,6 +113,16 @@ internal class PtpCameraInitializer(
             } catch (e: PtpDeviceException) {
                 if (e.code != PtpStatus.DEVICE_BUSY) throw e
                 lastError = e
+                diagnosticSink.record(
+                    tag = "ptp",
+                    event = "init_retry",
+                    fields = mapOf(
+                        "attempt" to attempt + 1,
+                        "total" to delays.size,
+                        "reason" to "device_busy",
+                        "code" to "0x%04x".format(Locale.US, e.code)
+                    )
+                )
                 Timber.w(
                     "GetDeviceInfo attempt %d/%d: camera busy",
                     attempt + 1,
@@ -97,6 +132,35 @@ internal class PtpCameraInitializer(
         }
         throw lastError ?: PtpProtocolException("GetDeviceInfo failed after ${delays.size} attempts")
     }
+
+    private fun recordDeviceInfo(info: PtpDeviceInfo) {
+        diagnosticSink.record(
+            tag = "ptp",
+            event = "device_info",
+            fields = linkedMapOf(
+                "manufacturer" to info.manufacturer,
+                "model" to info.model,
+                "fw" to info.deviceVersion,
+                "serial" to diagnosticSink.sanitizer.fingerprintSerial(info.serialNumber),
+                "standard_ver" to info.standardVersion,
+                "vendor_ext" to "0x%08x".format(Locale.US, info.vendorExtensionId),
+                "vendor_ext_ver" to info.vendorExtensionVersion,
+                "vendor_ext_desc" to info.vendorExtensionDesc,
+                "functional_mode" to info.functionalMode,
+                "ops_count" to info.operationsSupported.size,
+                "ops" to formatHexSet(info.operationsSupported),
+                "events_count" to info.eventsSupported.size,
+                "events" to formatHexSet(info.eventsSupported),
+                "props_count" to info.devicePropertiesSupported.size,
+                "props" to formatHexSet(info.devicePropertiesSupported),
+                "capture_formats" to formatHexSet(info.captureFormats),
+                "image_formats" to formatHexSet(info.imageFormats),
+            )
+        )
+    }
+
+    private fun formatHexSet(codes: Set<Int>): String =
+        if (codes.isEmpty()) "none" else codes.sorted().joinToString(",") { "0x%04x".format(Locale.US, it) }
 
     internal companion object {
         /**

@@ -48,6 +48,8 @@ import cn.devcxl.photosync.editor.vision.OrtSessionRuntimeConfig
 import cn.devcxl.photosync.editor.vision.SkyMask
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.export.MediaStoreGallerySink
+import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
+import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
 import cn.devcxl.photosync.receiver.UsbPermissionReceiver
 import cn.devcxl.photosync.receiver.UsbReceiver
@@ -101,8 +103,16 @@ class App : Application() {
     /** True while the USB reader is between file-transfer progress ticks and completion. */
     val transferActive: StateFlow<Boolean> = _transferActive.asStateFlow()
 
+    /** Process-wide always-on rolling USB/PTP diagnostic log store (`2 × 256 KB` cap). */
+    val ptpDiagnosticStore: RollingPtpDiagnosticStore by lazy {
+        RollingPtpDiagnosticStore(
+            directory = File(cacheDir, RollingPtpDiagnosticStore.DIR_NAME),
+            saltStore = SharedPrefsDiagnosticSaltStore(this)
+        )
+    }
+
     val usbPtpConnectionController: UsbPtpConnectionController by lazy {
-        UsbPtpConnectionController(this)
+        UsbPtpConnectionController(this, diagnosticSink = ptpDiagnosticStore)
     }
 
     /** Typed tether/gallery settings, shared by the ingest pipeline and the gallery. */

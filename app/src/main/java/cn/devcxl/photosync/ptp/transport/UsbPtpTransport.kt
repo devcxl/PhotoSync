@@ -1,11 +1,14 @@
 package cn.devcxl.photosync.ptp.transport
 
+import java.util.Locale
+
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
 import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
@@ -24,6 +27,7 @@ internal class UsbPtpTransport private constructor(
     private val usbInterface: UsbInterface,
     private val bulkOut: UsbEndpoint,
     private val bulkIn: UsbEndpoint,
+    private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
 ) : PtpTransport {
 
     /**
@@ -56,6 +60,7 @@ internal class UsbPtpTransport private constructor(
             clearHalt(bulkOut)
             clearHalt(bulkIn)
         },
+        diagnosticSink = diagnosticSink,
     )
 
     override fun writeContainer(bytes: ByteArray) {
@@ -111,6 +116,7 @@ internal class UsbPtpTransport private constructor(
             maxDurationMs = MAX_DRAIN_DURATION_MS,
         )
         if (drained > 0) {
+            diagnosticSink.record("usb", "bulk_drain", mapOf("bytes" to drained))
             Timber.w("Drained %d stale bytes from USB Bulk-IN pipe", drained)
         }
         return drained
@@ -132,6 +138,11 @@ internal class UsbPtpTransport private constructor(
             EMPTY,
             0,
             COMMAND_TIMEOUT_MS,
+        )
+        diagnosticSink.record(
+            tag = "usb",
+            event = "class_reset",
+            fields = mapOf("iface" to usbInterface.id, "result" to result)
         )
         if (result < 0) {
             Timber.w("PTP DeviceReset (0x66) control transfer returned %d", result)
@@ -163,8 +174,19 @@ internal class UsbPtpTransport private constructor(
                 0,
                 COMMAND_TIMEOUT_MS,
             )
+            diagnosticSink.record(
+                tag = "usb",
+                event = "clear_halt",
+                fields = mapOf("ep" to "0x%02x".format(Locale.US, endpoint.address), "result" to result)
+            )
             if (result < 0) Timber.w("PTP clear endpoint halt failed (result=%d)", result)
         } catch (error: RuntimeException) {
+            diagnosticSink.record(
+                tag = "usb",
+                event = "clear_halt",
+                fields = mapOf("ep" to "0x%02x".format(Locale.US, endpoint.address)),
+                error = error
+            )
             Timber.w(error, "PTP clear endpoint halt failed")
         }
     }
@@ -226,13 +248,23 @@ internal class UsbPtpTransport private constructor(
          * @throws PtpTransportException when the device cannot be opened, exposes no usable
          *   interface, or refuses to be claimed on every attempt
          */
-        suspend fun open(usbManager: UsbManager, device: UsbDevice): UsbPtpTransport {
+        suspend fun open(
+            usbManager: UsbManager,
+            device: UsbDevice,
+            diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
+        ): UsbPtpTransport {
             var lastError: PtpTransportException? = null
             for (attempt in OPEN_RETRY_DELAYS_MS.indices) {
                 try {
-                    return openOnce(usbManager, device)
+                    return openOnce(usbManager, device, diagnosticSink)
                 } catch (e: PtpTransportException) {
                     lastError = e
+                    diagnosticSink.record(
+                        tag = "usb",
+                        event = "open_retry",
+                        fields = mapOf("attempt" to attempt + 1, "total" to OPEN_RETRY_DELAYS_MS.size),
+                        error = e
+                    )
                     if (attempt == OPEN_RETRY_DELAYS_MS.lastIndex) break
                     Timber.w(
                         e,
@@ -247,7 +279,11 @@ internal class UsbPtpTransport private constructor(
             throw lastError ?: PtpTransportException("Unable to open USB device ${device.deviceName}")
         }
 
-        private fun openOnce(usbManager: UsbManager, device: UsbDevice): UsbPtpTransport {
+        private fun openOnce(
+            usbManager: UsbManager,
+            device: UsbDevice,
+            diagnosticSink: PtpDiagnosticSink,
+        ): UsbPtpTransport {
             val connection = usbManager.openDevice(device)
                 ?: throw PtpTransportException("Unable to open USB device ${device.deviceName}")
 
@@ -264,7 +300,20 @@ internal class UsbPtpTransport private constructor(
                 throw PtpTransportException("Unable to claim interface ${usbInterface.id}")
             }
 
-            return UsbPtpTransport(connection, usbInterface, bulkOut, bulkIn)
+            diagnosticSink.record(
+                tag = "usb",
+                event = "transport_opened",
+                fields = linkedMapOf(
+                    "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName),
+                    "iface" to usbInterface.id,
+                    "iface_class" to usbInterface.interfaceClass,
+                    "ep_out" to "0x%02x".format(Locale.US, bulkOut.address),
+                    "out_pkt" to bulkOut.maxPacketSize,
+                    "ep_in" to "0x%02x".format(Locale.US, bulkIn.address),
+                    "in_pkt" to bulkIn.maxPacketSize,
+                )
+            )
+            return UsbPtpTransport(connection, usbInterface, bulkOut, bulkIn, diagnosticSink)
         }
 
         private data class Endpoints(

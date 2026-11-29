@@ -9,6 +9,7 @@ import cn.devcxl.photosync.ptp.camera.vendor.NikonProfile
 import cn.devcxl.photosync.ptp.camera.vendor.SonyProfile
 import cn.devcxl.photosync.ptp.camera.vendor.VendorProfile
 import cn.devcxl.photosync.ptp.detect.CameraDetector
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpByteReader
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceException
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceInfo
@@ -48,10 +49,11 @@ internal class PtpCamera private constructor(
     private val transport: PtpTransport,
     internal val profile: VendorProfile,
     private val ioDispatcher: CoroutineDispatcher,
+    internal val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
 ) {
     private val mutex = Mutex()
     private val persistMutex = Mutex()
-    private val session = PtpSession(transport)
+    private val session = PtpSession(transport, diagnosticSink)
 
     /** Objects this session has already imported; shared with the delete path. */
     internal val handledObjects = HandledObjects()
@@ -428,13 +430,15 @@ internal class PtpCamera private constructor(
             usbManager: UsbManager,
             device: UsbDevice,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
         ): PtpCamera = withContext(ioDispatcher) {
-            val transport = UsbPtpTransport.open(usbManager, device)
+            val transport = UsbPtpTransport.open(usbManager, device, diagnosticSink)
             connectWithTransport(
                 usbDevice = device,
                 transport = transport,
                 profile = profileFor(device.vendorId),
                 ioDispatcher = ioDispatcher,
+                diagnosticSink = diagnosticSink,
             )
         }
 
@@ -444,12 +448,14 @@ internal class PtpCamera private constructor(
             profile: VendorProfile = GenericProfile,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             settleDelaysMs: LongArray = PtpCameraInitializer.DEFAULT_SETTLE_DELAYS_MS,
+            diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
         ): PtpCamera = withContext(ioDispatcher) {
             val camera = PtpCamera(
                 usbDevice = usbDevice,
                 transport = transport,
                 profile = profile,
                 ioDispatcher = ioDispatcher,
+                diagnosticSink = diagnosticSink,
             )
             try {
                 camera.initialise(settleDelaysMs)
@@ -478,6 +484,7 @@ internal class PtpCamera private constructor(
             session = session,
             readDeviceInfo = ::readDeviceInfo,
             onDeviceInfo = { deviceInfo = it },
+            diagnosticSink = diagnosticSink,
         ).initialise(settleDelaysMs)
     }
 }

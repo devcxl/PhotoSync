@@ -3,20 +3,24 @@ package cn.devcxl.photosync.ptp.protocol
 /**
  * The `DeviceInfo` dataset a camera returns for `GetDeviceInfo` (PIMA 15740 section 5.1.1).
  *
- * The operation tables are the camera's own declaration of what it implements; the sync
- * path decides from them rather than from the vendor id, because the same model can ship
- * firmware with a different feature set.
- *
- * Tables and strings with no consumer are parsed past rather than stored. Adding one back
- * is a field, not a redesign.
+ * All 14 PIMA fields are retained so both the sync trigger policy and the USB/PTP diagnostic report
+ * observe the complete camera capability declaration without re-reading the wire.
  */
 internal class PtpDeviceInfo private constructor(
+    val standardVersion: Int,
     val vendorExtensionId: Int,
+    val vendorExtensionVersion: Int,
+    val vendorExtensionDesc: String?,
+    val functionalMode: Int,
     val operationsSupported: Set<Int>,
     val eventsSupported: Set<Int>,
+    val devicePropertiesSupported: Set<Int>,
+    val captureFormats: Set<Int>,
+    val imageFormats: Set<Int>,
     val manufacturer: String?,
     val model: String?,
     val deviceVersion: String?,
+    val serialNumber: String?,
 ) {
     fun supportsOperation(opcode: Int): Boolean = opcode in operationsSupported
 
@@ -26,23 +30,35 @@ internal class PtpDeviceInfo private constructor(
     companion object {
         fun parse(bytes: ByteArray): PtpDeviceInfo {
             val reader = PtpByteReader(bytes)
-            reader.u16()                       // standard version
+            val standardVersion = reader.u16()
             val vendorExtensionId = reader.u32()
-            reader.u16()                       // vendor extension version
-            reader.string()                    // vendor extension description
-            reader.u16()                       // functional mode
+            val vendorExtensionVersion = reader.u16()
+            val vendorExtensionDesc = reader.string()
+            val functionalMode = reader.u16()
             val operations = reader.u16Array()
             val events = reader.u16Array()
-            reader.u16Array()                  // properties supported: no consumer
-            reader.u16Array()                  // capture formats: no consumer
-            reader.u16Array()                  // image formats: no consumer
+            val properties = reader.u16Array()
+            val captureFormats = reader.u16Array()
+            val imageFormats = reader.u16Array()
+            val manufacturer = reader.string()
+            val model = reader.string()
+            val deviceVersion = reader.string()
+            val serialNumber = if (reader.remaining > 0) reader.string() else null
             return PtpDeviceInfo(
+                standardVersion = standardVersion,
                 vendorExtensionId = vendorExtensionId,
+                vendorExtensionVersion = vendorExtensionVersion,
+                vendorExtensionDesc = vendorExtensionDesc,
+                functionalMode = functionalMode,
                 operationsSupported = operations.toSet(),
                 eventsSupported = events.toSet(),
-                manufacturer = reader.string(),
-                model = reader.string(),
-                deviceVersion = reader.string(),
+                devicePropertiesSupported = properties.toSet(),
+                captureFormats = captureFormats.toSet(),
+                imageFormats = imageFormats.toSet(),
+                manufacturer = manufacturer,
+                model = model,
+                deviceVersion = deviceVersion,
+                serialNumber = serialNumber,
             )
         }
     }

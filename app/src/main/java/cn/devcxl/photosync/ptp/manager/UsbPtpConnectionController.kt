@@ -1,5 +1,8 @@
 package cn.devcxl.photosync.ptp.manager
 
+import java.io.File
+import java.util.Locale
+
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -11,6 +14,8 @@ import cn.devcxl.photosync.ptp.camera.ImportedHandleStore
 import cn.devcxl.photosync.ptp.camera.PtpCamera
 import cn.devcxl.photosync.ptp.detect.isSupportedCamera
 import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
+import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 import cn.devcxl.photosync.ptp.protocol.PtpException
@@ -28,7 +33,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
-import java.io.File
 
 /**
  * Owns the USB PTP session: detects attached cameras, connects, disconnects, and hands the
@@ -40,7 +44,8 @@ import java.io.File
  */
 class UsbPtpConnectionController(
     context: Context,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
 ) {
     private val appContext = context.applicationContext
     private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -103,9 +108,10 @@ class UsbPtpConnectionController(
     /** Connects the first attached camera, asking for USB permission when it is missing. */
     fun connectToAvailableCamera() {
         scope.launch {
+            recordUsbDeviceEnumeration("connect_request")
             val device = attachedCameras().firstOrNull()
             if (device == null) {
-                _connectionState.value = UsbPtpConnectionState.Disconnected(null, "no_device")
+                publishConnectionState(UsbPtpConnectionState.Disconnected(null, "no_device"))
                 return@launch
             }
             tryStartConnection(device)
@@ -152,15 +158,31 @@ class UsbPtpConnectionController(
                 .firstOrNull { it.toUsbPtpDeviceId() == pendingDeviceId }
             if (device == null) {
                 stateMutex.withLock { pendingPermissionDeviceId = null }
-                _connectionState.value =
-                    UsbPtpConnectionState.Error(pendingDeviceId, "permission_missing_device")
+                diagnosticSink.record("usb", "permission_result", mapOf("outcome" to "missing_device"))
+                publishConnectionState(UsbPtpConnectionState.Error(pendingDeviceId, "permission_missing_device"))
                 return@launch
             }
             if (!usbManager.hasPermission(device)) {
                 stateMutex.withLock { pendingPermissionDeviceId = null }
-                _connectionState.value = UsbPtpConnectionState.Error(pendingDeviceId, "permission_denied")
+                diagnosticSink.record(
+                    tag = "usb",
+                    event = "permission_result",
+                    fields = mapOf(
+                        "outcome" to "denied",
+                        "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName)
+                    )
+                )
+                publishConnectionState(UsbPtpConnectionState.Error(pendingDeviceId, "permission_denied"))
                 return@launch
             }
+            diagnosticSink.record(
+                tag = "usb",
+                event = "permission_result",
+                fields = mapOf(
+                    "outcome" to "granted",
+                    "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName)
+                )
+            )
             connectInternal(device)
         }
     }
@@ -246,7 +268,7 @@ class UsbPtpConnectionController(
     private suspend fun requestPermission(device: UsbDevice, deviceId: UsbPtpDeviceId) {
         stateMutex.withLock {
             pendingPermissionDeviceId = deviceId
-            _connectionState.value = UsbPtpConnectionState.PermissionRequested(deviceId)
+            publishConnectionState(UsbPtpConnectionState.PermissionRequested(deviceId))
         }
         val permissionIntent = PendingIntent.getBroadcast(
             appContext,
@@ -255,21 +277,32 @@ class UsbPtpConnectionController(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         usbManager.requestPermission(device, permissionIntent)
+        diagnosticSink.record(
+            tag = "usb",
+            event = "permission_requested",
+            fields = mapOf(
+                "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName),
+                "vid" to "0x%04x".format(Locale.US, device.vendorId),
+                "pid" to "0x%04x".format(Locale.US, device.productId),
+            )
+        )
         Timber.d("请求相机 USB 授权: %s", device.deviceName)
     }
 
     private suspend fun connectInternal(device: UsbDevice): Boolean {
         val deviceId = device.toUsbPtpDeviceId()
         disconnectInternal("reconnect_before_connect", deviceId, resetStateAfterDisconnect = false)
+        diagnosticSink.nextSessionTag()
+        recordUsbDeviceEnumeration("connect_start")
         stateMutex.withLock {
             currentDeviceId = deviceId
             pendingPermissionDeviceId = null
         }
-        _connectionState.value = UsbPtpConnectionState.Connecting(deviceId)
+        publishConnectionState(UsbPtpConnectionState.Connecting(deviceId))
 
         var produced: PtpCamera? = null
         val camera = try {
-            val created = PtpCamera.connect(usbManager, device, ioDispatcher)
+            val created = PtpCamera.connect(usbManager, device, ioDispatcher, diagnosticSink)
             produced = created
             created.importedHandleStore = SyncDeviceHandleStore(device)
             created.openSession()
@@ -278,7 +311,13 @@ class UsbPtpConnectionController(
             runCatching { produced?.close() }
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close the camera after connect failure") }
             stateMutex.withLock { currentDeviceId = null }
-            _connectionState.value = UsbPtpConnectionState.Error(deviceId, "connect_failed", e.message)
+            diagnosticSink.record(
+                tag = "conn",
+                event = "connect_failed",
+                fields = mapOf("bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName)),
+                error = e
+            )
+            publishConnectionState(UsbPtpConnectionState.Error(deviceId, "connect_failed", e.message))
             Timber.e(e, "connectInternal failed")
             return false
         }
@@ -300,7 +339,7 @@ class UsbPtpConnectionController(
         }
         // Publish the state before the loop starts, so a listener installed on Connected
         // cannot miss the first import.
-        _connectionState.value = UsbPtpConnectionState.Connected(deviceId)
+        publishConnectionState(UsbPtpConnectionState.Connected(deviceId))
         startSync(camera)
         return true
     }
@@ -365,7 +404,7 @@ class UsbPtpConnectionController(
         stateMutex.withLock {
             if (currentCamera == null && currentDeviceId == null && pendingPermissionDeviceId == null) {
                 if (resetStateAfterDisconnect && _connectionState.value !is UsbPtpConnectionState.Idle) {
-                    _connectionState.value = UsbPtpConnectionState.Disconnected(targetDeviceId, reason)
+                    publishConnectionState(UsbPtpConnectionState.Disconnected(targetDeviceId, reason))
                 }
                 return
             }
@@ -378,7 +417,7 @@ class UsbPtpConnectionController(
             cameraToClose = currentCamera
             jobToCancel = syncJob
             if (deviceToDisconnect != null) {
-                _connectionState.value = UsbPtpConnectionState.Disconnecting(deviceToDisconnect, reason)
+                publishConnectionState(UsbPtpConnectionState.Disconnecting(deviceToDisconnect, reason))
             }
             currentCamera = null
             currentDevice = null
@@ -400,7 +439,51 @@ class UsbPtpConnectionController(
         }
 
         if (resetStateAfterDisconnect) {
-            _connectionState.value = UsbPtpConnectionState.Disconnected(deviceToDisconnect, reason)
+            publishConnectionState(UsbPtpConnectionState.Disconnected(deviceToDisconnect, reason))
+        }
+    }
+
+    private fun publishConnectionState(state: UsbPtpConnectionState) {
+        _connectionState.value = state
+        val fields = linkedMapOf<String, Any?>("state" to state.javaClass.simpleName)
+        when (state) {
+            is UsbPtpConnectionState.Disconnected -> fields["reason"] = state.reason
+            is UsbPtpConnectionState.Disconnecting -> fields["reason"] = state.reason
+            is UsbPtpConnectionState.Error -> {
+                fields["reason"] = state.reason
+                if (!state.detail.isNullOrBlank()) fields["detail"] = state.detail
+            }
+            else -> Unit
+        }
+        diagnosticSink.record(tag = "conn", event = "state", fields = fields)
+    }
+
+    private fun recordUsbDeviceEnumeration(trigger: String) {
+        val devices = usbManager.deviceList.values.sortedBy { it.deviceName }
+        diagnosticSink.record("usb", "enum", mapOf("trigger" to trigger, "count" to devices.size))
+        devices.forEach { device ->
+            val snap = AndroidDiagnosticSnapshotCollector.snapshotUsbDevice(usbManager, device)
+            val serialToken = if (snap.hasPermission) {
+                diagnosticSink.sanitizer.fingerprintSerial(snap.serialNumber)
+            } else {
+                "unprivileged"
+            }
+            diagnosticSink.record(
+                tag = "usb",
+                event = "enum_device",
+                fields = linkedMapOf(
+                    "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(snap.busName),
+                    "vid" to "0x%04x".format(Locale.US, snap.vendorId),
+                    "pid" to "0x%04x".format(Locale.US, snap.productId),
+                    "class" to "${snap.deviceClass}/${snap.deviceSubclass}/${snap.deviceProtocol}",
+                    "ifaces" to snap.interfaces.size,
+                    "manufacturer" to snap.manufacturerName,
+                    "product" to snap.productName,
+                    "perm" to snap.hasPermission,
+                    "camera" to snap.isSupportedCamera,
+                    "serial" to serialToken
+                )
+            )
         }
     }
 

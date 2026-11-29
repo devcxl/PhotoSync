@@ -20,12 +20,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
+import cn.devcxl.photosync.App
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
 import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
 import cn.devcxl.photosync.ptp.diagnostics.DiagnosticReportBundler
-import cn.devcxl.photosync.ptp.diagnostics.DiagnosticSanitizer
+import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
 import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 
 /**
@@ -41,7 +42,7 @@ internal class SettingsPtpDiagnosticsController(
     private val onSaveArchiveRequested: (suggestedFileName: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val scope: CoroutineScope,
-    private val logContentProvider: suspend () -> String? = { null }
+    private val diagnosticStore: RollingPtpDiagnosticStore = resolveDiagnosticStore(activity)
 ) {
 
     private val snapshotCollector = AndroidDiagnosticSnapshotCollector(activity, appSettings)
@@ -98,7 +99,7 @@ internal class SettingsPtpDiagnosticsController(
         val target = File(shareDir, fileName)
         val bundler = buildBundler()
         val snapshot = snapshotCollector.collect()
-        val logText = logContentProvider()
+        val logText = diagnosticStore.readMergedLog()
         FileOutputStream(target).use { out ->
             bundler.writeZip(out, snapshot) { logText }
         }
@@ -135,7 +136,7 @@ internal class SettingsPtpDiagnosticsController(
     private suspend fun writeBundleToUri(uri: Uri): Boolean = try {
         val bundler = buildBundler()
         val snapshot = snapshotCollector.collect()
-        val logText = logContentProvider()
+        val logText = diagnosticStore.readMergedLog()
         val output = activity.contentResolver.openOutputStream(uri)
             ?: throw IOException("ContentResolver returned null output stream")
         output.use { stream ->
@@ -154,7 +155,7 @@ internal class SettingsPtpDiagnosticsController(
     }
 
     private fun buildBundler(): DiagnosticReportBundler =
-        DiagnosticReportBundler(DiagnosticSanitizer(SharedPrefsDiagnosticSaltStore(activity)))
+        DiagnosticReportBundler(diagnosticStore.sanitizer)
 
     private fun cleanShareDirectory(dir: File) {
         if (!dir.isDirectory) return
@@ -177,5 +178,12 @@ internal class SettingsPtpDiagnosticsController(
     companion object {
         internal const val SHARE_DIR_NAME = "ptp_diag_share"
         internal const val FILE_PROVIDER_SUFFIX = ".ptp_diag_fileprovider"
+
+        internal fun resolveDiagnosticStore(activity: AppCompatActivity): RollingPtpDiagnosticStore =
+            (activity.application as? App)?.ptpDiagnosticStore
+                ?: RollingPtpDiagnosticStore(
+                    directory = File(activity.cacheDir, RollingPtpDiagnosticStore.DIR_NAME),
+                    saltStore = SharedPrefsDiagnosticSaltStore(activity)
+                )
     }
 }
