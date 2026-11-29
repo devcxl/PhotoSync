@@ -516,6 +516,68 @@ class SettingsCategoryActivityTest {
     }
 
     @Test
+    fun shouldDisableDiagnosticClearAndShowEmptySummary_whenNoDiagnosticLogsExist() {
+        File(context.cacheDir, "ptp_diagnostics").deleteRecursively()
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        awaitText(
+            activity,
+            R.id.settingsAboutPtpDiagStatus,
+            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+        )
+        assertFalse(
+            "Clear button must be disabled when no diagnostic log files exist",
+            activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled
+        )
+        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).isEnabled)
+        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagShareButton).isEnabled)
+    }
+
+    @Test
+    fun shouldShowRecordedUsageClearWithConfirmationAndRotateSalt_whenDiagnosticLogsExist() {
+        val diagDir = File(context.cacheDir, "ptp_diagnostics").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val logFile = File(diagDir, "ptp-current.log").apply {
+            writeText("2026-11-30T15:00:00Z [s1] [ptp] tx op=0x1002 code=0x201e\n")
+        }
+        val saltStore = cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore(context)
+        val beforeFingerprint = cn.devcxl.photosync.ptp.diagnostics.DiagnosticSanitizer(saltStore)
+            .fingerprintSerial("BODY-SN-777")
+
+        val activity = launch(SettingsCategory.ABOUT).get()
+        val expectedUsage = activity.getString(
+            R.string.settings_about_ptp_diag_status_usage,
+            StorageUsageReporter.formatBytes(logFile.length())
+        )
+        awaitText(activity, R.id.settingsAboutPtpDiagStatus, expectedUsage)
+        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled)
+
+        activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).performClick()
+        val dialog = awaitDialog()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        idleMainLooper()
+
+        awaitText(
+            activity,
+            R.id.settingsAboutPtpDiagStatus,
+            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+        )
+        assertFalse(activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled)
+        assertTrue(
+            "Rolling diagnostic files must be deleted after clearing",
+            diagDir.listFiles().orEmpty().isEmpty()
+        )
+        val afterFingerprint = cn.devcxl.photosync.ptp.diagnostics.DiagnosticSanitizer(saltStore)
+            .fingerprintSerial("BODY-SN-777")
+        assertTrue(
+            "Clearing diagnostic logs must rotate the installation serial salt",
+            beforeFingerprint != afterFingerprint
+        )
+    }
+
+    @Test
     fun shouldStayUnexported_whenRegisteredInTheManifest() {
         val info = context.packageManager.getActivityInfo(
             ComponentName(context, SettingsCategoryActivity::class.java),

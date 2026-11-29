@@ -10,7 +10,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +24,7 @@ import timber.log.Timber
 
 import cn.devcxl.photosync.App
 import cn.devcxl.photosync.R
+import cn.devcxl.photosync.data.StorageUsageReporter
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
 import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
@@ -32,8 +35,8 @@ import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 /**
  * Owns the USB/PTP connection diagnostics section inside `SettingsCategory.ABOUT`.
  *
- * Keeps export/share I/O and diagnostic UI actions separated from the static facts renderer so
- * [SettingsDiagnosticsSection] stays focused and single-responsibility.
+ * Keeps export/share/clear I/O and diagnostic UI actions separated from the static facts renderer
+ * so [SettingsDiagnosticsSection] stays focused and single-responsibility.
  */
 internal class SettingsPtpDiagnosticsController(
     private val activity: AppCompatActivity,
@@ -46,7 +49,9 @@ internal class SettingsPtpDiagnosticsController(
 ) {
 
     private val snapshotCollector = AndroidDiagnosticSnapshotCollector(activity, appSettings)
+    private var statusJob: Job? = null
     private var exportJob: Job? = null
+    private var clearDialog: AlertDialog? = null
 
     init {
         binding.settingsAboutPtpDiagSaveButton.setOnClickListener {
@@ -54,6 +59,18 @@ internal class SettingsPtpDiagnosticsController(
         }
         binding.settingsAboutPtpDiagShareButton.setOnClickListener {
             shareArchive()
+        }
+        binding.settingsAboutPtpDiagClearButton.setOnClickListener {
+            confirmClearLogs()
+        }
+    }
+
+    /** Re-reads the recorded diagnostic byte count and updates the status summary and Clear state. */
+    fun refresh() {
+        statusJob?.cancel()
+        statusJob = scope.launch {
+            val bytes = withContext(ioDispatcher) { diagnosticStore.recordedBytes() }
+            renderStatus(bytes)
         }
     }
 
@@ -71,10 +88,50 @@ internal class SettingsPtpDiagnosticsController(
         }
     }
 
-    /** Cancels any in-flight export or share preparation when the settings page is destroyed. */
+    /** Cancels in-flight jobs and dismisses any confirmation dialog on page teardown. */
     fun release() {
+        statusJob?.cancel()
+        statusJob = null
         exportJob?.cancel()
         exportJob = null
+        clearDialog?.dismiss()
+        clearDialog = null
+    }
+
+    private fun renderStatus(bytes: Long) {
+        val hasLogs = bytes > 0L
+        binding.settingsAboutPtpDiagStatus.text = if (hasLogs) {
+            activity.getString(
+                R.string.settings_about_ptp_diag_status_usage,
+                StorageUsageReporter.formatBytes(bytes)
+            )
+        } else {
+            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+        }
+        binding.settingsAboutPtpDiagClearButton.isEnabled = hasLogs
+        val colorRes = if (hasLogs) R.color.darkroom_text_secondary else R.color.darkroom_text_muted
+        binding.settingsAboutPtpDiagClearButton.setTextColor(ContextCompat.getColor(activity, colorRes))
+    }
+
+    private fun confirmClearLogs() {
+        clearDialog?.dismiss()
+        clearDialog = AlertDialog.Builder(activity)
+            .setTitle(R.string.settings_about_ptp_diag_clear_title)
+            .setMessage(R.string.settings_about_ptp_diag_clear_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.settings_dialog_confirm) { _, _ -> clearLogs() }
+            .show()
+    }
+
+    private fun clearLogs() {
+        exportJob?.cancel()
+        exportJob = scope.launch {
+            withContext(ioDispatcher) {
+                diagnosticStore.clearAndRotateSalt(extraCleanupDir = File(activity.cacheDir, SHARE_DIR_NAME))
+            }
+            renderStatus(0L)
+            Toast.makeText(activity, R.string.settings_about_ptp_diag_cleared, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun shareArchive() {

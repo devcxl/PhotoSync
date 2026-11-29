@@ -139,8 +139,14 @@
     <string name="settings_about_model_row">%1$s · %2$s · %3$s · %4$s</string>
     <string name="settings_about_network_title">联网权限说明</string>
     <string name="settings_about_ptp_diag_title">USB/PTP 连接诊断</string>
+    <string name="settings_about_ptp_diag_status_empty">暂无历史连接日志</string>
+    <string name="settings_about_ptp_diag_status_usage">已记录连接日志 %1$s（上限 512 KB 滚动保留）</string>
     <string name="settings_about_ptp_diag_save">另存为 .zip</string>
     <string name="settings_about_ptp_diag_share">分享</string>
+    <string name="settings_about_ptp_diag_clear">清空</string>
+    <string name="settings_about_ptp_diag_clear_title">清空连接诊断日志</string>
+    <string name="settings_about_ptp_diag_clear_message">将删除本机保存的全部 USB/PTP 诊断日志并重置序列号脱敏指纹，不影响已同步的照片或任何设置。是否继续？</string>
+    <string name="settings_about_ptp_diag_cleared">诊断日志已清空</string>
     <string name="settings_about_ptp_diag_share_chooser">分享 USB/PTP 诊断报告</string>
     <string name="settings_about_ptp_diag_share_no_app">未找到可接收压缩包的应用，请使用「另存为」</string>
     <string name="settings_about_ptp_diag_privacy_hint">已自动脱敏：不含机身序列号明文、照片文件名、SD 卡卷标与本地路径；暂无历史记录时仍会附带当前环境与已挂载 USB 拓扑。</string>

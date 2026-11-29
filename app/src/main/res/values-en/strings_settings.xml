@@ -139,8 +139,14 @@
     <string name="settings_about_model_row">%1$s · %2$s · %3$s · %4$s</string>
     <string name="settings_about_network_title">Network permission notes</string>
     <string name="settings_about_ptp_diag_title">USB/PTP connection diagnostics</string>
+    <string name="settings_about_ptp_diag_status_empty">No connection logs recorded yet</string>
+    <string name="settings_about_ptp_diag_status_usage">Recorded logs: %1$s (rolling 512 KB cap)</string>
     <string name="settings_about_ptp_diag_save">Save .zip</string>
     <string name="settings_about_ptp_diag_share">Share</string>
+    <string name="settings_about_ptp_diag_clear">Clear</string>
+    <string name="settings_about_ptp_diag_clear_title">Clear connection diagnostic logs</string>
+    <string name="settings_about_ptp_diag_clear_message">Removes every local USB/PTP diagnostic log file and rotates the serial-number fingerprint salt. Synced photos and settings are untouched. Continue?</string>
+    <string name="settings_about_ptp_diag_cleared">Diagnostic logs cleared</string>
     <string name="settings_about_ptp_diag_share_chooser">Share USB/PTP diagnostic report</string>
     <string name="settings_about_ptp_diag_share_no_app">No app available to share archives; use Save .zip instead</string>
     <string name="settings_about_ptp_diag_privacy_hint">Sanitized before write: excludes raw serial numbers, photo filenames, card labels and local paths. Exports live environment and mounted USB topology even with no history.</string>

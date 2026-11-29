@@ -73,10 +73,11 @@ internal class SettingsDiagnosticsSection(
         ptpDiagnostics.exportArchiveTo(uri)
     }
 
-    /** Repaints the static facts and starts the model snapshot; safe to call from `onResume`. */
+    /** Repaints the static facts and starts the model and diagnostic-usage snapshots. */
     override fun refresh() {
         renderStaticFacts()
         refreshModels()
+        ptpDiagnostics.refresh()
     }
 
     /** Cancels the pending model snapshot and export work so nothing outlives the page. */
