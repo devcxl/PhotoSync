@@ -18,6 +18,16 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        // Maven Central rate-limits the shared GitHub runner IPs (HTTP 429), which is what broke
+        // Robolectric's runtime download of the android-all jars (and, once that moved into Gradle,
+        // the prefetch task as well). This GCS mirror serves the same artifacts; scoping it to the
+        // Robolectric group keeps the rest of the dependency graph on the canonical repositories.
+        maven {
+            url 'https://maven-central.storage-download.googleapis.com/maven2/'
+            content {
+                includeGroup 'org.robolectric'
+            }
+        }
         google()
         mavenCentral()
         maven { url 'https://jitpack.io' }
