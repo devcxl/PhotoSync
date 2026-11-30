@@ -11,6 +11,10 @@ import android.hardware.usb.UsbManager
 import kotlinx.coroutines.delay
 import timber.log.Timber
 
+import cn.devcxl.photosync.ptp.detect.PtpInterfaceCandidate
+import cn.devcxl.photosync.ptp.detect.nonPtpRejectionReason
+import cn.devcxl.photosync.ptp.detect.selectPtpInterfaceIndex
+import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
 import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
@@ -235,7 +239,6 @@ internal class UsbPtpTransport private constructor(
         private const val ENDPOINT_HALT = 0x00
         private const val RECIPIENT_INTERFACE = 0x01
         private const val RECIPIENT_ENDPOINT = 0x02
-        private const val INTERFACE_CLASS_STILL_IMAGE = 6
 
         /**
          * Delays before re-opening a device, in order. A killed process can leave the USB service
@@ -295,8 +298,21 @@ internal class UsbPtpTransport private constructor(
                 ?: throw PtpTransportException("Unable to open USB device ${device.deviceName}")
 
             val (usbInterface, bulkOut, bulkIn) = try {
-                findEndpoints(device)
-                    ?: throw PtpTransportException("No PTP bulk interface on ${device.deviceName}")
+                findEndpoints(device) ?: run {
+                    val traits = device.toUsbDeviceTraits()
+                    diagnosticSink.record(
+                        tag = "usb",
+                        event = "no_ptp_interface",
+                        fields = linkedMapOf(
+                            "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName),
+                            "vid" to "0x%04x".format(Locale.US, device.vendorId),
+                            "pid" to "0x%04x".format(Locale.US, device.productId),
+                            "reason" to (nonPtpRejectionReason(traits) ?: "no_ptp_bulk_interface"),
+                            "iface_classes" to traits.interfaceClasses.joinToString(",").ifEmpty { "none" }
+                        )
+                    )
+                    throw PtpTransportException("No PTP bulk interface on ${device.deviceName}")
+                }
             } catch (e: PtpTransportException) {
                 connection.close()
                 throw e
@@ -332,23 +348,25 @@ internal class UsbPtpTransport private constructor(
         /**
          * Finds the interface that carries PTP traffic.
          *
-         * Cameras are inconsistent here: most expose a still-image class interface, some a
-         * vendor-specific one. The still-image interface wins when both exist; otherwise the
-         * first interface that has both bulk directions is used.
+         * Still-Image (class 6) wins when present; otherwise only a Vendor-Specific (class 255)
+         * interface with both bulk directions is accepted. Non-PTP bulk interfaces such as Mass
+         * Storage are never selected as a fallback.
          */
         private fun findEndpoints(device: UsbDevice): Endpoints? {
-            var fallback: Endpoints? = null
-            for (index in 0 until device.interfaceCount) {
+            val resolved = (0 until device.interfaceCount).map { index ->
                 val usbInterface = device.getInterface(index)
-                val endpoints = endpointsOf(usbInterface) ?: continue
-                if (usbInterface.interfaceClass == INTERFACE_CLASS_STILL_IMAGE) {
-                    return endpoints
-                }
-                if (fallback == null) {
-                    fallback = endpoints
-                }
+                endpointsOf(usbInterface)
             }
-            return fallback
+            val candidates = resolved.mapIndexed { index, endpoints ->
+                PtpInterfaceCandidate(
+                    index = index,
+                    interfaceClass = device.getInterface(index).interfaceClass,
+                    hasBulkOut = endpoints != null,
+                    hasBulkIn = endpoints != null
+                )
+            }
+            val selected = selectPtpInterfaceIndex(candidates) ?: return null
+            return resolved[selected]
         }
 
         private fun endpointsOf(usbInterface: UsbInterface): Endpoints? {

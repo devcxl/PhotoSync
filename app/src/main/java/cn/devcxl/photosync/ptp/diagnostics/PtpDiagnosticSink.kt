@@ -2,6 +2,9 @@ package cn.devcxl.photosync.ptp.diagnostics
 
 import java.util.Locale
 
+import cn.devcxl.photosync.ptp.detect.UsbDeviceTraits
+import cn.devcxl.photosync.ptp.detect.nonPtpRejectionReason
+
 /**
  * Pure-JVM explicit sink for structured USB/PTP diagnostic events.
  *
@@ -81,6 +84,26 @@ internal fun PtpDiagnosticSink.recordUsbEnumeration(
                     "id" to iface.id,
                     "class" to "${iface.interfaceClass}/${iface.interfaceSubclass}/${iface.interfaceProtocol}",
                     "endpoints" to endpoints
+                )
+            )
+        }
+        val rejectionReason = nonPtpRejectionReason(
+            UsbDeviceTraits(
+                deviceClass = device.deviceClass,
+                interfaceClasses = device.interfaces.map { it.interfaceClass },
+                vendorId = device.vendorId
+            )
+        )
+        if (!device.isSupportedCamera && rejectionReason != null) {
+            record(
+                tag = "usb",
+                event = "camera_rejected",
+                fields = linkedMapOf(
+                    "bus" to bus,
+                    "vid" to "0x%04x".format(Locale.US, device.vendorId),
+                    "pid" to "0x%04x".format(Locale.US, device.productId),
+                    "reason" to rejectionReason,
+                    "iface_classes" to device.interfaces.joinToString(",") { it.interfaceClass.toString() }.ifEmpty { "none" }
                 )
             )
         }
