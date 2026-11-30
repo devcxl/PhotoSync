@@ -44,7 +44,7 @@ class PtpCameraRecoveryTest {
         assertNotNull(camera.info)
         assertEquals("Sony", camera.info?.manufacturer)
         assertEquals("ILCE-7M4", camera.info?.model)
-        assertEquals(1, transport.resetCalls)
+        assertEquals(0, transport.resetCalls)
         assertEquals(1, transport.cancelAndResetCalls)
         assertTrue(transport.drainCalls >= 2)
         assertFalse(transport.closed)

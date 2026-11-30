@@ -18,19 +18,32 @@ class PtpUsbRecoveryTest {
     private val control = ScriptedControl(events)
 
     @Test
-    fun shouldDrainResetClearPollAndDrain_whenResetting() {
-        control.statuses += PtpStatus.OK
+    fun shouldDrainResetPollAndDrainWithoutBlindClearHalt_whenResetStatusIsOk() {
+        control.statuses += StatusReply(PtpStatus.OK)
 
         recovery().resetDevice()
 
-        assertEquals(listOf("drain", "reset", "clear", "status", "drain"), events)
+        assertEquals(listOf("drain", "reset", "status", "drain"), events)
+    }
+
+    @Test
+    fun shouldClearOnlyReportedStalledEndpoints_whenStatusReportsHaltedPipes() {
+        control.statuses += StatusReply(0x201F, intArrayOf(0x81, 0x02))
+        control.statuses += StatusReply(PtpStatus.OK)
+
+        recovery().resetDevice()
+
+        assertEquals(
+            listOf("drain", "reset", "status", "clear:0x81", "clear:0x02", "status", "drain"),
+            events,
+        )
     }
 
     @Test
     fun shouldCancelPollThenReset_whenTransactionIdIsKnown() {
-        control.statuses += PtpStatus.DEVICE_BUSY
-        control.statuses += PtpStatus.OK
-        control.statuses += PtpStatus.OK
+        control.statuses += StatusReply(PtpStatus.DEVICE_BUSY)
+        control.statuses += StatusReply(PtpStatus.OK)
+        control.statuses += StatusReply(PtpStatus.OK)
 
         recovery().cancelAndResetDevice(0x2A)
 
@@ -38,7 +51,7 @@ class PtpUsbRecoveryTest {
         assertEquals(
             listOf(
                 "drain", "cancel:0x2a", "status", "status", "drain",
-                "reset", "clear", "status", "drain",
+                "reset", "status", "drain",
             ),
             events,
         )
@@ -46,45 +59,44 @@ class PtpUsbRecoveryTest {
 
     @Test
     fun shouldNotSendCancel_whenTransactionIdIsUnknown() {
-        control.statuses += PtpStatus.OK
+        control.statuses += StatusReply(PtpStatus.OK)
 
         recovery().cancelAndResetDevice(null)
 
         assertTrue(control.cancelledIds.isEmpty())
-        assertEquals(listOf("drain", "reset", "clear", "status", "drain"), events)
+        assertEquals(listOf("drain", "reset", "status", "drain"), events)
     }
 
     @Test
     fun shouldFail_whenDeviceStaysBusyAfterReset() {
-        control.defaultStatus = PtpStatus.DEVICE_BUSY
+        control.defaultStatus = StatusReply(PtpStatus.DEVICE_BUSY)
 
         assertThrows(PtpTransportException::class.java) { recovery().resetDevice() }
 
-        assertEquals(10, control.statusCalls)
-        assertEquals(listOf("drain", "reset", "clear") + List(10) { "status" }, events)
+        assertEquals(20, control.statusCalls)
+        assertEquals(listOf("drain", "reset") + List(20) { "status" }, events)
     }
 
     @Test
     fun shouldStillReset_whenDeviceStatusIsErrorDuringCancel() {
-        control.statuses += 0x201F
-        control.statuses += PtpStatus.OK
+        control.statuses += StatusReply(0x201F)
+        control.statuses += StatusReply(PtpStatus.OK)
 
         recovery().cancelAndResetDevice(7)
 
         assertEquals(
-            listOf("drain", "cancel:0x07", "status", "drain", "reset", "clear", "status", "drain"),
+            listOf("drain", "cancel:0x07", "status", "drain", "reset", "status", "drain"),
             events,
         )
     }
 
     @Test
-    fun shouldThrow_whenResetStatusIsExplicitError() {
-        control.statuses += 0x201F
+    fun shouldDegradeAndProceed_whenResetStatusReturnsNonStandardCodeWithoutStalledEndpoints() {
+        control.statuses += StatusReply(0x201F)
 
-        val error = assertThrows(PtpTransportException::class.java) { recovery().resetDevice() }
+        recovery().resetDevice()
 
-        assertTrue(error.message.orEmpty().contains("201f"))
-        assertEquals(listOf("drain", "reset", "clear", "status"), events)
+        assertEquals(listOf("drain", "reset", "status", "drain"), events)
     }
 
     @Test
@@ -93,7 +105,7 @@ class PtpUsbRecoveryTest {
 
         recovery().resetDevice()
 
-        assertEquals(listOf("drain", "reset", "clear", "status", "drain"), events)
+        assertEquals(listOf("drain", "reset", "status", "drain"), events)
     }
 
     @Test
@@ -110,14 +122,16 @@ class PtpUsbRecoveryTest {
         recoveryControl = PtpRecoveryControl(control) { },
         drain = { events += "drain" },
         reset = { events += "reset" },
-        clearHalt = { events += "clear" },
+        clearHalt = { ep -> events += "clear:0x%02x".format(ep) },
     )
 }
 
+private data class StatusReply(val code: Int, val endpoints: IntArray = IntArray(0))
+
 private class ScriptedControl(private val events: MutableList<String>) : PtpControlTransfer {
-    val statuses = ArrayDeque<Int>()
+    val statuses = ArrayDeque<StatusReply>()
     val cancelledIds = mutableListOf<Int>()
-    var defaultStatus = PtpStatus.OK
+    var defaultStatus = StatusReply(PtpStatus.OK)
     var statusResult = 0
     var throwOnStatus: Throwable? = null
     var statusCalls = 0
@@ -145,22 +159,30 @@ private class ScriptedControl(private val events: MutableList<String>) : PtpCont
             if (statusResult < 0) {
                 statusResult
             } else {
-                writeStatus(buffer, statuses.removeFirstOrNull() ?: defaultStatus)
-                STATUS_PAYLOAD_BYTES
+                val reply = statuses.removeFirstOrNull() ?: defaultStatus
+                writeStatus(buffer, reply)
             }
         }
         else -> -1
     }
 
-    private fun writeStatus(buffer: ByteArray, code: Int) {
-        buffer[0] = 4
-        buffer[1] = 0
-        buffer[2] = (code and 0xff).toByte()
-        buffer[3] = ((code ushr 8) and 0xff).toByte()
+    private fun writeStatus(buffer: ByteArray, reply: StatusReply): Int {
+        val totalLength = 4 + reply.endpoints.size * 4
+        buffer[0] = (totalLength and 0xff).toByte()
+        buffer[1] = ((totalLength ushr 8) and 0xff).toByte()
+        buffer[2] = (reply.code and 0xff).toByte()
+        buffer[3] = ((reply.code ushr 8) and 0xff).toByte()
+        reply.endpoints.forEachIndexed { idx, ep ->
+            val offset = 4 + idx * 4
+            buffer[offset] = (ep and 0xff).toByte()
+            buffer[offset + 1] = ((ep ushr 8) and 0xff).toByte()
+            buffer[offset + 2] = ((ep ushr 16) and 0xff).toByte()
+            buffer[offset + 3] = ((ep ushr 24) and 0xff).toByte()
+        }
+        return totalLength
     }
 
     private companion object {
         const val CANCEL_PAYLOAD_BYTES = 6
-        const val STATUS_PAYLOAD_BYTES = 4
     }
 }

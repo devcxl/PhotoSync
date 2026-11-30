@@ -67,10 +67,7 @@ internal class UsbPtpTransport private constructor(
         recoveryControl = recoveryControl,
         drain = { drainPendingInput() },
         reset = ::sendClassDeviceReset,
-        clearHalt = {
-            clearHalt(bulkOut)
-            clearHalt(bulkIn)
-        },
+        clearHalt = ::clearHaltByAddress,
         diagnosticSink = diagnosticSink,
     )
 
@@ -166,12 +163,30 @@ internal class UsbPtpTransport private constructor(
     }
 
     /**
-     * Clears `ENDPOINT_HALT` on [endpoint] with the standard `CLEAR_FEATURE` request.
+     * Clears `ENDPOINT_HALT` on one of this interface's bulk endpoints when the camera explicitly
+     * reported that endpoint as stalled in `GetDeviceStatus (0x67)`.
      *
-     * Android's [UsbDeviceConnection] has no `clearHalt`, so the request goes out raw: a
-     * standard, endpoint-recipient, host-to-device control transfer selecting the feature
-     * by value 0.
+     * Blindly sending raw `CLEAR_FEATURE(ENDPOINT_HALT)` over Android's `controlTransfer` resets
+     * only the device-side USB Data Toggle without notifying the Linux/xHCI host controller,
+     * causing silent packet drops on healthy pipes. Limiting it to reported stalled endpoints
+     * avoids corrupting healthy pipes.
      */
+    private fun clearHaltByAddress(endpointAddress: Int) {
+        val target = when (endpointAddress) {
+            bulkOut.address -> bulkOut
+            bulkIn.address -> bulkIn
+            else -> {
+                diagnosticSink.record(
+                    tag = "usb",
+                    event = "clear_halt_ignored",
+                    fields = mapOf("ep" to "0x%02x".format(Locale.US, endpointAddress))
+                )
+                return
+            }
+        }
+        clearHalt(target)
+    }
+
     private fun clearHalt(endpoint: UsbEndpoint) {
         try {
             val result = connection.controlTransfer(

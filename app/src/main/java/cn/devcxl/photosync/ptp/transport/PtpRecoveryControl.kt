@@ -87,15 +87,23 @@ internal class PtpRecoveryControl(
         ) {
             return DeviceStatus.Error("bad status length: declared=$declaredLength, received=$received")
         }
-        return DeviceStatus.Code(code)
+        val endpoints = parseStalledEndpoints(buffer, declaredLength)
+        return DeviceStatus.Code(code, endpoints)
     }
 
     /**
-     * Polls until `OK` (0x2001), at most 10 times. `DEVICE_BUSY` (0x2019) continues; every
-     * other code, malformed payload, unavailable control call or exception stops without
-     * claiming success.
+     * Polls until `OK` (0x2001), at most 20 times (2 s total).
+     *
+     * `DEVICE_BUSY` (0x2019) continues polling. If the camera reports stalled endpoint addresses
+     * (such as `0x201F Transaction_Cancelled` with endpoint parameters per USB SIC 1.0 §7.2.1.1),
+     * [onStalledEndpoints] is invoked to clear only those halted pipes and polling continues for
+     * `OK`. Every other code, malformed payload, unavailable control call or exception stops
+     * without claiming success.
      */
-    fun awaitReady(): RecoveryResult {
+    fun pollUntilReady(onStalledEndpoints: ((List<Int>) -> Unit)? = null): StatusPollReport {
+        val observedStalled = LinkedHashSet<Int>()
+        var lastCode: Int? = null
+        var polls = 0
         for (attempt in 0 until POLL_ATTEMPTS) {
             if (attempt > 0) {
                 try {
@@ -105,17 +113,61 @@ internal class PtpRecoveryControl(
                     throw e
                 }
             }
+            polls++
             when (val status = getDeviceStatus()) {
-                is DeviceStatus.Code -> when (status.code) {
-                    PtpStatus.OK -> return RecoveryResult.Ready
-                    PtpStatus.DEVICE_BUSY -> Unit
-                    else -> return RecoveryResult.Error("device status 0x%04x".format(status.code))
+                is DeviceStatus.Code -> {
+                    lastCode = status.code
+                    val newlyReported = status.stalledEndpoints.filter { observedStalled.add(it) }
+                    if (newlyReported.isNotEmpty() && onStalledEndpoints != null) {
+                        onStalledEndpoints(newlyReported)
+                    }
+                    when {
+                        status.code == PtpStatus.OK -> {
+                            return StatusPollReport(RecoveryResult.Ready, polls, lastCode, observedStalled.toList())
+                        }
+                        status.code == PtpStatus.DEVICE_BUSY -> Unit
+                        newlyReported.isNotEmpty() && onStalledEndpoints != null -> Unit
+                        else -> {
+                            return StatusPollReport(
+                                result = RecoveryResult.Error("device status 0x%04x".format(status.code)),
+                                polls = polls,
+                                lastCode = lastCode,
+                                stalledEndpoints = observedStalled.toList()
+                            )
+                        }
+                    }
                 }
-                DeviceStatus.Unavailable -> return RecoveryResult.Unavailable
-                is DeviceStatus.Error -> return RecoveryResult.Error(status.detail, status.cause)
+                DeviceStatus.Unavailable -> {
+                    return StatusPollReport(RecoveryResult.Unavailable, polls, lastCode, observedStalled.toList())
+                }
+                is DeviceStatus.Error -> {
+                    return StatusPollReport(
+                        result = RecoveryResult.Error(status.detail, status.cause),
+                        polls = polls,
+                        lastCode = lastCode,
+                        stalledEndpoints = observedStalled.toList()
+                    )
+                }
             }
         }
-        return RecoveryResult.BusyTimeout
+        return StatusPollReport(RecoveryResult.BusyTimeout, polls, lastCode, observedStalled.toList())
+    }
+
+    /** Convenience wrapper returning only the terminal [RecoveryResult]. */
+    fun awaitReady(): RecoveryResult = pollUntilReady().result
+
+    private fun parseStalledEndpoints(buffer: ByteArray, declaredLength: Int): List<Int> {
+        if (declaredLength <= STATUS_HEADER_BYTES) return emptyList()
+        val endpoints = mutableListOf<Int>()
+        var offset = STATUS_HEADER_BYTES
+        while (offset + 4 <= declaredLength) {
+            val address = buffer[offset].toInt() and 0xff
+            if (address != 0 && address !in endpoints) {
+                endpoints += address
+            }
+            offset += 4
+        }
+        return endpoints
     }
 
     private fun cancelPayload(transactionId: Int): ByteArray = byteArrayOf(
@@ -140,10 +192,18 @@ internal class PtpRecoveryControl(
         const val STATUS_BYTES = 16
         const val STATUS_HEADER_BYTES = 4
         const val CONTROL_TIMEOUT_MS = 500
-        const val POLL_ATTEMPTS = 10
-        const val POLL_INTERVAL_MS = 50L
+        const val POLL_ATTEMPTS = 20
+        const val POLL_INTERVAL_MS = 100L
     }
 }
+
+/** Outcome of one [PtpRecoveryControl.pollUntilReady] cycle with diagnostic metadata. */
+internal data class StatusPollReport(
+    val result: RecoveryResult,
+    val polls: Int,
+    val lastCode: Int?,
+    val stalledEndpoints: List<Int>,
+)
 
 /** Smallest result set the production path acts on. */
 internal sealed interface RecoveryResult {
@@ -160,7 +220,7 @@ internal sealed interface RecoveryResult {
 
 /** One Get Device Status read. */
 internal sealed interface DeviceStatus {
-    data class Code(val code: Int) : DeviceStatus
+    data class Code(val code: Int, val stalledEndpoints: List<Int> = emptyList()) : DeviceStatus
 
     /** The status read failed (timeout, disconnect or STALL), not proof of missing support. */
     data object Unavailable : DeviceStatus

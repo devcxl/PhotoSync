@@ -46,6 +46,9 @@ internal class FakeStillImageDevice(
 ) : PtpTransport {
 
     internal sealed interface ReplyPlan {
+        /** Healthy camera: answers GetDeviceInfo immediately with no reset required. */
+        data object Healthy : ReplyPlan
+
         /**
          * The new host's own GetDeviceInfo (tid 0) times out; its own command is the
          * abandoned transfer. No previous-process transaction is modeled.
@@ -153,6 +156,9 @@ internal class FakeStillImageDevice(
             return
         }
         when (val current = plan) {
+            ReplyPlan.Healthy -> {
+                if (opcode == PtpOp.GET_DEVICE_INFO) enqueueDeviceInfo(transactionId)
+            }
             ReplyPlan.AbandonedTransfer -> onAbandonedCommand(opcode, transactionId)
             ReplyPlan.DeviceBusyThenOk -> {
                 if (opcode == PtpOp.GET_DEVICE_INFO) {
