@@ -5,3 +5,51 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.ksp) apply false
 }
+
+// Robolectric downloads the android-all jar matching each `@Config(sdk = [...])` from Maven
+// Central while the tests are already running. That runtime fetch failed on CI
+// (MavenArtifactFetcher: IOException) and took down every Robolectric test class before it ran,
+// even though the code was fine. Prefetch the pinned jars through Gradle and let Robolectric
+// resolve them from a local directory instead, so test execution needs only Gradle's own
+// dependency cache (which CI already reuses) and tolerates a flaky maven.org.
+//
+// Keep the map in sync with the sdk levels used in `app/src/test` and `editor/src/test`: a new
+// `@Config(sdk = ...)` value needs its android-all-instrumented version added here, otherwise
+// the offline resolver fails fast with "Unable to locate dependency".
+def robolectricAndroidAllVersions = [
+        24: '7.0.0_r1-robolectric-r1-i7',
+        35: '15-robolectric-13954326-i7',
+]
+def robolectricAndroidAllDir = layout.buildDirectory.dir('robolectric-android-all')
+
+// Each SDK needs its own configuration: one configuration holding two versions of
+// `org.robolectric:android-all-instrumented` would conflict-resolve to a single version.
+def robolectricAndroidAllConfigurations = robolectricAndroidAllVersions.keySet().collectEntries { sdk ->
+    [(sdk): configurations.create("robolectricAndroidAllSdk${sdk}") {
+        canBeConsumed = false
+        canBeResolved = true
+        transitive = false
+    }]
+}
+
+dependencies {
+    robolectricAndroidAllConfigurations.each { sdk, configuration ->
+        add(configuration.name, "org.robolectric:android-all-instrumented:${robolectricAndroidAllVersions[sdk]}")
+    }
+}
+
+tasks.register('prefetchRobolectricAndroidAll', Copy) {
+    description = 'Stages the Robolectric android-all jars so unit tests run without network access.'
+    robolectricAndroidAllConfigurations.each { sdk, configuration ->
+        from(configuration)
+    }
+    into robolectricAndroidAllDir
+}
+
+subprojects {
+    tasks.withType(Test).configureEach {
+        dependsOn rootProject.tasks.named('prefetchRobolectricAndroidAll')
+        systemProperty 'robolectric.offline', 'true'
+        systemProperty 'robolectric.dependency.dir', robolectricAndroidAllDir.get().asFile.absolutePath
+    }
+}
