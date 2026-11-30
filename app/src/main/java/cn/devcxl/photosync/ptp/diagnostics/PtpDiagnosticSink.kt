@@ -55,57 +55,84 @@ internal fun PtpDiagnosticSink.recordUsbEnumeration(
     record("usb", "enum", mapOf("trigger" to trigger, "count" to devices.size))
     devices.forEach { device ->
         val bus = sanitizer.sanitizeUsbBusName(device.busName)
-        record(
-            tag = "usb",
-            event = "enum_device",
-            fields = linkedMapOf(
-                "bus" to bus,
-                "vid" to "0x%04x".format(Locale.US, device.vendorId),
-                "pid" to "0x%04x".format(Locale.US, device.productId),
-                "bcd" to device.bcdVersion,
-                "class" to "${device.deviceClass}/${device.deviceSubclass}/${device.deviceProtocol}",
-                "manufacturer" to device.manufacturerName,
-                "product" to device.productName,
-                "perm" to device.hasPermission,
-                "camera" to device.isSupportedCamera,
-                "serial" to sanitizer.formatSerialToken(device.hasPermission, device.serialNumber),
-                "ifaces" to device.interfaces.size
-            )
-        )
-        device.interfaces.forEach { iface ->
-            val endpoints = iface.endpoints.joinToString(",") { ep ->
-                "0x%02x:%s:%s:%d".format(Locale.US, ep.address, ep.direction, ep.type, ep.maxPacketSize)
-            }.ifEmpty { "none" }
-            record(
-                tag = "usb",
-                event = "enum_iface",
-                fields = linkedMapOf(
-                    "bus" to bus,
-                    "id" to iface.id,
-                    "class" to "${iface.interfaceClass}/${iface.interfaceSubclass}/${iface.interfaceProtocol}",
-                    "endpoints" to endpoints
-                )
-            )
-        }
-        val rejectionReason = nonPtpRejectionReason(
-            UsbDeviceTraits(
+        recordEnumeratedDevice(bus, device)
+        device.interfaces.forEach { iface -> recordEnumeratedInterface(bus, iface) }
+        if (!device.isSupportedCamera) {
+            val traits = UsbDeviceTraits(
                 deviceClass = device.deviceClass,
                 interfaceClasses = device.interfaces.map { it.interfaceClass },
                 vendorId = device.vendorId
             )
-        )
-        if (!device.isSupportedCamera && rejectionReason != null) {
-            record(
-                tag = "usb",
-                event = "camera_rejected",
-                fields = linkedMapOf(
-                    "bus" to bus,
-                    "vid" to "0x%04x".format(Locale.US, device.vendorId),
-                    "pid" to "0x%04x".format(Locale.US, device.productId),
-                    "reason" to rejectionReason,
-                    "iface_classes" to device.interfaces.joinToString(",") { it.interfaceClass.toString() }.ifEmpty { "none" }
+            val reason = nonPtpRejectionReason(traits)
+            if (reason != null) {
+                recordNonPtpDevice(
+                    event = "camera_rejected",
+                    sanitizedBus = bus,
+                    vendorId = device.vendorId,
+                    productId = device.productId,
+                    reason = reason,
+                    interfaceClasses = traits.interfaceClasses
                 )
-            )
+            }
         }
     }
+}
+
+/** Records a rejected or unusable non-PTP USB device with sanitized bus, VID/PID and classes. */
+internal fun PtpDiagnosticSink.recordNonPtpDevice(
+    event: String,
+    sanitizedBus: String,
+    vendorId: Int,
+    productId: Int,
+    reason: String,
+    interfaceClasses: List<Int>,
+) {
+    val classes = interfaceClasses.joinToString(",") { it.toString() }.ifEmpty { "none" }
+    record(
+        tag = "usb",
+        event = event,
+        fields = linkedMapOf(
+            "bus" to sanitizedBus,
+            "vid" to "0x%04x".format(Locale.US, vendorId),
+            "pid" to "0x%04x".format(Locale.US, productId),
+            "reason" to reason,
+            "iface_classes" to classes
+        )
+    )
+}
+
+private fun PtpDiagnosticSink.recordEnumeratedDevice(bus: String, device: UsbDeviceSnapshot) {
+    record(
+        tag = "usb",
+        event = "enum_device",
+        fields = linkedMapOf(
+            "bus" to bus,
+            "vid" to "0x%04x".format(Locale.US, device.vendorId),
+            "pid" to "0x%04x".format(Locale.US, device.productId),
+            "bcd" to device.bcdVersion,
+            "class" to "${device.deviceClass}/${device.deviceSubclass}/${device.deviceProtocol}",
+            "manufacturer" to device.manufacturerName,
+            "product" to device.productName,
+            "perm" to device.hasPermission,
+            "camera" to device.isSupportedCamera,
+            "serial" to sanitizer.formatSerialToken(device.hasPermission, device.serialNumber),
+            "ifaces" to device.interfaces.size
+        )
+    )
+}
+
+private fun PtpDiagnosticSink.recordEnumeratedInterface(bus: String, iface: UsbInterfaceSnapshot) {
+    val endpoints = iface.endpoints.joinToString(",") { ep ->
+        "0x%02x:%s:%s:%d".format(Locale.US, ep.address, ep.direction, ep.type, ep.maxPacketSize)
+    }.ifEmpty { "none" }
+    record(
+        tag = "usb",
+        event = "enum_iface",
+        fields = linkedMapOf(
+            "bus" to bus,
+            "id" to iface.id,
+            "class" to "${iface.interfaceClass}/${iface.interfaceSubclass}/${iface.interfaceProtocol}",
+            "endpoints" to endpoints
+        )
+    )
 }

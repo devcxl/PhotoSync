@@ -36,64 +36,60 @@ class SonyProfileHandshakeTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun shouldSendThreeParamSdioHandshakeInOrderAndRecordDiagnostics_whenCameraSupports0x9201And0x9202() = runBlocking {
-        val logDir = tempFolder.newFolder("sony_pc_remote")
-        val saltStore = InMemoryDiagnosticSaltStore("sony-salt")
-        val store = RollingPtpDiagnosticStore(
-            directory = logDir,
-            saltStore = saltStore,
-            writerDispatcher = Dispatchers.Unconfined
-        )
-        val rawSerial = "00000000000000003285281006121086"
-        val transport = SonyHandshakeFakeTransport(
-            deviceInfoPayload = sonyDeviceInfoPayload(
-                model = "ZV-E10",
-                serial = rawSerial,
-                operations = intArrayOf(
-                    PtpOp.GET_DEVICE_INFO,
-                    PtpOp.OPEN_SESSION,
-                    PtpOp.CLOSE_SESSION,
-                    PtpOp.GET_STORAGE_IDS,
-                    SonyProfile.OP_SDIO_CONNECT,
-                    SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
-                )
-            ),
-            extDeviceInfoRespParam = 0x0000_012c
-        )
+    fun shouldSendThreeParamSdioHandshakeInOrderAndRecordDiagnostics_whenCameraSupports0x9201And0x9202() =
+        runBlocking {
+            val logDir = tempFolder.newFolder("sony_pc_remote")
+            val saltStore = InMemoryDiagnosticSaltStore("sony-salt")
+            val store = RollingPtpDiagnosticStore(
+                directory = logDir,
+                saltStore = saltStore,
+                writerDispatcher = Dispatchers.Unconfined
+            )
+            val rawSerial = "00000000000000003285281006121086"
+            val transport = SonyHandshakeFakeTransport(
+                deviceInfoPayload = sonyDeviceInfoPayload(
+                    model = "ZV-E10",
+                    serial = rawSerial,
+                    operations = intArrayOf(
+                        PtpOp.GET_DEVICE_INFO,
+                        PtpOp.OPEN_SESSION,
+                        PtpOp.CLOSE_SESSION,
+                        PtpOp.GET_STORAGE_IDS,
+                        SonyProfile.OP_SDIO_CONNECT,
+                        SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+                    )
+                ),
+                extDeviceInfoRespParam = 0x0000_012c
+            )
 
-        val camera = PtpCamera.connectWithTransport(
-            usbDevice = null,
-            transport = transport,
-            profile = SonyProfile(),
-            ioDispatcher = Dispatchers.Unconfined,
-            settleDelaysMs = longArrayOf(0L),
-            diagnosticSink = store
-        )
-        camera.openSession()
-        camera.close()
+            connectAndOpenSonySession(transport, store)
 
-        val vendorCommands = transport.recordedCommands.filter {
-            it.opcode == SonyProfile.OP_SDIO_CONNECT || it.opcode == SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+            val vendorCommands = transport.recordedCommands.filter {
+                it.opcode == SonyProfile.OP_SDIO_CONNECT ||
+                    it.opcode == SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+            }
+            assertEquals(
+                listOf(
+                    RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(1, 0, 0)),
+                    RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(2, 0, 0)),
+                    RecordedCommand(
+                        SonyProfile.OP_GET_EXTENDED_DEVICE_INFO,
+                        containerLength = 16,
+                        params = listOf(0xc8)
+                    ),
+                    RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(3, 0, 0)),
+                ),
+                vendorCommands
+            )
+
+            val ptpLog = exportPtpLogFromZip(store, saltStore)
+            assertTrue("Missing sony_handshake: $ptpLog", ptpLog.contains("sony_handshake"))
+            assertTrue("Missing phase 1 params: $ptpLog", ptpLog.contains("params=1,0,0"))
+            assertTrue("Missing phase 2 params: $ptpLog", ptpLog.contains("params=2,0,0"))
+            assertTrue("Missing phase 3 params: $ptpLog", ptpLog.contains("params=3,0,0"))
+            assertTrue("Missing 0x9202 response param: $ptpLog", ptpLog.contains("0x0000012c"))
+            assertFalse("Raw serial must never leak into exported zip", ptpLog.contains(rawSerial))
         }
-        assertEquals(
-            "Sony PC Remote must execute 0x9201(1,0,0) -> 0x9201(2,0,0) -> 0x9202(0xc8) -> 0x9201(3,0,0)",
-            listOf(
-                RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(1, 0, 0)),
-                RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(2, 0, 0)),
-                RecordedCommand(SonyProfile.OP_GET_EXTENDED_DEVICE_INFO, containerLength = 16, params = listOf(0xc8)),
-                RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(3, 0, 0)),
-            ),
-            vendorCommands
-        )
-
-        val ptpLog = exportPtpLogFromZip(store, saltStore)
-        assertTrue("Log must record Sony handshake events: $ptpLog", ptpLog.contains("sony_handshake"))
-        assertTrue("Log must record 3-param phase 1: $ptpLog", ptpLog.contains("params=1,0,0"))
-        assertTrue("Log must record 3-param phase 2: $ptpLog", ptpLog.contains("params=2,0,0"))
-        assertTrue("Log must record 3-param phase 3: $ptpLog", ptpLog.contains("params=3,0,0"))
-        assertTrue("Log must record 0x9202 response param: $ptpLog", ptpLog.contains("0x0000012c"))
-        assertFalse("Raw serial must never leak into exported zip", ptpLog.contains(rawSerial))
-    }
 
     @Test
     fun shouldSkipSdioHandshakeAndLogReason_whenDeviceInfoDoesNotSupport0x9201() = runBlocking {
@@ -118,25 +114,43 @@ class SonyProfileHandshakeTest {
             )
         )
 
-        val camera = PtpCamera.connectWithTransport(
-            usbDevice = null,
-            transport = transport,
-            profile = SonyProfile(),
-            ioDispatcher = Dispatchers.Unconfined,
-            settleDelaysMs = longArrayOf(0L),
-            diagnosticSink = store
-        )
-        camera.openSession()
-        camera.close()
+        connectAndOpenSonySession(transport, store)
 
         val vendorCommands = transport.recordedCommands.filter {
-            it.opcode == SonyProfile.OP_SDIO_CONNECT || it.opcode == SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+            it.opcode == SonyProfile.OP_SDIO_CONNECT ||
+                it.opcode == SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
         }
-        assertTrue("MTP mode must not issue 0x9201/0x9202 commands, got $vendorCommands", vendorCommands.isEmpty())
+        assertTrue("MTP mode must not issue 0x9201/0x9202 commands", vendorCommands.isEmpty())
 
         val ptpLog = exportPtpLogFromZip(store, saltStore)
-        assertTrue("Log must record skipped SDIO handshake: $ptpLog", ptpLog.contains("sony_sdio_skipped"))
-        assertTrue("Log must include skip reason: $ptpLog", ptpLog.contains("reason=op_9201_unsupported"))
+        assertTrue("Missing sony_sdio_skipped: $ptpLog", ptpLog.contains("sony_sdio_skipped"))
+        assertTrue("Missing skip reason: $ptpLog", ptpLog.contains("reason=op_9201_unsupported"))
+    }
+
+    @Test
+    fun shouldSkipSdioHandshakeFailClosed_whenDeviceInfoIsMissing() = runBlocking {
+        val logDir = tempFolder.newFolder("sony_null_info")
+        val saltStore = InMemoryDiagnosticSaltStore("sony-null-salt")
+        val store = RollingPtpDiagnosticStore(
+            directory = logDir,
+            saltStore = saltStore,
+            writerDispatcher = Dispatchers.Unconfined
+        )
+        val transport = SonyHandshakeFakeTransport(
+            deviceInfoPayload = sonyDeviceInfoPayload("ZV-E10", "SN", intArrayOf(PtpOp.OPEN_SESSION))
+        )
+        val session = PtpSession(transport, store)
+        session.open(supportsCloseSession = false)
+
+        SonyProfile().onSessionStart(session, deviceInfo = null, diagnosticSink = store)
+
+        val vendorCommands = transport.recordedCommands.filter {
+            it.opcode == SonyProfile.OP_SDIO_CONNECT ||
+                it.opcode == SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+        }
+        assertTrue("Missing DeviceInfo must fail closed without issuing Sony opcodes", vendorCommands.isEmpty())
+        val ptpLog = exportPtpLogFromZip(store, saltStore)
+        assertTrue("Missing device_info_missing reason: $ptpLog", ptpLog.contains("reason=device_info_missing"))
     }
 
     @Test
@@ -163,6 +177,21 @@ class SonyProfileHandshakeTest {
             extDeviceInfoStatusCode = PtpStatus.OPERATION_NOT_SUPPORTED
         )
 
+        connectAndOpenSonySession(transport, store)
+
+        val phase3Sent = transport.recordedCommands.any {
+            it.opcode == SonyProfile.OP_SDIO_CONNECT && it.params == listOf(3, 0, 0)
+        }
+        assertTrue("Phase 3 SDIOConnect must still run after 0x9202 rejection", phase3Sent)
+
+        val ptpLog = exportPtpLogFromZip(store, saltStore)
+        assertTrue("Missing 0x9202 rejection: $ptpLog", ptpLog.contains("op=0x9202") && ptpLog.contains("code=0x2005"))
+    }
+
+    private suspend fun connectAndOpenSonySession(
+        transport: SonyHandshakeFakeTransport,
+        store: RollingPtpDiagnosticStore
+    ) {
         val camera = PtpCamera.connectWithTransport(
             usbDevice = null,
             transport = transport,
@@ -173,14 +202,6 @@ class SonyProfileHandshakeTest {
         )
         camera.openSession()
         camera.close()
-
-        val phase3Sent = transport.recordedCommands.any {
-            it.opcode == SonyProfile.OP_SDIO_CONNECT && it.params == listOf(3, 0, 0)
-        }
-        assertTrue("Phase 3 SDIOConnect must still run after 0x9202 rejection", phase3Sent)
-
-        val ptpLog = exportPtpLogFromZip(store, saltStore)
-        assertTrue("Log must record 0x9202 rejection code: $ptpLog", ptpLog.contains("op=0x9202") && ptpLog.contains("code=0x2005"))
     }
 
     private suspend fun exportPtpLogFromZip(

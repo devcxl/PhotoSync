@@ -25,23 +25,24 @@ internal fun UsbDevice.toUsbDeviceTraits(): UsbDeviceTraits {
 /**
  * Whether the device is a camera we may speak PTP to.
  *
- * The signals are unioned because PTP cameras advertise themselves in three valid shapes:
- * device class 6, device class 0 with interface class 6, or a vendor-specific class (255)
- * from a vendor whose protocol we implement. Non-PTP modes such as Mass Storage (8),
- * Video/UVC (14) or Audio (1) are rejected even for known camera vendors.
+ * When interface descriptors are present, interface classes are authoritative so a device with
+ * vendor-specific device class (255) but only Mass Storage / UVC interfaces cannot slip through.
+ * Non-PTP modes such as Mass Storage (8), Video/UVC (14) or Audio (1) are rejected even for
+ * known camera vendors.
  */
 internal fun isSupportedCamera(traits: UsbDeviceTraits): Boolean {
+    if (traits.interfaceClasses.isNotEmpty()) {
+        if (UsbConstants.USB_CLASS_STILL_IMAGE in traits.interfaceClasses) {
+            return true
+        }
+        return traits.vendorId in CameraDetector.supportedVendorIds &&
+            UsbConstants.USB_CLASS_VENDOR_SPEC in traits.interfaceClasses
+    }
     if (traits.deviceClass == UsbConstants.USB_CLASS_STILL_IMAGE) {
         return true
     }
-    if (traits.interfaceClasses.any { it == UsbConstants.USB_CLASS_STILL_IMAGE }) {
-        return true
-    }
-    if (traits.vendorId !in CameraDetector.supportedVendorIds) {
-        return false
-    }
-    return traits.deviceClass == UsbConstants.USB_CLASS_VENDOR_SPEC ||
-        traits.interfaceClasses.any { it == UsbConstants.USB_CLASS_VENDOR_SPEC }
+    return traits.vendorId in CameraDetector.supportedVendorIds &&
+        traits.deviceClass == UsbConstants.USB_CLASS_VENDOR_SPEC
 }
 
 /**

@@ -122,7 +122,10 @@ class PtpUsbRecoveryTest {
         recoveryControl = PtpRecoveryControl(control) { },
         drain = { events += "drain" },
         reset = { events += "reset" },
-        clearHalt = { ep -> events += "clear:0x%02x".format(ep) },
+        clearHalt = { ep ->
+            events += "clear:0x%02x".format(ep)
+            0
+        },
     )
 }
 

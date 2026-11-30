@@ -166,18 +166,19 @@ internal class SonyProfile : VendorProfile {
         deviceInfo: PtpDeviceInfo?,
         diagnosticSink: PtpDiagnosticSink,
     ) {
-        if (deviceInfo != null && !deviceInfo.supportsOperation(OP_SDIO_CONNECT)) {
+        if (deviceInfo == null || !deviceInfo.supportsOperation(OP_SDIO_CONNECT)) {
+            val reason = if (deviceInfo == null) "device_info_missing" else "op_9201_unsupported"
             diagnosticSink.record(
                 tag = "vendor",
                 event = "sony_sdio_skipped",
-                fields = mapOf("profile" to name, "reason" to "op_9201_unsupported")
+                fields = mapOf("profile" to name, "reason" to reason)
             )
-            Timber.d("Sony SDIO handshake skipped: camera does not advertise 0x9201")
+            Timber.d("Sony SDIO handshake skipped (%s)", reason)
             return
         }
         connect(session, SDIO_MODE_CONNECT, diagnosticSink)
         connect(session, SDIO_MODE_CONNECT_2, diagnosticSink)
-        if (deviceInfo == null || deviceInfo.supportsOperation(OP_GET_EXTENDED_DEVICE_INFO)) {
+        if (deviceInfo.supportsOperation(OP_GET_EXTENDED_DEVICE_INFO)) {
             requestExtendedDeviceInfo(session, diagnosticSink)
         } else {
             diagnosticSink.record(
@@ -233,32 +234,32 @@ internal class SonyProfile : VendorProfile {
             }
             diagnosticSink.record(tag = "vendor", event = "sony_handshake", fields = fields)
         } catch (e: PtpTransportException) {
-            diagnosticSink.record(
-                tag = "vendor",
-                event = "sony_handshake",
-                fields = linkedMapOf(
-                    "profile" to name,
-                    "op" to opHex,
-                    "params" to paramsText,
-                    "outcome" to "transport_error",
-                ),
-                error = e
-            )
+            recordHandshakeFailure(diagnosticSink, opHex, paramsText, "transport_error", e)
             throw e
         } catch (e: PtpException) {
-            diagnosticSink.record(
-                tag = "vendor",
-                event = "sony_handshake",
-                fields = linkedMapOf(
-                    "profile" to name,
-                    "op" to opHex,
-                    "params" to paramsText,
-                    "outcome" to "rejected",
-                ),
-                error = e
-            )
+            recordHandshakeFailure(diagnosticSink, opHex, paramsText, "rejected", e)
             Timber.d(e, "Sony handshake step %s (%s) rejected", opHex, paramsText)
         }
+    }
+
+    private fun recordHandshakeFailure(
+        diagnosticSink: PtpDiagnosticSink,
+        opHex: String,
+        paramsText: String,
+        outcome: String,
+        error: PtpException,
+    ) {
+        diagnosticSink.record(
+            tag = "vendor",
+            event = "sony_handshake",
+            fields = linkedMapOf(
+                "profile" to name,
+                "op" to opHex,
+                "params" to paramsText,
+                "outcome" to outcome,
+            ),
+            error = error
+        )
     }
 
     companion object {

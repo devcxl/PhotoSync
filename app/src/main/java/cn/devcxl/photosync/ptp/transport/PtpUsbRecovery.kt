@@ -21,7 +21,7 @@ internal class PtpUsbRecovery(
     private val recoveryControl: PtpRecoveryControl,
     private val drain: () -> Unit,
     private val reset: () -> Unit,
-    private val clearHalt: (endpointAddress: Int) -> Unit,
+    private val clearHalt: (endpointAddress: Int) -> Int?,
     private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
 ) {
     /** Full reset of a wedged pipe, without a transaction id to cancel. */
@@ -90,12 +90,15 @@ internal class PtpUsbRecovery(
      */
     private fun awaitDeviceReady(operation: String, failWhenBusy: Boolean, failOnException: Boolean) {
         val report = recoveryControl.pollUntilReady { stalledEndpoints ->
-            stalledEndpoints.forEach(clearHalt)
+            stalledEndpoints.forEach(::clearReportedEndpointHalt)
         }
         val fields = linkedMapOf<String, Any?>(
             "op" to operation,
             "polls" to report.polls,
         )
+        if (report.observedCodes.isNotEmpty()) {
+            fields["codes"] = report.observedCodes.joinToString(",") { "0x%04x".format(Locale.US, it) }
+        }
         report.lastCode?.let { fields["last_code"] = "0x%04x".format(Locale.US, it) }
         if (report.stalledEndpoints.isNotEmpty()) {
             fields["stalled_eps"] = report.stalledEndpoints.joinToString(",") { "0x%02x".format(Locale.US, it) }
@@ -122,17 +125,33 @@ internal class PtpUsbRecovery(
                 )
             }
             is RecoveryResult.Error -> {
-                fields["outcome"] = if (status.cause != null) "error" else "non_standard_degraded"
+                fields["outcome"] = if (status.fatal) "error" else "non_standard_degraded"
                 fields["detail"] = status.detail
                 diagnosticSink.record(tag = "usb", event = "recovery_status", fields = fields, error = status.cause)
                 Timber.w(status.cause, "PTP device status after %s: %s", operation, status.detail)
-                if (failOnException && status.cause != null) {
+                if (failOnException && status.fatal) {
                     throw PtpTransportException(
                         "PTP device reported an error after $operation: ${status.detail}",
                         status.cause,
                     )
                 }
             }
+        }
+    }
+
+    private fun clearReportedEndpointHalt(endpointAddress: Int) {
+        val epHex = "0x%02x".format(Locale.US, endpointAddress)
+        try {
+            val result = clearHalt(endpointAddress)
+            if (result == null) {
+                diagnosticSink.record("usb", "clear_halt_ignored", mapOf("ep" to epHex))
+            } else {
+                diagnosticSink.record("usb", "clear_halt", mapOf("ep" to epHex, "result" to result))
+                if (result < 0) Timber.w("PTP clear endpoint halt on %s failed (result=%d)", epHex, result)
+            }
+        } catch (error: RuntimeException) {
+            diagnosticSink.record(tag = "usb", event = "clear_halt", fields = mapOf("ep" to epHex), error = error)
+            Timber.w(error, "PTP clear endpoint halt on %s failed", epHex)
         }
     }
 }

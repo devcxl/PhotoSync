@@ -104,64 +104,73 @@ class PtpDiagnosticsPipelineTest {
     }
 
     @Test
-    fun shouldRecordStatusCodePollsStalledEndpointsAndTargetedClearHalt_whenRecoveryRuns() = runBlocking {
-        val logDir = tempFolder.newFolder("ptp_recovery_diag")
-        val saltStore = InMemoryDiagnosticSaltStore("recovery-diag-salt")
-        val store = RollingPtpDiagnosticStore(
-            directory = logDir,
-            saltStore = saltStore,
-            writerDispatcher = Dispatchers.Unconfined
-        )
-        val replies = ArrayDeque(
-            listOf(
-                byteArrayOf(
-                    0x0c, 0x00, 0x1f, 0x20,
-                    0x81.toByte(), 0x00, 0x00, 0x00,
-                    0x02, 0x00, 0x00, 0x00
-                ),
-                byteArrayOf(0x04, 0x00, 0x01, 0x20)
+    fun shouldRecordAllObservedStatusCodesPollsStalledEndpointsAndClearHalt_whenRecoveryRuns() =
+        runBlocking {
+            val logDir = tempFolder.newFolder("ptp_recovery_diag")
+            val saltStore = InMemoryDiagnosticSaltStore("recovery-diag-salt")
+            val store = RollingPtpDiagnosticStore(
+                directory = logDir,
+                saltStore = saltStore,
+                writerDispatcher = Dispatchers.Unconfined
             )
-        )
-        val control = cn.devcxl.photosync.ptp.transport.PtpRecoveryControl(
-            controlTransfer = cn.devcxl.photosync.ptp.transport.PtpControlTransfer { _, request, buffer, _, _ ->
-                if (request == 0x67) {
-                    val reply = replies.removeFirst()
-                    reply.copyInto(buffer)
-                    reply.size
-                } else {
-                    -1
-                }
-            },
-            delay = {}
-        )
-        val cleared = mutableListOf<Int>()
-        val recovery = cn.devcxl.photosync.ptp.transport.PtpUsbRecovery(
-            recoveryControl = control,
-            drain = {},
-            reset = {},
-            clearHalt = { ep ->
-                cleared += ep
-                store.record("usb", "clear_halt", mapOf("ep" to "0x%02x".format(ep), "result" to 0))
-            },
-            diagnosticSink = store
-        )
+            val replies = ArrayDeque(
+                listOf(
+                    byteArrayOf(
+                        0x0c, 0x00, 0x1f, 0x20,
+                        0x81.toByte(), 0x00, 0x00, 0x00,
+                        0x02, 0x00, 0x00, 0x00
+                    ),
+                    byteArrayOf(0x04, 0x00, 0x01, 0x20)
+                )
+            )
+            val control = cn.devcxl.photosync.ptp.transport.PtpRecoveryControl(
+                controlTransfer = cn.devcxl.photosync.ptp.transport.PtpControlTransfer { _, req, buf, _, _ ->
+                    if (req == 0x67) {
+                        val reply = replies.removeFirst()
+                        reply.copyInto(buf)
+                        reply.size
+                    } else {
+                        -1
+                    }
+                },
+                delay = {}
+            )
+            val cleared = mutableListOf<Int>()
+            val recovery = cn.devcxl.photosync.ptp.transport.PtpUsbRecovery(
+                recoveryControl = control,
+                drain = {},
+                reset = {},
+                clearHalt = { ep ->
+                    cleared += ep
+                    0
+                },
+                diagnosticSink = store
+            )
 
-        recovery.resetDevice()
+            recovery.resetDevice()
 
-        val merged = store.readMergedLog()
-        val bundler = DiagnosticReportBundler(DiagnosticSanitizer(saltStore))
-        val zipBytes = ByteArrayOutputStream().also { out ->
-            bundler.writeZip(out, DiagnosticTestFixtures.minimalEnvSnapshot()) { merged }
-        }.toByteArray()
-        val ptpLog = DiagnosticTestFixtures.unzipUtf8(zipBytes).getValue("ptp-log.txt")
+            val merged = store.readMergedLog()
+            val bundler = DiagnosticReportBundler(DiagnosticSanitizer(saltStore))
+            val zipBytes = ByteArrayOutputStream().also { out ->
+                bundler.writeZip(out, DiagnosticTestFixtures.minimalEnvSnapshot()) { merged }
+            }.toByteArray()
+            val ptpLog = DiagnosticTestFixtures.unzipUtf8(zipBytes).getValue("ptp-log.txt")
 
-        assertEquals(listOf(0x81, 0x02), cleared)
-        assertTrue("Recovery status must record poll count: $ptpLog", ptpLog.contains("polls=2"))
-        assertTrue("Recovery status must record last status code: $ptpLog", ptpLog.contains("last_code=0x2001"))
-        assertTrue("Recovery status must record stalled endpoints: $ptpLog", ptpLog.contains("stalled_eps=0x81,0x02"))
-        assertTrue("Targeted clear_halt must be logged for 0x81: $ptpLog", ptpLog.contains("clear_halt") && ptpLog.contains("ep=0x81"))
-        assertTrue("Targeted clear_halt must be logged for 0x02: $ptpLog", ptpLog.contains("clear_halt") && ptpLog.contains("ep=0x02"))
-    }
+            assertEquals(listOf(0x81, 0x02), cleared)
+            assertTrue("Missing poll count: $ptpLog", ptpLog.contains("polls=2"))
+            assertTrue("Missing observed status codes: $ptpLog", ptpLog.contains("codes=0x201f,0x2001"))
+            assertTrue("Missing last status code: $ptpLog", ptpLog.contains("last_code=0x2001"))
+            assertTrue("Missing stalled endpoints: $ptpLog", ptpLog.contains("stalled_eps=0x81,0x02"))
+            assertTrue(
+                "Missing clear_halt for 0x81: $ptpLog",
+                ptpLog.contains("clear_halt") && ptpLog.contains("ep=0x81")
+            )
+            assertTrue(
+                "Missing clear_halt for 0x02: $ptpLog",
+                ptpLog.contains("clear_halt") && ptpLog.contains("ep=0x02")
+            )
+            assertTrue("Missing clear_halt result: $ptpLog", ptpLog.contains("result=0"))
+        }
 
     @Test
     fun shouldRollTwoFilesUnderCapAndSurviveRestart_whenLogsExceedSingleFileLimit() = runBlocking {

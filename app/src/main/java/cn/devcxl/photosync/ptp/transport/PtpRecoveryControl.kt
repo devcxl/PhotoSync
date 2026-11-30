@@ -1,7 +1,8 @@
 package cn.devcxl.photosync.ptp.transport
 
-import cn.devcxl.photosync.ptp.protocol.PtpStatus
 import kotlinx.coroutines.CancellationException
+
+import cn.devcxl.photosync.ptp.protocol.PtpStatus
 
 /**
  * Minimal USB Still Image Capture control primitives for an interrupted transaction.
@@ -87,7 +88,11 @@ internal class PtpRecoveryControl(
         ) {
             return DeviceStatus.Error("bad status length: declared=$declaredLength, received=$received")
         }
-        val endpoints = parseStalledEndpoints(buffer, declaredLength)
+        val endpoints = if (code != PtpStatus.OK && code != PtpStatus.DEVICE_BUSY) {
+            parseStalledEndpoints(buffer, declaredLength)
+        } else {
+            emptyList()
+        }
         return DeviceStatus.Code(code, endpoints)
     }
 
@@ -102,68 +107,82 @@ internal class PtpRecoveryControl(
      */
     fun pollUntilReady(onStalledEndpoints: ((List<Int>) -> Unit)? = null): StatusPollReport {
         val observedStalled = LinkedHashSet<Int>()
-        var lastCode: Int? = null
+        val observedCodes = mutableListOf<Int>()
         var polls = 0
         for (attempt in 0 until POLL_ATTEMPTS) {
-            if (attempt > 0) {
-                try {
-                    delay(POLL_INTERVAL_MS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw e
-                }
-            }
+            if (attempt > 0) sleepPollInterval()
             polls++
-            when (val status = getDeviceStatus()) {
-                is DeviceStatus.Code -> {
-                    lastCode = status.code
-                    val newlyReported = status.stalledEndpoints.filter { observedStalled.add(it) }
-                    if (newlyReported.isNotEmpty() && onStalledEndpoints != null) {
-                        onStalledEndpoints(newlyReported)
-                    }
-                    when {
-                        status.code == PtpStatus.OK -> {
-                            return StatusPollReport(RecoveryResult.Ready, polls, lastCode, observedStalled.toList())
-                        }
-                        status.code == PtpStatus.DEVICE_BUSY -> Unit
-                        newlyReported.isNotEmpty() && onStalledEndpoints != null -> Unit
-                        else -> {
-                            return StatusPollReport(
-                                result = RecoveryResult.Error("device status 0x%04x".format(status.code)),
-                                polls = polls,
-                                lastCode = lastCode,
-                                stalledEndpoints = observedStalled.toList()
-                            )
-                        }
-                    }
-                }
-                DeviceStatus.Unavailable -> {
-                    return StatusPollReport(RecoveryResult.Unavailable, polls, lastCode, observedStalled.toList())
-                }
-                is DeviceStatus.Error -> {
-                    return StatusPollReport(
-                        result = RecoveryResult.Error(status.detail, status.cause),
-                        polls = polls,
-                        lastCode = lastCode,
-                        stalledEndpoints = observedStalled.toList()
-                    )
-                }
+            val terminal = evaluatePollStep(getDeviceStatus(), observedCodes, observedStalled, onStalledEndpoints)
+            if (terminal != null) {
+                return StatusPollReport(
+                    result = terminal,
+                    polls = polls,
+                    lastCode = observedCodes.lastOrNull(),
+                    observedCodes = observedCodes,
+                    stalledEndpoints = observedStalled.toList()
+                )
             }
         }
-        return StatusPollReport(RecoveryResult.BusyTimeout, polls, lastCode, observedStalled.toList())
+        return StatusPollReport(
+            result = RecoveryResult.BusyTimeout,
+            polls = polls,
+            lastCode = observedCodes.lastOrNull(),
+            observedCodes = observedCodes,
+            stalledEndpoints = observedStalled.toList()
+        )
     }
 
     /** Convenience wrapper returning only the terminal [RecoveryResult]. */
     fun awaitReady(): RecoveryResult = pollUntilReady().result
+
+    private fun evaluatePollStep(
+        status: DeviceStatus,
+        observedCodes: MutableList<Int>,
+        observedStalled: LinkedHashSet<Int>,
+        onStalledEndpoints: ((List<Int>) -> Unit)?,
+    ): RecoveryResult? = when (status) {
+        is DeviceStatus.Code -> {
+            if (observedCodes.lastOrNull() != status.code) observedCodes += status.code
+            val newlyReported = status.stalledEndpoints.filter { observedStalled.add(it) }
+            if (newlyReported.isNotEmpty() && onStalledEndpoints != null) {
+                onStalledEndpoints(newlyReported)
+            }
+            when {
+                status.code == PtpStatus.OK -> RecoveryResult.Ready
+                status.code == PtpStatus.DEVICE_BUSY -> null
+                newlyReported.isNotEmpty() && onStalledEndpoints != null -> null
+                else -> RecoveryResult.Error("device status 0x%04x".format(status.code), fatal = false)
+            }
+        }
+        DeviceStatus.Unavailable -> RecoveryResult.Unavailable
+        is DeviceStatus.Error -> RecoveryResult.Error(status.detail, status.cause, fatal = status.cause != null)
+    }
+
+    private fun sleepPollInterval() {
+        try {
+            delay(POLL_INTERVAL_MS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw e
+        }
+    }
 
     private fun parseStalledEndpoints(buffer: ByteArray, declaredLength: Int): List<Int> {
         if (declaredLength <= STATUS_HEADER_BYTES) return emptyList()
         val endpoints = mutableListOf<Int>()
         var offset = STATUS_HEADER_BYTES
         while (offset + 4 <= declaredLength) {
-            val address = buffer[offset].toInt() and 0xff
-            if (address != 0 && address !in endpoints) {
-                endpoints += address
+            val raw = (buffer[offset].toInt() and 0xff) or
+                ((buffer[offset + 1].toInt() and 0xff) shl 8) or
+                ((buffer[offset + 2].toInt() and 0xff) shl 16) or
+                ((buffer[offset + 3].toInt() and 0xff) shl 24)
+            // USB SIC 1.0 §5.2.4.2 encodes a USB endpoint address (bits 0..3 non-zero endpoint
+            // number, bit 7 direction) in a 32-bit parameter; reject non-endpoint 32-bit values.
+            val upperZero = (raw ushr 8) == 0
+            val reservedBitsZero = (raw and 0x70) == 0
+            val endpointNumber = raw and 0x0f
+            if (upperZero && reservedBitsZero && endpointNumber != 0 && raw !in endpoints) {
+                endpoints += raw
             }
             offset += 4
         }
@@ -202,6 +221,7 @@ internal data class StatusPollReport(
     val result: RecoveryResult,
     val polls: Int,
     val lastCode: Int?,
+    val observedCodes: List<Int>,
     val stalledEndpoints: List<Int>,
 )
 
@@ -215,7 +235,11 @@ internal sealed interface RecoveryResult {
     /** No usable id, or a negative control result: timeout, disconnect or STALL, not "unsupported". */
     data object Unavailable : RecoveryResult
 
-    data class Error(val detail: String, val cause: Throwable? = null) : RecoveryResult
+    data class Error(
+        val detail: String,
+        val cause: Throwable? = null,
+        val fatal: Boolean = cause != null,
+    ) : RecoveryResult
 }
 
 /** One Get Device Status read. */

@@ -16,6 +16,7 @@ import cn.devcxl.photosync.ptp.detect.nonPtpRejectionReason
 import cn.devcxl.photosync.ptp.detect.selectPtpInterfaceIndex
 import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
+import cn.devcxl.photosync.ptp.diagnostics.recordNonPtpDevice
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
 import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
@@ -170,51 +171,27 @@ internal class UsbPtpTransport private constructor(
      * only the device-side USB Data Toggle without notifying the Linux/xHCI host controller,
      * causing silent packet drops on healthy pipes. Limiting it to reported stalled endpoints
      * avoids corrupting healthy pipes.
+     *
+     * @return control transfer status code, or `null` when [endpointAddress] does not match this
+     *   interface's bulk endpoints
      */
-    private fun clearHaltByAddress(endpointAddress: Int) {
+    private fun clearHaltByAddress(endpointAddress: Int): Int? {
         val target = when (endpointAddress) {
             bulkOut.address -> bulkOut
             bulkIn.address -> bulkIn
-            else -> {
-                diagnosticSink.record(
-                    tag = "usb",
-                    event = "clear_halt_ignored",
-                    fields = mapOf("ep" to "0x%02x".format(Locale.US, endpointAddress))
-                )
-                return
-            }
+            else -> return null
         }
-        clearHalt(target)
-    }
-
-    private fun clearHalt(endpoint: UsbEndpoint) {
-        try {
-            val result = connection.controlTransfer(
-                // bmRequestType: host-to-device, standard, endpoint recipient. UsbConstants
-                // exposes the direction and type bits but no recipient constants.
-                RECIPIENT_ENDPOINT,
-                CLEAR_FEATURE,
-                ENDPOINT_HALT,
-                endpoint.address,
-                EMPTY,
-                0,
-                COMMAND_TIMEOUT_MS,
-            )
-            diagnosticSink.record(
-                tag = "usb",
-                event = "clear_halt",
-                fields = mapOf("ep" to "0x%02x".format(Locale.US, endpoint.address), "result" to result)
-            )
-            if (result < 0) Timber.w("PTP clear endpoint halt failed (result=%d)", result)
-        } catch (error: RuntimeException) {
-            diagnosticSink.record(
-                tag = "usb",
-                event = "clear_halt",
-                fields = mapOf("ep" to "0x%02x".format(Locale.US, endpoint.address)),
-                error = error
-            )
-            Timber.w(error, "PTP clear endpoint halt failed")
-        }
+        return connection.controlTransfer(
+            // bmRequestType: host-to-device, standard, endpoint recipient. UsbConstants
+            // exposes the direction and type bits but no recipient constants.
+            RECIPIENT_ENDPOINT,
+            CLEAR_FEATURE,
+            ENDPOINT_HALT,
+            target.address,
+            EMPTY,
+            0,
+            COMMAND_TIMEOUT_MS,
+        )
     }
 
     /** Streams one data container body, one USB request at a time. */
@@ -315,16 +292,13 @@ internal class UsbPtpTransport private constructor(
             val (usbInterface, bulkOut, bulkIn) = try {
                 findEndpoints(device) ?: run {
                     val traits = device.toUsbDeviceTraits()
-                    diagnosticSink.record(
-                        tag = "usb",
+                    diagnosticSink.recordNonPtpDevice(
                         event = "no_ptp_interface",
-                        fields = linkedMapOf(
-                            "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName),
-                            "vid" to "0x%04x".format(Locale.US, device.vendorId),
-                            "pid" to "0x%04x".format(Locale.US, device.productId),
-                            "reason" to (nonPtpRejectionReason(traits) ?: "no_ptp_bulk_interface"),
-                            "iface_classes" to traits.interfaceClasses.joinToString(",").ifEmpty { "none" }
-                        )
+                        sanitizedBus = diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName),
+                        vendorId = device.vendorId,
+                        productId = device.productId,
+                        reason = nonPtpRejectionReason(traits) ?: "no_ptp_bulk_interface",
+                        interfaceClasses = traits.interfaceClasses
                     )
                     throw PtpTransportException("No PTP bulk interface on ${device.deviceName}")
                 }
