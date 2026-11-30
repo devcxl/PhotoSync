@@ -39,6 +39,23 @@ import java.io.ByteArrayOutputStream
  */
 class StillImageRecoveryProtocolTest {
 
+    @Test
+    fun shouldConnectWithoutResetOrClearHalt_whenCameraAnswersInitialProbe() {
+        val device = FakeStillImageDevice(
+            plan = ReplyPlan.Healthy,
+            deviceInfoPayload = deviceInfo("Sony Corporation", "ZV-E10"),
+        )
+
+        val camera = connect(device)
+
+        assertEquals("ZV-E10", camera.info?.model)
+        assertEquals(1, device.getDeviceInfoCommands)
+        assertEquals("Healthy initial probe must not issue DeviceReset (0x66)", 0, device.deviceResets)
+        assertTrue("Healthy initial probe must not issue CancelRequest (0x64)", device.cancelRequests.isEmpty())
+        assertTrue("Healthy initial probe must not call cancelAndResetDevice", device.recoveryRequests.isEmpty())
+        assertFalse(device.closed)
+    }
+
     /**
      * The host's own first GetDeviceInfo (tid 0) times out, and recovery cancels that known
      * transaction, polls device status, then retries.
@@ -124,8 +141,8 @@ class StillImageRecoveryProtocolTest {
         }
 
         assertEquals("EOS R100", camera.info?.model)
-        assertEquals(1, device.getDeviceInfoCommands)
-        assertTrue("ResetDevice must be attempted", device.deviceResets >= 1)
+        assertEquals(2, device.getDeviceInfoCommands)
+        assertTrue("ResetDevice must be attempted after initial probe sees Device_Busy", device.deviceResets >= 1)
         assertTrue(
             "No Cancel may be sent when the old transaction id is unknown",
             device.cancelRequests.isEmpty(),
@@ -217,8 +234,8 @@ class StillImageRecoveryProtocolTest {
             device.getDeviceInfoCommands <= INIT_SETTLE_DELAYS.size,
         )
         assertEquals(
-            "Every retry must reset the device instead of only re-asking a busy camera",
-            INIT_SETTLE_DELAYS.size,
+            "Every recovery retry after the initial probe must reset the device instead of only re-asking",
+            INIT_SETTLE_DELAYS.size - 1,
             device.deviceResets,
         )
     }

@@ -178,6 +178,74 @@ class PtpRecoveryControlTest {
     }
 
     @Test
+    fun shouldParseValidStalledEndpointsAndRejectInvalid32BitParams_whenStatusReportsHalt() {
+        val control = FakeControl()
+        control.statusResponses += statusPayload(
+            code = 0x201f,
+            endpoints = intArrayOf(0x81, 0x02, 0x0001_0081)
+        )
+        control.statusResponses += statusPayload(
+            code = 0x201f,
+            endpoints = intArrayOf(0x0000_0040, 0x0000_0080, 0x02)
+        )
+
+        val first = assertIs<DeviceStatus.Code>(recovery(control).getDeviceStatus())
+        val second = assertIs<DeviceStatus.Code>(recovery(control).getDeviceStatus())
+
+        assertEquals(0x201f, first.code)
+        assertEquals(listOf(0x81, 0x02), first.stalledEndpoints)
+        assertEquals(listOf(0x02), second.stalledEndpoints)
+    }
+
+    @Test
+    fun shouldIgnoreParametersOnOkAndBusyStatus_whenParsingStalledEndpoints() {
+        val control = FakeControl()
+        control.statusResponses += statusPayload(PtpStatus.OK, endpoints = intArrayOf(0x81))
+        control.statusResponses += statusPayload(PtpStatus.DEVICE_BUSY, endpoints = intArrayOf(0x02))
+
+        val okStatus = assertIs<DeviceStatus.Code>(recovery(control).getDeviceStatus())
+        val busyStatus = assertIs<DeviceStatus.Code>(recovery(control).getDeviceStatus())
+
+        assertTrue(okStatus.stalledEndpoints.isEmpty())
+        assertTrue(busyStatus.stalledEndpoints.isEmpty())
+    }
+
+    @Test
+    fun shouldClearReportedStalledEndpointsAndKeepPolling_whenStatusReports0x201fThenOk() {
+        val control = FakeControl()
+        val delay = DelayRecorder()
+        val cleared = mutableListOf<Int>()
+        control.statusResponses += statusPayload(0x201f, endpoints = intArrayOf(0x81, 0x02))
+        control.statusResponses += statusPayload(PtpStatus.OK)
+
+        val report = recovery(control, delay.delay).pollUntilReady { endpoints ->
+            cleared += endpoints
+        }
+
+        assertEquals(RecoveryResult.Ready, report.result)
+        assertEquals(listOf(0x81, 0x02), cleared)
+        assertEquals(listOf(0x81, 0x02), report.stalledEndpoints)
+        assertEquals(listOf(0x201f, PtpStatus.OK), report.observedCodes)
+        assertEquals(2, report.polls)
+        assertEquals(PtpStatus.OK, report.lastCode)
+    }
+
+    @Test
+    fun shouldPollBusyUntilReady_whenCameraRecoversWithinExtendedTwoSecondWindow() {
+        val control = FakeControl()
+        val delay = DelayRecorder()
+        repeat(15) { control.statusResponses += statusPayload(PtpStatus.DEVICE_BUSY) }
+        control.statusResponses += statusPayload(PtpStatus.OK)
+
+        val report = recovery(control, delay.delay).pollUntilReady()
+
+        assertEquals(RecoveryResult.Ready, report.result)
+        assertEquals(16, report.polls)
+        assertEquals(listOf(PtpStatus.DEVICE_BUSY, PtpStatus.OK), report.observedCodes)
+        assertEquals(List(15) { 100L }, delay.sleeps)
+    }
+
+    @Test
     fun shouldPollBusyUntilReady() {
         val control = FakeControl()
         val delay = DelayRecorder()
@@ -188,7 +256,7 @@ class PtpRecoveryControlTest {
         val result = recovery(control, delay.delay).awaitReady()
 
         assertEquals(RecoveryResult.Ready, result)
-        assertEquals(listOf(50L, 50L), delay.sleeps)
+        assertEquals(listOf(100L, 100L), delay.sleeps)
         assertEquals(3, control.calls.size)
     }
 
@@ -196,13 +264,13 @@ class PtpRecoveryControlTest {
     fun shouldReturnBusyTimeoutAfterBoundedPolls() {
         val control = FakeControl()
         val delay = DelayRecorder()
-        repeat(10) { control.statusResponses += statusPayload(PtpStatus.DEVICE_BUSY) }
+        repeat(20) { control.statusResponses += statusPayload(PtpStatus.DEVICE_BUSY) }
 
         val result = recovery(control, delay.delay).awaitReady()
 
         assertEquals(RecoveryResult.BusyTimeout, result)
-        assertEquals(10, control.calls.size)
-        assertEquals(List(9) { 50L }, delay.sleeps)
+        assertEquals(20, control.calls.size)
+        assertEquals(List(19) { 100L }, delay.sleeps)
     }
 
     @Test
@@ -328,12 +396,24 @@ private class DelayRecorder {
     val delay: (Long) -> Unit = { sleeps += it }
 }
 
-private fun statusPayload(code: Int, declaredLength: Int = 4): ByteArray {
-    val bytes = ByteArray(maxOf(declaredLength, 4))
-    bytes[0] = (declaredLength and 0xff).toByte()
-    bytes[1] = ((declaredLength ushr 8) and 0xff).toByte()
+private fun statusPayload(
+    code: Int,
+    declaredLength: Int? = null,
+    endpoints: IntArray = IntArray(0),
+): ByteArray {
+    val totalLength = declaredLength ?: (4 + endpoints.size * 4)
+    val bytes = ByteArray(maxOf(totalLength, 4 + endpoints.size * 4))
+    bytes[0] = (totalLength and 0xff).toByte()
+    bytes[1] = ((totalLength ushr 8) and 0xff).toByte()
     bytes[2] = (code and 0xff).toByte()
     bytes[3] = ((code ushr 8) and 0xff).toByte()
+    endpoints.forEachIndexed { index, endpoint ->
+        val offset = 4 + index * 4
+        bytes[offset] = (endpoint and 0xff).toByte()
+        bytes[offset + 1] = ((endpoint ushr 8) and 0xff).toByte()
+        bytes[offset + 2] = ((endpoint ushr 16) and 0xff).toByte()
+        bytes[offset + 3] = ((endpoint ushr 24) and 0xff).toByte()
+    }
     return bytes
 }
 

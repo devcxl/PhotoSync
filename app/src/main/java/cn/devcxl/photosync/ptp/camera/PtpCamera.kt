@@ -101,7 +101,7 @@ internal class PtpCamera private constructor(
             transport.cancelAndResetDevice(null)
             session.open(supportsCloseSession = supportsCloseSession)
         }
-        profile.onSessionStart(session)
+        profile.onSessionStart(session, deviceInfo, diagnosticSink)
         Timber.i("PTP session opened on %s (%s)", modelName, profile.name)
     }
 

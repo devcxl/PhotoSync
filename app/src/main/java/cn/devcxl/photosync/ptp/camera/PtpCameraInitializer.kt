@@ -43,12 +43,20 @@ internal class PtpCameraInitializer(
     }
 
     private suspend fun runAttempt(attempt: Int, total: Int, settleMs: Long): PtpException? = try {
-        if (attempt == 0) {
-            transport.resetDevice()
-        } else {
-            transport.cancelAndResetDevice(session.inFlightTransactionId)
+        val isProbe = attempt == 0
+        val attemptFields = linkedMapOf<String, Any?>(
+            "attempt" to attempt + 1,
+            "total" to total,
+            "phase" to if (isProbe) "probe" else "recovery",
+        )
+        if (!isProbe) {
+            attemptFields["settle_ms"] = settleMs
         }
-        if (settleMs > 0L) delay(settleMs)
+        diagnosticSink.record(tag = "ptp", event = "init_attempt", fields = attemptFields)
+        if (!isProbe) {
+            transport.cancelAndResetDevice(session.inFlightTransactionId)
+            if (settleMs > 0L) delay(settleMs)
+        }
         transport.drainPendingInput()
         val info = readDeviceInfo()
         onDeviceInfo(info)
@@ -117,7 +125,11 @@ internal class PtpCameraInitializer(
         if (codes.isEmpty()) "none" else codes.sorted().joinToString(",") { "0x%04x".format(Locale.US, it) }
 
     internal companion object {
+        /**
+         * One non-invasive initial probe (no reset or settle delay) followed by four recovery
+         * retries with increasing settle delays for cameras recovering from a killed host process.
+         */
         val DEFAULT_SETTLE_DELAYS_MS: LongArray
-            get() = longArrayOf(300L, 700L, 1200L, 2000L, 3000L)
+            get() = longArrayOf(0L, 300L, 700L, 1200L, 2000L)
     }
 }

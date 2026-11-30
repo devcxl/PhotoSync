@@ -11,7 +11,12 @@ import android.hardware.usb.UsbManager
 import kotlinx.coroutines.delay
 import timber.log.Timber
 
+import cn.devcxl.photosync.ptp.detect.PtpInterfaceCandidate
+import cn.devcxl.photosync.ptp.detect.nonPtpRejectionReason
+import cn.devcxl.photosync.ptp.detect.selectPtpInterfaceIndex
+import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
+import cn.devcxl.photosync.ptp.diagnostics.recordNonPtpDevice
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
 import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
@@ -63,10 +68,7 @@ internal class UsbPtpTransport private constructor(
         recoveryControl = recoveryControl,
         drain = { drainPendingInput() },
         reset = ::sendClassDeviceReset,
-        clearHalt = {
-            clearHalt(bulkOut)
-            clearHalt(bulkIn)
-        },
+        clearHalt = ::clearHaltByAddress,
         diagnosticSink = diagnosticSink,
     )
 
@@ -162,40 +164,34 @@ internal class UsbPtpTransport private constructor(
     }
 
     /**
-     * Clears `ENDPOINT_HALT` on [endpoint] with the standard `CLEAR_FEATURE` request.
+     * Clears `ENDPOINT_HALT` on one of this interface's bulk endpoints when the camera explicitly
+     * reported that endpoint as stalled in `GetDeviceStatus (0x67)`.
      *
-     * Android's [UsbDeviceConnection] has no `clearHalt`, so the request goes out raw: a
-     * standard, endpoint-recipient, host-to-device control transfer selecting the feature
-     * by value 0.
+     * Blindly sending raw `CLEAR_FEATURE(ENDPOINT_HALT)` over Android's `controlTransfer` resets
+     * only the device-side USB Data Toggle without notifying the Linux/xHCI host controller,
+     * causing silent packet drops on healthy pipes. Limiting it to reported stalled endpoints
+     * avoids corrupting healthy pipes.
+     *
+     * @return control transfer status code, or `null` when [endpointAddress] does not match this
+     *   interface's bulk endpoints
      */
-    private fun clearHalt(endpoint: UsbEndpoint) {
-        try {
-            val result = connection.controlTransfer(
-                // bmRequestType: host-to-device, standard, endpoint recipient. UsbConstants
-                // exposes the direction and type bits but no recipient constants.
-                RECIPIENT_ENDPOINT,
-                CLEAR_FEATURE,
-                ENDPOINT_HALT,
-                endpoint.address,
-                EMPTY,
-                0,
-                COMMAND_TIMEOUT_MS,
-            )
-            diagnosticSink.record(
-                tag = "usb",
-                event = "clear_halt",
-                fields = mapOf("ep" to "0x%02x".format(Locale.US, endpoint.address), "result" to result)
-            )
-            if (result < 0) Timber.w("PTP clear endpoint halt failed (result=%d)", result)
-        } catch (error: RuntimeException) {
-            diagnosticSink.record(
-                tag = "usb",
-                event = "clear_halt",
-                fields = mapOf("ep" to "0x%02x".format(Locale.US, endpoint.address)),
-                error = error
-            )
-            Timber.w(error, "PTP clear endpoint halt failed")
+    private fun clearHaltByAddress(endpointAddress: Int): Int? {
+        val target = when (endpointAddress) {
+            bulkOut.address -> bulkOut
+            bulkIn.address -> bulkIn
+            else -> return null
         }
+        return connection.controlTransfer(
+            // bmRequestType: host-to-device, standard, endpoint recipient. UsbConstants
+            // exposes the direction and type bits but no recipient constants.
+            RECIPIENT_ENDPOINT,
+            CLEAR_FEATURE,
+            ENDPOINT_HALT,
+            target.address,
+            EMPTY,
+            0,
+            COMMAND_TIMEOUT_MS,
+        )
     }
 
     /** Streams one data container body, one USB request at a time. */
@@ -235,7 +231,6 @@ internal class UsbPtpTransport private constructor(
         private const val ENDPOINT_HALT = 0x00
         private const val RECIPIENT_INTERFACE = 0x01
         private const val RECIPIENT_ENDPOINT = 0x02
-        private const val INTERFACE_CLASS_STILL_IMAGE = 6
 
         /**
          * Delays before re-opening a device, in order. A killed process can leave the USB service
@@ -295,8 +290,18 @@ internal class UsbPtpTransport private constructor(
                 ?: throw PtpTransportException("Unable to open USB device ${device.deviceName}")
 
             val (usbInterface, bulkOut, bulkIn) = try {
-                findEndpoints(device)
-                    ?: throw PtpTransportException("No PTP bulk interface on ${device.deviceName}")
+                findEndpoints(device) ?: run {
+                    val traits = device.toUsbDeviceTraits()
+                    diagnosticSink.recordNonPtpDevice(
+                        event = "no_ptp_interface",
+                        sanitizedBus = diagnosticSink.sanitizer.sanitizeUsbBusName(device.deviceName),
+                        vendorId = device.vendorId,
+                        productId = device.productId,
+                        reason = nonPtpRejectionReason(traits) ?: "no_ptp_bulk_interface",
+                        interfaceClasses = traits.interfaceClasses
+                    )
+                    throw PtpTransportException("No PTP bulk interface on ${device.deviceName}")
+                }
             } catch (e: PtpTransportException) {
                 connection.close()
                 throw e
@@ -332,23 +337,25 @@ internal class UsbPtpTransport private constructor(
         /**
          * Finds the interface that carries PTP traffic.
          *
-         * Cameras are inconsistent here: most expose a still-image class interface, some a
-         * vendor-specific one. The still-image interface wins when both exist; otherwise the
-         * first interface that has both bulk directions is used.
+         * Still-Image (class 6) wins when present; otherwise only a Vendor-Specific (class 255)
+         * interface with both bulk directions is accepted. Non-PTP bulk interfaces such as Mass
+         * Storage are never selected as a fallback.
          */
         private fun findEndpoints(device: UsbDevice): Endpoints? {
-            var fallback: Endpoints? = null
-            for (index in 0 until device.interfaceCount) {
+            val resolved = (0 until device.interfaceCount).map { index ->
                 val usbInterface = device.getInterface(index)
-                val endpoints = endpointsOf(usbInterface) ?: continue
-                if (usbInterface.interfaceClass == INTERFACE_CLASS_STILL_IMAGE) {
-                    return endpoints
-                }
-                if (fallback == null) {
-                    fallback = endpoints
-                }
+                endpointsOf(usbInterface)
             }
-            return fallback
+            val candidates = resolved.mapIndexed { index, endpoints ->
+                PtpInterfaceCandidate(
+                    index = index,
+                    interfaceClass = device.getInterface(index).interfaceClass,
+                    hasBulkOut = endpoints != null,
+                    hasBulkIn = endpoints != null
+                )
+            }
+            val selected = selectPtpInterfaceIndex(candidates) ?: return null
+            return resolved[selected]
         }
 
         private fun endpointsOf(usbInterface: UsbInterface): Endpoints? {
