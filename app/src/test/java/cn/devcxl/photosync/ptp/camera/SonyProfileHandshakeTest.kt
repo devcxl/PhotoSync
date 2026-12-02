@@ -74,8 +74,8 @@ class SonyProfileHandshakeTest {
                     RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(2, 0, 0)),
                     RecordedCommand(
                         SonyProfile.OP_GET_EXTENDED_DEVICE_INFO,
-                        containerLength = 16,
-                        params = listOf(0xc8)
+                        containerLength = 20,
+                        params = listOf(0x12c, 1)
                     ),
                     RecordedCommand(SonyProfile.OP_SDIO_CONNECT, containerLength = 24, params = listOf(3, 0, 0)),
                 ),
@@ -266,6 +266,9 @@ class SonyProfileHandshakeTest {
 
         override fun writeContainer(bytes: ByteArray) {
             val header = PtpContainerHeader.parse(bytes)
+            if (header.type != PtpContainer.TYPE_COMMAND) {
+                return
+            }
             val paramCount = (header.length - PtpContainer.HEADER_BYTES) / 4
             val reader = PtpByteReader(bytes, start = PtpContainer.HEADER_BYTES, end = header.length)
             val params = List(paramCount) { reader.u32() }
@@ -277,7 +280,11 @@ class SonyProfileHandshakeTest {
                 SonyProfile.OP_SDIO_CONNECT -> enqueueDataAndResponse(header.code, header.transactionId, ByteArray(8))
                 SonyProfile.OP_GET_EXTENDED_DEVICE_INFO -> {
                     if (extDeviceInfoStatusCode == PtpStatus.OK) {
-                        val payload = ByteArray(16)
+                        val payload = PtpByteWriter()
+                            .u16(0x012c)
+                            .u32(0)
+                            .u32(0)
+                            .build()
                         enqueueDataAndResponse(
                             header.code,
                             header.transactionId,

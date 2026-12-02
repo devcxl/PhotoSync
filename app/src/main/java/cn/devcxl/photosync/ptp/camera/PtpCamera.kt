@@ -84,6 +84,20 @@ internal class PtpCamera private constructor(
     internal val supportsObjectDeletion: Boolean
         get() = supportsOperation(PtpOp.DELETE_OBJECT)
 
+    /** Whether the connected profile can trigger a still capture from the host. */
+    internal val supportsRemoteCapture: Boolean
+        get() = profile.supportsRemoteCapture
+
+    /**
+     * Triggers one host-side still capture.
+     *
+     * The vendor profile owns the shutter sequence; this only serializes it against the
+     * sync loop's transfer/poll operations.
+     */
+    internal suspend fun remoteCapture(): Boolean = locked {
+        profile.remoteCapture(session, diagnosticSink)
+    }
+
     /**
      * Opens a PTP session, including the recovery for a camera that still holds one.
      *

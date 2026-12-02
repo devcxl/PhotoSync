@@ -80,6 +80,7 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 
 1. Connect the camera to your phone/tablet with a USB cable
 2. Set the camera to "PC Connection" or "PTP/MTP" mode
+   - Sony: use **PC Remote** for tethered capture and set `Still Img. Save Dest.` to **PC+Camera**; use **MTP** to import photos already on the card.
 3. Open PhotoSync and tap "Connect camera" — photos sync into the app
 4. Open a photo in the editor: grade, curves, portrait, liquify, or use the AI tab for cut-out, erase and sky
 5. Save, then export to the system gallery or keep shooting

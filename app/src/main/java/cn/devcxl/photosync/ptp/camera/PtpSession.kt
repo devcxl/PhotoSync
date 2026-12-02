@@ -103,6 +103,42 @@ internal class PtpSession(
         }
     }
 
+    /** Sends an operation whose data phase the host provides, and returns the response. */
+    fun transactWithData(opcode: Int, params: IntArray, payload: ByteArray): PtpResponsePacket {
+        checkOpen(opcode, allowClosed = false)
+        if (payload.size > MAX_DATASET_BYTES) {
+            throw PtpProtocolException("Dataset for 0x%04x is ${payload.size} bytes".format(opcode))
+        }
+        val tid = nextTransactionId()
+        val startedNs = System.nanoTime()
+        try {
+            transport.writeContainer(PtpContainer.command(opcode, tid, params))
+            val header = PtpContainer.dataHeader(payload.size, opcode, tid)
+            val container = ByteArray(header.size + payload.size)
+            System.arraycopy(header, 0, container, 0, header.size)
+            System.arraycopy(payload, 0, container, header.size, payload.size)
+            transport.writeContainer(container)
+            val responseHeader = transport.readHeader()
+            if (responseHeader.type != PtpContainer.TYPE_RESPONSE) {
+                throw PtpProtocolException(
+                    "Expected a response to 0x%04x, got container type ${responseHeader.type}"
+                        .format(opcode)
+                )
+            }
+            val response = readResponse(responseHeader, tid)
+            diagnostics.recordTransaction(
+                opcode, tid, params, payload.size, payload.size, response, startedNs, suppressOkLogging
+            )
+            return response
+        } catch (error: RuntimeException) {
+            diagnostics.recordError(
+                opcode, tid, params, startedNs, error,
+                declaredBytes = payload.size, actualBytes = payload.size
+            )
+            throw error
+        }
+    }
+
     /** Sends an operation whose data phase is streamed by the caller. */
     fun beginData(opcode: Int, vararg params: Int): PtpDataStart {
         checkOpen(opcode, allowClosed = false)

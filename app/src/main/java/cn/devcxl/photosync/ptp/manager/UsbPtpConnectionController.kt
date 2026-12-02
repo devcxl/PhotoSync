@@ -81,6 +81,15 @@ class UsbPtpConnectionController(
     @Volatile
     private var connectedCameraSupportsDeletion = false
 
+    /**
+     * Whether the connected camera can be triggered from the host.
+     *
+     * Cached at connect time so the UI can decide whether to show the shutter action
+     * without holding the session lock.
+     */
+    @Volatile
+    private var connectedCameraSupportsRemoteCapture = false
+
     val connectionState: StateFlow<UsbPtpConnectionState> = _connectionState.asStateFlow()
 
     /**
@@ -199,6 +208,43 @@ class UsbPtpConnectionController(
 
     /** Whether the connected camera can delete objects at all. */
     fun canDeleteOnCamera(): Boolean = connectedCameraSupportsDeletion
+
+    /** Whether the connected camera can be triggered from the host. */
+    fun canRemoteCapture(): Boolean = connectedCameraSupportsRemoteCapture
+
+    /**
+     * Triggers one still capture on the connected camera.
+     *
+     * The vendor profile owns the shutter sequence; a profile without remote capture
+     * support (everything except Sony PC Remote today) returns false without talking to
+     * the camera.
+     */
+    suspend fun remoteCapture(): Boolean = withContext(ioDispatcher) {
+        val camera = stateMutex.withLock { currentCamera } ?: return@withContext false
+        if (!camera.supportsRemoteCapture) {
+            return@withContext false
+        }
+        try {
+            val captured = camera.remoteCapture()
+            diagnosticSink.record(
+                tag = "sync",
+                event = "remote_capture",
+                fields = mapOf("result" to if (captured) "sent" else "rejected")
+            )
+            captured
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Remote capture failed")
+            diagnosticSink.record(
+                tag = "sync",
+                event = "remote_capture",
+                fields = mapOf("result" to "failed"),
+                error = e
+            )
+            false
+        }
+    }
 
     /**
      * Deletes one photo from the camera's storage.
@@ -344,6 +390,7 @@ class UsbPtpConnectionController(
                 currentCamera = camera
                 currentDevice = device
                 connectedCameraSupportsDeletion = camera.supportsObjectDeletion
+                connectedCameraSupportsRemoteCapture = camera.supportsRemoteCapture
                 true
             }
         }
@@ -433,6 +480,8 @@ class UsbPtpConnectionController(
     ) {
         stateMutex.withLock {
             if (currentCamera == null && currentDeviceId == null && pendingPermissionDeviceId == null) {
+                connectedCameraSupportsDeletion = false
+                connectedCameraSupportsRemoteCapture = false
                 if (resetStateAfterDisconnect && _connectionState.value !is UsbPtpConnectionState.Idle) {
                     publishConnectionState(terminalState(targetDeviceId, reason, errorDetail))
                 }
@@ -455,6 +504,7 @@ class UsbPtpConnectionController(
             pendingPermissionDeviceId = null
             syncJob = null
             connectedCameraSupportsDeletion = false
+            connectedCameraSupportsRemoteCapture = false
         }
 
         if (cancelSync) {

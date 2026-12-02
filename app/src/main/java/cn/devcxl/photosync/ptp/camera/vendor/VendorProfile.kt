@@ -1,7 +1,5 @@
 package cn.devcxl.photosync.ptp.camera.vendor
 
-import java.util.Locale
-
 import timber.log.Timber
 
 import cn.devcxl.photosync.ptp.camera.PtpSession
@@ -24,6 +22,33 @@ internal interface VendorProfile {
 
     /** Operation the vendor event channel polls, or null when the camera has none. */
     val eventChannelOperation: Int?
+
+    /**
+     * Whether the sync loop must enumerate storages before it can ingest.
+     *
+     * A Sony body in PC Remote mode hides the card and announces host-bound captures
+     * through a vendor property instead; returning false makes the loop run its event
+     * channel without a storage baseline.
+     */
+    val requiresStorageForIngest: Boolean get() = true
+
+    /** Whether an event-channel failure may fall back to the object-list poll. */
+    val canUseObjectListPoll: Boolean get() = true
+
+    /** Whether the profile can trigger a still capture from the host. */
+    val supportsRemoteCapture: Boolean get() = false
+
+    /**
+     * Triggers one host-side still capture.
+     *
+     * Called with the PTP session lock held, so the capture sequence cannot interleave
+     * with a transfer. Returning false means the camera refused or could not be put into
+     * a still-capture state; the caller surfaces that to the user.
+     */
+    suspend fun remoteCapture(
+        session: PtpSession,
+        diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
+    ): Boolean = false
 
     /**
      * Runs once per session, before any storage is read.
@@ -148,127 +173,5 @@ internal class NikonEventChannel(private val session: PtpSession) : CameraEventC
         }
         val payload = exchange.data ?: return emptyList()
         return NikonEventReader.read(payload)
-    }
-}
-
-/**
- * Sony bodies, which need a 3-parameter SDIO handshake when operating in PC Remote mode.
- *
- * Bodies running in plain MTP mode do not advertise `0x9201` (`SDIOConnect`); sending the
- * vendor opcode blindly can stall newer firmwares, so every step is gated by `DeviceInfo`.
- */
-internal class SonyProfile : VendorProfile {
-    override val name: String = "Sony"
-    override val eventChannelOperation: Int? = null
-
-    override fun onSessionStart(
-        session: PtpSession,
-        deviceInfo: PtpDeviceInfo?,
-        diagnosticSink: PtpDiagnosticSink,
-    ) {
-        if (deviceInfo == null || !deviceInfo.supportsOperation(OP_SDIO_CONNECT)) {
-            val reason = if (deviceInfo == null) "device_info_missing" else "op_9201_unsupported"
-            diagnosticSink.record(
-                tag = "vendor",
-                event = "sony_sdio_skipped",
-                fields = mapOf("profile" to name, "reason" to reason)
-            )
-            Timber.d("Sony SDIO handshake skipped (%s)", reason)
-            return
-        }
-        connect(session, SDIO_MODE_CONNECT, diagnosticSink)
-        connect(session, SDIO_MODE_CONNECT_2, diagnosticSink)
-        if (deviceInfo.supportsOperation(OP_GET_EXTENDED_DEVICE_INFO)) {
-            requestExtendedDeviceInfo(session, diagnosticSink)
-        } else {
-            diagnosticSink.record(
-                tag = "vendor",
-                event = "sony_ext_info_skipped",
-                fields = mapOf("profile" to name, "reason" to "op_9202_unsupported")
-            )
-        }
-        connect(session, SDIO_MODE_ENUMERATED, diagnosticSink)
-    }
-
-    private fun connect(session: PtpSession, mode: Int, diagnosticSink: PtpDiagnosticSink) {
-        runStep(
-            opcode = OP_SDIO_CONNECT,
-            paramsText = "$mode,0,0",
-            diagnosticSink = diagnosticSink,
-        ) {
-            session.transactForData(OP_SDIO_CONNECT, mode, 0, 0)
-        }
-    }
-
-    private fun requestExtendedDeviceInfo(session: PtpSession, diagnosticSink: PtpDiagnosticSink) {
-        runStep(
-            opcode = OP_GET_EXTENDED_DEVICE_INFO,
-            paramsText = "0x%x".format(Locale.US, EXTENDED_INFO_PARAM),
-            diagnosticSink = diagnosticSink,
-        ) {
-            session.transactForData(OP_GET_EXTENDED_DEVICE_INFO, EXTENDED_INFO_PARAM)
-        }
-    }
-
-    private fun runStep(
-        opcode: Int,
-        paramsText: String,
-        diagnosticSink: PtpDiagnosticSink,
-        execute: () -> cn.devcxl.photosync.ptp.camera.PtpDataExchange,
-    ) {
-        val opHex = "0x%04x".format(Locale.US, opcode)
-        try {
-            val exchange = execute()
-            val fields = linkedMapOf<String, Any?>(
-                "profile" to name,
-                "op" to opHex,
-                "params" to paramsText,
-                "code" to "0x%04x".format(Locale.US, exchange.response.code),
-                "ok" to exchange.response.isOk,
-                "data_bytes" to (exchange.data?.size ?: 0),
-            )
-            if (exchange.response.params.isNotEmpty()) {
-                fields["resp_params"] = exchange.response.params.joinToString(",") {
-                    "0x%08x".format(Locale.US, it)
-                }
-            }
-            diagnosticSink.record(tag = "vendor", event = "sony_handshake", fields = fields)
-        } catch (e: PtpTransportException) {
-            recordHandshakeFailure(diagnosticSink, opHex, paramsText, "transport_error", e)
-            throw e
-        } catch (e: PtpException) {
-            recordHandshakeFailure(diagnosticSink, opHex, paramsText, "rejected", e)
-            Timber.d(e, "Sony handshake step %s (%s) rejected", opHex, paramsText)
-        }
-    }
-
-    private fun recordHandshakeFailure(
-        diagnosticSink: PtpDiagnosticSink,
-        opHex: String,
-        paramsText: String,
-        outcome: String,
-        error: PtpException,
-    ) {
-        diagnosticSink.record(
-            tag = "vendor",
-            event = "sony_handshake",
-            fields = linkedMapOf(
-                "profile" to name,
-                "op" to opHex,
-                "params" to paramsText,
-                "outcome" to outcome,
-            ),
-            error = error
-        )
-    }
-
-    companion object {
-        const val OP_SDIO_CONNECT = 0x9201
-        const val OP_GET_EXTENDED_DEVICE_INFO = 0x9202
-
-        private const val EXTENDED_INFO_PARAM = 0xc8
-        private const val SDIO_MODE_CONNECT = 0x01
-        private const val SDIO_MODE_CONNECT_2 = 0x02
-        private const val SDIO_MODE_ENUMERATED = 0x03
     }
 }

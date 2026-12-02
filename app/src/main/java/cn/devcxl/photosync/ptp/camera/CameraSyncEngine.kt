@@ -12,6 +12,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.ptp.camera.vendor.CameraEvent
 import cn.devcxl.photosync.ptp.camera.vendor.CameraEventChannel
 import cn.devcxl.photosync.ptp.camera.vendor.NikonEventReader
+import cn.devcxl.photosync.ptp.camera.vendor.SONY_PC_TRANSFER_HANDLE
 import cn.devcxl.photosync.ptp.diagnostics.IdlePollCoalescer
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
@@ -53,21 +54,36 @@ internal class CameraSyncEngine(
     private val idleCoalescer = IdlePollCoalescer(diagnosticSink)
 
     suspend fun run() {
-        val storages = camera.usableStorageIds()
+        val requiresStorage = camera.profile.requiresStorageForIngest
+        val storages = if (requiresStorage) camera.usableStorageIds() else IntArray(0)
         diagnosticSink.record(
             tag = "sync",
             event = "sync_start",
-            fields = mapOf("profile" to camera.profile.name, "storages" to storages.size)
+            fields = linkedMapOf(
+                "profile" to camera.profile.name,
+                "storages" to storages.size,
+                "ingest" to if (requiresStorage) "card" else "pc_transfer",
+            )
         )
-        if (storages.isEmpty()) {
+        if (storages.isEmpty() && requiresStorage) {
             Timber.w("No usable storage on %s, sync loop not started", camera.modelName)
             return
         }
-
-        camera.handledObjects.replace(establishBaseline(storages))
+        if (storages.isNotEmpty()) {
+            camera.handledObjects.replace(establishBaseline(storages))
+        }
 
         val channel = eventChannelOrNull()
         if (channel == null) {
+            if (storages.isEmpty()) {
+                diagnosticSink.record(
+                    tag = "sync",
+                    event = "trigger_unavailable",
+                    fields = mapOf("profile" to camera.profile.name, "storages" to 0)
+                )
+                Timber.w("No storage and no vendor event channel on %s, sync loop not started", camera.modelName)
+                return
+            }
             diagnosticSink.record(
                 tag = "sync",
                 event = "trigger_selected",
@@ -139,15 +155,18 @@ internal class CameraSyncEngine(
         channel.prepare()
         // The channel only reports objects added while the session is open, so the first
         // pass finds what was shot while the camera was unplugged. Reconnecting opens a new
-        // session and gets the same pass; no timer ever runs one.
-        try {
-            reconcile(storages)
-        } catch (e: PtpTransportException) {
-            throw e
-        } catch (e: PtpException) {
-            // A body that is still committing its last capture answers the enumeration with
-            // a busy code; the events that follow will still arrive.
-            Timber.w(e, "First reconcile failed, continuing on the event channel")
+        // session and gets the same pass; no timer ever runs one. A storage-less channel
+        // (Sony PC transfer) has no card to reconcile against.
+        if (storages.isNotEmpty()) {
+            try {
+                reconcile(storages)
+            } catch (e: PtpTransportException) {
+                throw e
+            } catch (e: PtpException) {
+                // A body that is still committing its last capture answers the enumeration
+                // with a busy code; the events that follow will still arrive.
+                Timber.w(e, "First reconcile failed, continuing on the event channel")
+            }
         }
 
         var pollDelayMs = eventPollFastMs
@@ -160,8 +179,18 @@ internal class CameraSyncEngine(
                 val pollStartNs = System.nanoTime()
                 val outcome = pollEventChannelOnce(channel, consecutiveFailures)
                 if (outcome.fallbackToPoll) {
-                    runPollLoop(storages)
-                    return
+                    if (camera.profile.canUseObjectListPoll) {
+                        runPollLoop(storages)
+                        return
+                    }
+                    // A storage-less channel has no object list to fall back to. Keep
+                    // polling: the camera may recover without losing the session.
+                    diagnosticSink.record(
+                        tag = "sync",
+                        event = "event_fallback_unavailable",
+                        fields = mapOf("channel" to channel.description),
+                        error = null
+                    )
                 }
                 consecutiveFailures = outcome.consecutiveFailures
                 val elapsedMs = ((System.nanoTime() - pollStartNs) / 1_000_000L).coerceAtLeast(0L)
@@ -209,6 +238,14 @@ internal class CameraSyncEngine(
         idleCoalescer.flush("event_error")
         val code = (error as? PtpDeviceException)?.code
         if (code == PtpStatus.OPERATION_NOT_SUPPORTED) {
+            if (!camera.profile.canUseObjectListPoll) {
+                diagnosticSink.record(
+                    tag = "sync",
+                    event = "event_channel_unavailable",
+                    fields = mapOf("code" to "0x%04x".format(Locale.US, code))
+                )
+                throw error
+            }
             diagnosticSink.record(
                 tag = "sync",
                 event = "event_fallback_to_poll",
@@ -319,6 +356,10 @@ internal class CameraSyncEngine(
     // ------------------------------------------------------------------ object poll
 
     private suspend fun runPollLoop(storages: IntArray) {
+        if (storages.isEmpty()) {
+            Timber.w("Object-list poll requested without storages on %s", camera.modelName)
+            return
+        }
         var consecutiveFailures = 0
         try {
             while (currentCoroutineContext().isActive) {
@@ -516,9 +557,10 @@ internal class CameraSyncEngine(
     }
 
     private suspend fun rememberImported(handle: Int, reason: String) {
-        // Nikon's SDRAM placeholder is a reusable constant rather than a unique card handle;
-        // recording it would cause every subsequent SDRAM capture to be skipped.
-        if (handle == NikonEventReader.SDRAM_PLACEHOLDER_HANDLE) {
+        // Nikon's SDRAM placeholder and Sony's PC-transfer handle are reusable constants
+        // rather than unique card handles; recording them would make every later capture
+        // look already imported.
+        if (handle == NikonEventReader.SDRAM_PLACEHOLDER_HANDLE || handle == SONY_PC_TRANSFER_HANDLE) {
             return
         }
         if (camera.handledObjects.add(handle)) {
