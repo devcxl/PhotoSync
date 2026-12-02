@@ -151,6 +151,7 @@ internal fun resolveConnectionErrorLabel(reason: String): Int {
     return when (reason) {
         "permission_denied" -> R.string.camera_error_permission_denied
         "permission_missing_device" -> R.string.camera_error_missing_device
+        "camera_storage_unavailable" -> R.string.camera_error_storage_unavailable
         else -> R.string.camera_error_connect_failed
     }
 }
@@ -209,13 +210,18 @@ internal fun resolveEmptyStateUi(
                     actionEnabled = false
                 )
             } else {
-                val desc = if (state.reason == "permission_denied") {
-                    R.string.empty_error_desc_permission
+                val title = if (state.reason == "camera_storage_unavailable") {
+                    R.string.empty_error_title_storage_unavailable
                 } else {
-                    R.string.empty_error_desc_generic
+                    R.string.empty_error_title
+                }
+                val desc = when (state.reason) {
+                    "permission_denied" -> R.string.empty_error_desc_permission
+                    "camera_storage_unavailable" -> R.string.empty_error_desc_storage_unavailable
+                    else -> R.string.empty_error_desc_generic
                 }
                 EmptyStateUi(
-                    title = R.string.empty_error_title,
+                    title = title,
                     description = desc,
                     actionLabel = R.string.empty_action_retry,
                     actionEnabled = true

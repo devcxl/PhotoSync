@@ -1116,6 +1116,8 @@ class MainActivity : AppCompatActivity() {
                 binding.transferStatusCard.visibility = View.GONE
                 if (state.reason == "permission_denied") {
                     showInlineFeedback(getString(R.string.usb_permission_denied))
+                } else if (state.reason == "camera_storage_unavailable") {
+                    showInlineFeedback(getString(R.string.feedback_storage_unavailable))
                 } else if (previousState !is UsbPtpConnectionState.Error) {
                     showInlineFeedback(getString(resolveConnectionErrorLabel(state.reason)))
                 }

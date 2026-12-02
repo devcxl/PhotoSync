@@ -51,6 +51,7 @@
     <string name="camera_error_permission_denied">Permission denied · Retry</string>
     <string name="camera_error_missing_device">Camera missing · Retry</string>
     <string name="camera_error_connect_failed">Connection failed · Retry</string>
+    <string name="camera_error_storage_unavailable">No camera storage · Retry</string>
     <string name="dialog_disconnect_title">Disconnect camera?</string>
     <string name="dialog_disconnect_message">Disconnecting returns the camera to standalone shooting; reconnect anytime to resume syncing.</string>
     <string name="dialog_disconnect_confirm">Disconnect</string>
@@ -65,6 +66,8 @@
     <string name="empty_error_title">Could not open USB session</string>
     <string name="empty_error_desc_permission">USB permission was not granted; tap below to retry</string>
     <string name="empty_error_desc_generic">Camera may be busy or cable unstable; check and retry</string>
+    <string name="empty_error_title_storage_unavailable">No camera storage in this mode</string>
+    <string name="empty_error_desc_storage_unavailable">Check that a memory card is inserted. Sony cameras do not expose the card in PC Remote mode; switch the USB connection to MTP and retry.</string>
     <string name="empty_action_connect">Connect Camera</string>
     <string name="empty_action_retry">Retry Connection</string>
     <string name="format_raw">RAW</string>
@@ -76,6 +79,7 @@
     <string name="sync_transfer_in_progress">Syncing photo</string>
     <string name="sync_transfer_percent">%1$d%%</string>
     <string name="feedback_camera_disconnected">Camera disconnected</string>
+    <string name="feedback_storage_unavailable">No camera storage: insert a card, or switch Sony cameras to MTP mode</string>
 
     <string name="exported_badge">✓ Exported</string>
     <string name="photo_info_toggle">Info</string>

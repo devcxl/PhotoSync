@@ -32,6 +32,9 @@ object PtpStatus {
     const val OBJECT_WRITE_PROTECTED = 0x200d
     const val STORE_READ_ONLY = 0x200e
     const val ACCESS_DENIED = 0x200f
+
+    /** `GetStorageIDs` found no storage in the camera's current mode. */
+    const val STORE_NOT_AVAILABLE = 0x2013
     const val DEVICE_BUSY = 0x2019
     const val SESSION_ALREADY_OPEN = 0x201e
 
@@ -46,6 +49,7 @@ object PtpStatus {
         OBJECT_WRITE_PROTECTED -> "ObjectWriteProtected"
         STORE_READ_ONLY -> "StoreReadOnly"
         ACCESS_DENIED -> "AccessDenied"
+        STORE_NOT_AVAILABLE -> "StoreNotAvailable"
         DEVICE_BUSY -> "DeviceBusy"
         SESSION_ALREADY_OPEN -> "SessionAlreadyOpen"
         else -> "0x%04x".format(code)

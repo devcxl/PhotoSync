@@ -36,6 +36,7 @@ import cn.devcxl.photosync.ptp.diagnostics.recordUsbEnumeration
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 import cn.devcxl.photosync.ptp.protocol.PtpException
+import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
 
 /**
  * Owns the USB PTP session: detects attached cameras, connects, disconnects, and hands the
@@ -391,7 +392,15 @@ class UsbPtpConnectionController(
             }
             // The session is over either way: a loop that died leaves a camera that looks
             // connected but will never import anything, which is worse than saying so.
-            failure?.let { releaseAfterSyncFailure(camera) }
+            failure?.let {
+                diagnosticSink.record(
+                    tag = "sync",
+                    event = "sync_loop_failed",
+                    fields = mapOf("profile" to camera.profile.name, "model" to camera.modelName),
+                    error = it
+                )
+                releaseAfterSyncFailure(camera, it)
+            }
         }
     }
 
@@ -400,12 +409,18 @@ class UsbPtpConnectionController(
      *
      * Runs from the loop's own coroutine, so it must not cancel the job it is running in:
      * the cancellation would abort the USB teardown itself.
+     *
+     * A camera that is simply in a mode without storage (Sony PC Remote) is reported as a
+     * mode mismatch instead of a generic sync failure: reconnecting cannot fix it, and the
+     * UI needs to tell the user which mode switch is required.
      */
-    private suspend fun releaseAfterSyncFailure(camera: PtpCamera) {
+    private suspend fun releaseAfterSyncFailure(camera: PtpCamera, failure: Exception) {
+        val storageUnavailable = failure as? PtpStorageUnavailableException
         disconnectInternal(
-            reason = "sync_failed",
+            reason = if (storageUnavailable != null) "camera_storage_unavailable" else "sync_failed",
             targetDeviceId = camera.usbDevice?.toUsbPtpDeviceId(),
             cancelSync = false,
+            errorDetail = storageUnavailable?.message,
         )
     }
 
@@ -414,11 +429,12 @@ class UsbPtpConnectionController(
         targetDeviceId: UsbPtpDeviceId?,
         resetStateAfterDisconnect: Boolean = true,
         cancelSync: Boolean = true,
+        errorDetail: String? = null,
     ) {
         stateMutex.withLock {
             if (currentCamera == null && currentDeviceId == null && pendingPermissionDeviceId == null) {
                 if (resetStateAfterDisconnect && _connectionState.value !is UsbPtpConnectionState.Idle) {
-                    publishConnectionState(UsbPtpConnectionState.Disconnected(targetDeviceId, reason))
+                    publishConnectionState(terminalState(targetDeviceId, reason, errorDetail))
                 }
                 return
             }
@@ -453,9 +469,20 @@ class UsbPtpConnectionController(
         }
 
         if (resetStateAfterDisconnect) {
-            publishConnectionState(UsbPtpConnectionState.Disconnected(deviceToDisconnect, reason))
+            publishConnectionState(terminalState(deviceToDisconnect, reason, errorDetail))
         }
     }
+
+    private fun terminalState(
+        device: UsbPtpDeviceId?,
+        reason: String,
+        errorDetail: String?,
+    ): UsbPtpConnectionState =
+        if (errorDetail != null) {
+            UsbPtpConnectionState.Error(device, reason, errorDetail)
+        } else {
+            UsbPtpConnectionState.Disconnected(device, reason)
+        }
 
     private fun publishConnectionState(state: UsbPtpConnectionState) {
         _connectionState.value = state

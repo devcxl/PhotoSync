@@ -13,6 +13,16 @@ class PtpDeviceException(
 ) : PtpException("$message (${PtpStatus.describe(code)})")
 
 /**
+ * The camera reports that its storage is not available in the current mode.
+ *
+ * `GetStorageIDs` answers [PtpStatus.STORE_NOT_AVAILABLE] when a body hides the card
+ * (Sony PC Remote is the common case) or when no card is inserted. The session itself
+ * is healthy, so this is kept distinct from a broken link: the caller can explain the
+ * mode mismatch instead of reconnecting in a loop.
+ */
+class PtpStorageUnavailableException(message: String) : PtpException(message)
+
+/**
  * `OpenSession` could not be established.
  *
  * Carries the response code so the caller can tell "busy, try later" from

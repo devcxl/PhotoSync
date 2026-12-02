@@ -16,6 +16,7 @@ import cn.devcxl.photosync.ptp.camera.CameraSyncEngine
 import cn.devcxl.photosync.ptp.camera.PtpCamera
 import cn.devcxl.photosync.ptp.camera.vendor.CameraEvent
 import cn.devcxl.photosync.ptp.camera.vendor.CameraEventChannel
+import cn.devcxl.photosync.ptp.camera.vendor.GenericProfile
 import cn.devcxl.photosync.ptp.camera.vendor.VendorProfile
 import cn.devcxl.photosync.ptp.protocol.PtpByteWriter
 import cn.devcxl.photosync.ptp.protocol.PtpContainer
@@ -23,6 +24,7 @@ import cn.devcxl.photosync.ptp.protocol.PtpContainerHeader
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceException
 import cn.devcxl.photosync.ptp.protocol.PtpOp
 import cn.devcxl.photosync.ptp.protocol.PtpStatus
+import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
 import cn.devcxl.photosync.ptp.transport.PtpBody
 import cn.devcxl.photosync.ptp.transport.PtpTransport
 
@@ -210,12 +212,64 @@ class SyncEngineDiagnosticsTest {
         assertFalse("Filename stem must never leak on abort", ptpLog.contains("CLIENT_RAW_01"))
     }
 
+    @Test
+    fun shouldReportStorageUnavailable_whenGetStorageIdsReturnsStoreNotAvailable() = runBlocking {
+        val logDir = tempFolder.newFolder("storage_unavailable_logs")
+        val saltStore = InMemoryDiagnosticSaltStore("storage-unavailable-salt")
+        val store = RollingPtpDiagnosticStore(
+            directory = logDir,
+            saltStore = saltStore,
+            writerDispatcher = Dispatchers.Unconfined
+        )
+        val transport = SyncFakeTransport(
+            storageVolumeLabel = "unused",
+            storageDescription = "unused",
+            objectFilename = "unused.jpg",
+            objectPayload = ByteArray(0),
+            storageIdsStatusCode = PtpStatus.STORE_NOT_AVAILABLE
+        )
+        val camera = PtpCamera.connectWithTransport(
+            usbDevice = null,
+            transport = transport,
+            profile = GenericProfile,
+            ioDispatcher = Dispatchers.Unconfined,
+            settleDelaysMs = longArrayOf(0L),
+            diagnosticSink = store
+        )
+        camera.openSession()
+
+        val failure = try {
+            CameraSyncEngine(
+                camera = camera,
+                downloadDirectory = { null },
+                transferListener = null,
+                downloadedListener = null,
+            ).run()
+            null
+        } catch (error: PtpStorageUnavailableException) {
+            error
+        } finally {
+            camera.close()
+        }
+
+        assertTrue("GetStorageIDs StoreNotAvailable must surface the dedicated exception", failure != null)
+        assertTrue(
+            "Exception must name the PTP status",
+            failure?.message.orEmpty().contains("StoreNotAvailable")
+        )
+        val ptpLog = store.readMergedLog().orEmpty()
+        assertTrue("storage_unavailable must be recorded: $ptpLog", ptpLog.contains("storage_unavailable"))
+        assertTrue("StoreNotAvailable code must be recorded: $ptpLog", ptpLog.contains("code=0x2013"))
+        assertTrue("Profile must be recorded: $ptpLog", ptpLog.contains("profile=\"PTP standard\""))
+    }
+
     private class SyncFakeTransport(
         private val storageVolumeLabel: String,
         private val storageDescription: String,
         private val objectFilename: String,
         private val objectPayload: ByteArray,
-        private val failStreamAfterBytes: Int? = null
+        private val failStreamAfterBytes: Int? = null,
+        private val storageIdsStatusCode: Int = PtpStatus.OK
     ) : PtpTransport {
 
         private val headers = ArrayDeque<PtpContainerHeader>()
@@ -231,8 +285,12 @@ class SyncEngineDiagnosticsTest {
                     enqueueResponse(PtpStatus.OK, header.transactionId)
 
                 PtpOp.GET_STORAGE_IDS -> {
-                    val data = PtpByteWriter().u32(1).u32(0x0001_0001).build()
-                    enqueueDataAndOk(PtpOp.GET_STORAGE_IDS, header.transactionId, data)
+                    if (storageIdsStatusCode == PtpStatus.OK) {
+                        val data = PtpByteWriter().u32(1).u32(0x0001_0001).build()
+                        enqueueDataAndOk(PtpOp.GET_STORAGE_IDS, header.transactionId, data)
+                    } else {
+                        enqueueResponse(storageIdsStatusCode, header.transactionId)
+                    }
                 }
 
                 PtpOp.GET_STORAGE_INFO -> {

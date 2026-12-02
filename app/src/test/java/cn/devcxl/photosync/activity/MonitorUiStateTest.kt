@@ -153,6 +153,25 @@ class MonitorUiStateTest {
     }
 
     @Test
+    fun shouldShowStorageGuidance_whenCameraReportsNoStorage() {
+        val pill = resolveConnectPillUi(
+            UsbPtpConnectionState.Error(camera, "camera_storage_unavailable"),
+            cameraPresent = true
+        )
+        val empty = resolveEmptyStateUi(
+            UsbPtpConnectionState.Error(camera, "camera_storage_unavailable"),
+            cameraPresent = true
+        )
+
+        assertEquals(R.string.camera_error_storage_unavailable, pill.label)
+        assertEquals(ConnectPillVisualState.ERROR, pill.visualState)
+        assertEquals(R.string.empty_error_title_storage_unavailable, empty.title)
+        assertEquals(R.string.empty_error_desc_storage_unavailable, empty.description)
+        assertEquals(R.string.empty_action_retry, empty.actionLabel)
+        assertTrue(empty.actionEnabled)
+    }
+
+    @Test
     fun shouldFormatCounterClamped_whenIndexAndTotalProvided() {
         assertEquals("", formatPhotoCounter(0, 0))
         assertEquals("1 / 12", formatPhotoCounter(0, 12))

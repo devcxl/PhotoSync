@@ -19,7 +19,9 @@ import cn.devcxl.photosync.ptp.protocol.PtpOp
 import cn.devcxl.photosync.ptp.protocol.PtpProtocolException
 import cn.devcxl.photosync.ptp.protocol.PtpResponsePacket
 import cn.devcxl.photosync.ptp.protocol.PtpSessionException
+import cn.devcxl.photosync.ptp.protocol.PtpStatus
 import cn.devcxl.photosync.ptp.protocol.PtpStorageInfo
+import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
 import cn.devcxl.photosync.ptp.transport.PtpTransport
 import cn.devcxl.photosync.ptp.transport.UsbPtpTransport
@@ -416,6 +418,20 @@ internal class PtpCamera private constructor(
 
     private fun readStorageIds(): IntArray {
         val exchange = session.transactForData(PtpOp.GET_STORAGE_IDS)
+        if (exchange.response.code == PtpStatus.STORE_NOT_AVAILABLE) {
+            diagnosticSink.record(
+                tag = "sync",
+                event = "storage_unavailable",
+                fields = linkedMapOf(
+                    "profile" to profile.name,
+                    "model" to modelName,
+                    "code" to "0x%04x".format(Locale.US, exchange.response.code),
+                )
+            )
+            throw PtpStorageUnavailableException(
+                "GetStorageIDs reported no storage (${PtpStatus.describe(exchange.response.code)})"
+            )
+        }
         requireOk(exchange.response, "GetStorageIDs")
         return PtpByteReader(requireData(exchange, "GetStorageIDs")).u32Array()
     }
