@@ -183,6 +183,7 @@ class MainActivity : AppCompatActivity() {
     private var restoredLastViewedPhoto: Boolean = false
 
     private var connectionState: UsbPtpConnectionState = UsbPtpConnectionState.Idle
+    private var remoteCaptureInFlight = false
     private var cameraPresent: Boolean = false
     private var userImmersive: Boolean = false
     private var currentPageZoomed: Boolean = false
@@ -772,6 +773,7 @@ class MainActivity : AppCompatActivity() {
                         renderUsbConnectionState(state, lastState)
                         lastState = state
                         renderConnectButton()
+                        renderRemoteShutter()
                         renderEmptyState()
                         renderInfoDrawer()
                     }
@@ -780,10 +782,44 @@ class MainActivity : AppCompatActivity() {
                     connectionController.availableCameras.collect { cameras ->
                         cameraPresent = cameras.isNotEmpty()
                         renderConnectButton()
+                        renderRemoteShutter()
                         renderEmptyState()
                     }
                 }
             }
+        }
+    }
+
+    private fun renderRemoteShutter() {
+        val available = connectionState is UsbPtpConnectionState.Connected &&
+            connectionController.canRemoteCapture()
+        binding.remoteShutterButton.visibility = if (available) View.VISIBLE else View.GONE
+        binding.remoteShutterButton.isEnabled = available && !remoteCaptureInFlight
+        binding.remoteShutterButton.alpha = if (binding.remoteShutterButton.isEnabled) 1.0f else 0.5f
+    }
+
+    private fun triggerRemoteCapture() {
+        if (remoteCaptureInFlight) return
+        if (connectionState !is UsbPtpConnectionState.Connected) return
+        if (!connectionController.canRemoteCapture()) return
+        remoteCaptureInFlight = true
+        renderRemoteShutter()
+        renderEmptyState()
+        lifecycleScope.launch {
+            val captured = connectionController.remoteCapture()
+            remoteCaptureInFlight = false
+            if (isDestroyed) return@launch
+            renderRemoteShutter()
+            renderEmptyState()
+            showInlineFeedback(
+                getString(
+                    if (captured) {
+                        R.string.feedback_remote_capture_sent
+                    } else {
+                        R.string.feedback_remote_capture_failed
+                    }
+                )
+            )
         }
     }
 
@@ -808,12 +844,14 @@ class MainActivity : AppCompatActivity() {
         binding.emptyStateContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
         if (!isEmpty) return
 
-        val ui = resolveEmptyStateUi(connectionState, cameraPresent)
+        val remoteCaptureAvailable = connectionState is UsbPtpConnectionState.Connected &&
+            connectionController.canRemoteCapture()
+        val ui = resolveEmptyStateUi(connectionState, cameraPresent, remoteCaptureAvailable)
         binding.emptyTitleText.setText(ui.title)
         binding.emptyDescText.setText(ui.description)
         if (ui.actionLabel != null) {
             binding.emptyActionButton.setText(ui.actionLabel)
-            binding.emptyActionButton.isEnabled = ui.actionEnabled
+            binding.emptyActionButton.isEnabled = ui.actionEnabled && !remoteCaptureInFlight
             binding.emptyActionButton.visibility = View.VISIBLE
         } else {
             binding.emptyActionButton.visibility = View.GONE
@@ -833,6 +871,7 @@ class MainActivity : AppCompatActivity() {
         binding.deleteButton.isEnabled = hasPhotos
         binding.deleteButton.alpha = if (hasPhotos) 1.0f else 0.35f
         renderEmptyState()
+        renderRemoteShutter()
 
         if (!hasPhotos) {
             infoDrawerOpen = false
@@ -993,8 +1032,15 @@ class MainActivity : AppCompatActivity() {
         }
         binding.connectButton.setOnClickListener { onConnectButtonClick() }
         binding.emptyActionButton.setOnClickListener {
-            connectionController.connectToAvailableCamera()
+            if (connectionState is UsbPtpConnectionState.Connected &&
+                connectionController.canRemoteCapture()
+            ) {
+                triggerRemoteCapture()
+            } else {
+                connectionController.connectToAvailableCamera()
+            }
         }
+        binding.remoteShutterButton.setOnClickListener { triggerRemoteCapture() }
         binding.infoToggleButton.setOnClickListener {
             infoDrawerOpen = !infoDrawerOpen
             updateInfoToggleAppearance()

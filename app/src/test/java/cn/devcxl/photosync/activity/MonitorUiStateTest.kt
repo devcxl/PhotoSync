@@ -172,6 +172,19 @@ class MonitorUiStateTest {
     }
 
     @Test
+    fun shouldOfferRemoteCapture_whenConnectedAndProfileSupportsIt() {
+        val empty = resolveEmptyStateUi(
+            UsbPtpConnectionState.Connected(camera),
+            cameraPresent = true,
+            remoteCaptureAvailable = true
+        )
+
+        assertEquals(R.string.empty_connected_title, empty.title)
+        assertEquals(R.string.empty_action_capture, empty.actionLabel)
+        assertTrue(empty.actionEnabled)
+    }
+
+    @Test
     fun shouldFormatCounterClamped_whenIndexAndTotalProvided() {
         assertEquals("", formatPhotoCounter(0, 0))
         assertEquals("1 / 12", formatPhotoCounter(0, 12))

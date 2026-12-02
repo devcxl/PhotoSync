@@ -184,14 +184,15 @@ internal fun resolveConnectPillAction(
  */
 internal fun resolveEmptyStateUi(
     state: UsbPtpConnectionState,
-    cameraPresent: Boolean
+    cameraPresent: Boolean,
+    remoteCaptureAvailable: Boolean = false
 ): EmptyStateUi {
     return when (state) {
         is UsbPtpConnectionState.Connected -> EmptyStateUi(
             title = R.string.empty_connected_title,
             description = R.string.empty_connected_desc,
-            actionLabel = null,
-            actionEnabled = false
+            actionLabel = if (remoteCaptureAvailable) R.string.empty_action_capture else null,
+            actionEnabled = remoteCaptureAvailable
         )
         is UsbPtpConnectionState.PermissionRequested,
         is UsbPtpConnectionState.Connecting,

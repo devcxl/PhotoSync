@@ -70,6 +70,10 @@
     <string name="empty_error_desc_storage_unavailable">Check that a memory card is inserted. Sony cameras do not expose the card in PC Remote mode; switch the USB connection to MTP and retry.</string>
     <string name="empty_action_connect">Connect Camera</string>
     <string name="empty_action_retry">Retry Connection</string>
+    <string name="empty_action_capture">Remote Shutter</string>
+    <string name="remote_shutter">Remote shutter</string>
+    <string name="feedback_remote_capture_sent">Shutter released</string>
+    <string name="feedback_remote_capture_failed">Remote shutter failed; check the camera mode</string>
     <string name="format_raw">RAW</string>
     <string name="format_jpeg">JPEG</string>
 
