@@ -18,7 +18,7 @@ plugins {
 // the offline resolver fails fast with "Unable to locate dependency".
 def robolectricAndroidAllVersions = [
         24: '7.0.0_r1-robolectric-r1-i7',
-        35: '15-robolectric-13954326-i7',
+        35: '15-robolectric-14663667-2-i7',
 ]
 def robolectricAndroidAllDir = layout.buildDirectory.dir('robolectric-android-all')
 
