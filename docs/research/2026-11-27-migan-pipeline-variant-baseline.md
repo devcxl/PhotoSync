@@ -2,8 +2,8 @@
 
 - 状态：桌面相对行为基线已实测；真机金标**待补测**
 - 日期：2026-11-27（记录上游 pipeline 变体与旧 generator 导出的关系；2026-11-28 随 E1 落库）
-- 关联规范：`.scratch/ai-usability/spec.md` §2.2、§2.3、§6、§7.3、§10、§12
-- 关联工单：`.scratch/ai-usability/issues/03-e1-migan-pipeline-variant.md`
+- 关联规范：`docs/dev/plans/archive/ai-usability/spec.md` §2.2、§2.3、§6、§7.3、§10、§12
+- 关联工单：`docs/dev/plans/archive/ai-usability/issues/03-e1-migan-pipeline-variant-and-tile-granularity.md`
 - 关联 ADR：[0011 — MI-GAN pipeline 变体接入与 tile 粒度补丁](../adr/0011-migan-pipeline-variant-and-tile-patch.md)
 
 > 本文的数值全部来自本机桌面实测（Linux x86_64 / ONNX Runtime 1.32.0 / CPU 2 线程），只用于

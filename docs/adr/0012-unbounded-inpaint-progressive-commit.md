@@ -3,7 +3,7 @@
 - 状态：已采纳
 - 日期：2026-11-29
 - 影响范围：`:editor/domain`（`InpaintBatchPlanner`、`InpaintTileEta`、`InpaintProgressiveCommit`）、`:editor/ui`（`EditorInpaintController`、`InpaintBrushController`、`InpaintProgressiveRunner`、`InpaintPanelView`）
-- 上位规范：`.scratch/ai-usability/spec.md` §7、§10、§12（决策 #3）
+- 上位规范：`docs/dev/plans/archive/ai-usability/spec.md` §7、§10、§12（决策 #3）
 
 ## 背景
 
@@ -103,6 +103,6 @@ E1 已经把消除补丁改成"一个 tile = 一个 patch"，内存上界与涂�
 
 ## 参考
 
-- `.scratch/ai-usability/spec.md` §2.4、§6.3、§7、§10、§11.1、§12 #3
+- `docs/dev/plans/archive/ai-usability/spec.md` §2.4、§6.3、§7、§10、§11.1、§12 #3
 - `docs/adr/0011-migan-pipeline-variant-and-tile-patch.md`
 - `docs/research/2026-11-26-p0-ai-foundation-gate-record.md`（真机单 tile 实测 1,115–1,259 ms）

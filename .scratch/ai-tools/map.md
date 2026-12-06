@@ -10,7 +10,7 @@ Labels: wayfinder:map
 
 - **领域**：Android 相机伴侣与非破坏性图像编辑器（`:app` + `:editor` + `:libraw`；`minSdk 24` / `compileSdk 36`，GLES 3.0 离屏 Pass A–D + `BakeExporter` 列带分块导出，XML + ViewBinding，无 Jetpack Compose）。
 - **必读材料与 Skill**：
-  - 既有编辑器基线规范与 ADR：`.scratch/image-editor/spec.md`、`docs/adr/0007-libjpeg-turbo-and-column-band-bake.md`、`docs/adr/0008-mediapipe-portrait-mls-and-dual-skin-mask.md`、`docs/adr/0009-tethered-darkroom-presets-and-batch-bake.md`
+  - 既有编辑器基线规范与 ADR：`docs/dev/plans/archive/image-editor/spec.md`、`docs/adr/0007-libjpeg-turbo-and-column-band-bake.md`、`docs/adr/0008-mediapipe-portrait-mls-and-dual-skin-mask.md`、`docs/adr/0009-tethered-darkroom-presets-and-batch-bake.md`
   - 领域词汇表：`CONTEXT.md`
   - 现有模型下载器与滤波基建：`editor/src/main/java/cn/devcxl/photosync/editor/vision/ModelDownloadManager.kt`、`editor/src/main/java/cn/devcxl/photosync/editor/domain/GuidedFilter.kt`
   - 推进工单时按类型查阅 Skill：`grilling` + `domain-modeling`（默认决策工单）、`research`（事实调研）、`prototype` + `frontend-design`（交互原型）、`security-audit`（P4 密钥与隐私边界）。

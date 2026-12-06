@@ -1,7 +1,7 @@
 # NDK libjpeg-turbo 流式编码与 ExifInterface FileDescriptor 写回
 
 **日期**: 2026-11-22
-**状态**: 调研（对应工单 `.scratch/image-editor/issues/02-libjpeg-turbo-streaming-and-exif-writeback.md`）
+**状态**: 调研（对应工单 `docs/dev/plans/archive/image-editor/wayfinder/02-libjpeg-turbo-streaming-and-exif-writeback.md`）
 **范围**: `:libraw` 原生构建体系下的 `libjpeg-turbo` 集成、`jpeg_write_scanlines` 的分块几何与内存契约、`androidx.exifinterface` 在 API 24–28 / 29+ 两条落盘路径上的写回机制与 RAW 元数据映射。不设计 UI、不落地生产代码。
 
 > 引用约定：外部来源一律给「文件:行号」或条款号，且以**上游仓库源码**为准（libjpeg-turbo 3.2.2 `main` @ `093bc6c`，androidx `ExifInterface` 1.4.2 发布源码，AOSP `main`，OpenGL ES 3.0.6 规范）。仓库内引用统一 `path:line`。二手来源不参与结论推导，仅在文末单列。
@@ -694,7 +694,7 @@ JNI 侧（C++）必须遵守的不变量：
 
 ---
 
-## 6. 给 `.scratch/image-editor/spec.md` 的决策输入
+## 6. 给 `docs/dev/plans/archive/image-editor/spec.md` 的决策输入
 
 1. **构建体系**：`:libraw` 增加 `third_party/libjpeg-turbo` submodule（钉 3.2.2 tag）+ `ExternalProject_Add`；`raw_wrapper` 链接 `jpeg_static` 并加 `-Wl,--exclude-libs,ALL`。CMake 版本无需升级（`3.22.1` 满足上游 `3.15...3.28`）。
 2. **编码参数**：`JCS_EXT_RGBX` + `quality` 可配置（默认 92）+ 4:2:0（质量 ≥95 时切 4:4:4）+ `optimize_coding=FALSE` + `JDCT_ISLOW`。

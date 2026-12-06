@@ -1,7 +1,7 @@
 # MediaPipe 人像模型：体积、许可证与 GitHub APK/AAB 双渠道分发事实调研
 
 - 日期：2026-11-22
-- 关联工单：[MediaPipe 人像模型体积、许可证与 GitHub APK/AAB 双渠道分发事实调研](../../.scratch/image-editor/issues/01-mediapipe-model-packaging-and-distribution.md)
+- 关联工单：[MediaPipe 人像模型体积、许可证与 GitHub APK/AAB 双渠道分发事实调研](../dev/plans/archive/image-editor/wayfinder/01-mediapipe-model-packaging-and-distribution.md)
 - 上游基线：`docs/research/2026-11-21-image-editor-pipeline.md` §4.5
 - 被测版本：`com.google.mediapipe:tasks-vision:1.2.3`（Google Maven `latest`，元数据 `lastUpdated=20261111232110`）
 - 实测环境：Linux x86_64、Gradle 8.13、AGP 8.12.0、compileSdk 36、minSdk 24、JDK 17、R8（`proguard-android-optimize.txt`）

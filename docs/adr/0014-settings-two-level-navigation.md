@@ -3,7 +3,7 @@
 - 状态：已采纳
 - 日期：2026-11-29
 - 影响范围：`:app/activity`（`SettingsActivity`、`SettingsCategory`、`SettingsCategoryActivity`、`SettingsSection` 及 5 个 section、`SettingsStorageSection`、`SettingsDiagnosticsSection`）、`:app/res/layout`（`activity_settings`、`item_settings_category`、`activity_settings_category`、`settings_group_{tether,editor,ai,storage,about}`）、`:app/res/values{,-en}/strings_settings.xml`、`AndroidManifest.xml`
-- 上位规范：`.scratch/settings-nav-and-raw-denoise/spec.md` §1.1、§5、§10.1 N1、§11.1 #1–#4
+- 上位规范：`docs/dev/plans/archive/settings-nav-and-raw-denoise/spec.md` §1.1、§5、§10.1 N1、§11.1 #1–#4
 - 前序决策：`docs/adr/0010-unified-settings-store-and-entry.md`（6 个用户意图分组、键互斥、统一入口）
 
 ## 背景
@@ -161,6 +161,6 @@ internal interface SettingsSection {
 
 ## 参考
 
-- `.scratch/settings-nav-and-raw-denoise/spec.md` §1.1、§4（`SettingsCategory` 词条）、§5、§11.1 #1–#4、§12
-- `.scratch/settings-nav-and-raw-denoise/issues/01-n1-settings-two-level-navigation.md`
+- `docs/dev/plans/archive/settings-nav-and-raw-denoise/spec.md` §1.1、§4（`SettingsCategory` 词条）、§5、§11.1 #1–#4、§12
+- `docs/dev/plans/archive/settings-nav-and-raw-denoise/issues/01-n1-settings-two-level-navigation.md`
 - `docs/adr/0010-unified-settings-store-and-entry.md`

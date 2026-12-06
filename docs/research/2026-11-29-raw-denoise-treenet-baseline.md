@@ -2,8 +2,8 @@
 
 - 状态：**桌面基线已实测**；真机（ARM64）金标**待补测**（§8）
 - 日期：2026-11-29
-- 关联规范：`.scratch/settings-nav-and-raw-denoise/spec.md` §2、§6、§7.2、§9、§10
-- 关联工单：`.scratch/settings-nav-and-raw-denoise/issues/02-r1-treenet-light-distribution-and-denoise-engine.md`
+- 关联规范：`docs/dev/plans/archive/settings-nav-and-raw-denoise/spec.md` §2、§6、§7.2、§9、§10
+- 关联工单：`docs/dev/plans/archive/settings-nav-and-raw-denoise/issues/02-r1-treenet-light-distribution-and-denoise-engine.md`
 - 现场证据：`/tmp/opencode/raw-denoise-bench/`（`REPORT.md`、`probe_results.txt`、`bench_final.jsonl`、`bench2_sizes.jsonl`、`matrix2_sizes.log`、`models/*.onnx`、`opt_light.onnx`）
 
 > **本文所有耗时、内存与 PSNR 都是桌面基线（Linux x86_64 / AMD Ryzen 5 3600 / ONNX Runtime 1.22.0 / CPU 2 线程），不是手机结论。**

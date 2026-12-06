@@ -3,7 +3,7 @@
 - 状态：已采纳
 - 日期：2026-11-29
 - 影响范围：`:editor/vision`（`RawDenoiser`、`RawDenoisePlan`、`RawDenoiseSpec`、`RawDenoiseConditioning`、`RawDenoiseTileCodec`、`RawDenoiseTileWeight`、`HighlightHeadroomGuard`、`Rec2020Matrix`）；`:editor/domain`（`RawDenoiseOps`、`EditValidator`、`EditGraphJsonCodec`、`CopyMask`、`SourceSlicePlanner`）；`:editor/ui`（`EditorRawDenoiseCoordinator`、`RawDenoisePanelBinder`、`EditorPanelController`）；`:editor/render`（`BackgroundPreviewRenderer`、`EditorPreviewSession`）；`:editor/export`（`RawDenoiseBakeStage`、`BakeSourceTextures`、`BakeBandEncoder`、`BakeExporter`）
-- 规格：`.scratch/settings-nav-and-raw-denoise/spec.md` §6.3、§8
+- 规格：`docs/dev/plans/archive/settings-nav-and-raw-denoise/spec.md` §6.3、§8
 - 研究：`docs/research/2026-11-29-raw-denoise-treenet-baseline.md`
 
 ## 背景与目标

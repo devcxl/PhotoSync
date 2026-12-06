@@ -3,7 +3,7 @@
 - 状态：已采纳
 - 日期：2026-11-28
 - 影响范围：`:editor/vision`（`InpaintVariantDetector`、`MiganPipelineRunner`、`MiGanInpainter`、`AiModelCatalog`）、`:editor/domain`（`InpaintCropSpec`、`InpaintCropPlanner`、`InpaintTileWeight`、`InpaintTilePatch`）、`:editor/ui`（`EditorInpaintController` 的最小适配）
-- 上位规范：`.scratch/ai-usability/spec.md` §6、§7.3、§12（决策 #1、#2、#6）
+- 上位规范：`docs/dev/plans/archive/ai-usability/spec.md` §6、§7.3、§12（决策 #1、#2、#6）
 
 ## 背景
 
@@ -107,7 +107,7 @@ patch 的 alpha 互补需专门用例锁定（`InpaintTileWeightTest`、后续 E
 
 ## 参考
 
-- `.scratch/ai-usability/spec.md` §2.2、§2.3、§6、§7.3、§10、§12
+- `docs/dev/plans/archive/ai-usability/spec.md` §2.2、§2.3、§6、§7.3、§10、§12
 - `docs/research/2026-11-26-p0-ai-foundation-gate-record.md` §1.3.2（旧 generator 导出）
 - `docs/research/2026-11-27-migan-pipeline-variant-baseline.md`（pipeline 变体基线）
 - `THIRD_PARTY_NOTICES.md`（MI-GAN 条目）
