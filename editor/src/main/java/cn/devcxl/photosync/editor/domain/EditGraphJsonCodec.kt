@@ -61,6 +61,30 @@ object EditGraphJsonCodec {
      */
     fun decode(json: String): EditGraph? = EditGraphJsonDecoder.decode(json)
 
+    /**
+     * Reads the root `schema` of a serialized document without decoding it.
+     *
+     * The newer-schema guard needs to classify a persisted row *before* it is decoded: decoding
+     * clamps the graph to the current model and the next save re-encodes it, so a document written
+     * by a newer app would lose its unknown fields permanently. This probe builds no [EditGraph] and
+     * runs no [EditValidator] sanitizing — it only parses the root object.
+     *
+     * @param json Serialized `EditGraph` document.
+     * @return The root `schema` value, or `null` when [json] is blank, is not a JSON object, or
+     *   carries no numeric `schema` field.
+     */
+    fun schemaOf(json: String): Int? {
+        if (json.isBlank()) return null
+        val root = try {
+            MiniJsonParser(json).parseValue() as? Map<*, *> ?: return null
+        } catch (_: IllegalArgumentException) {
+            return null
+        } catch (_: IndexOutOfBoundsException) {
+            return null
+        }
+        return (root["schema"] as? Number)?.toInt()
+    }
+
     private fun encodeGeometry(sb: StringBuilder, g: GeometryOps) {
         sb.append("\"geometry\":{")
         sb.append("\"rotate90\":").append(g.rotate90).append(',')

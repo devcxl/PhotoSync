@@ -18,6 +18,8 @@
     <string name="editor_tool_coming_soon">This tool group will be available soon</string>
     <string name="editor_source_missing">Source file missing — reconnect camera to re-sync</string>
     <string name="editor_save_failed">Failed to save edits; check available storage</string>
+    <string name="editor_schema_newer_title">This photo has a newer edit</string>
+    <string name="editor_schema_newer_message">The edits on this photo were saved by a newer version of PhotoSync. This version will not modify them, so nothing from the newer version is lost; please update the app before editing this photo.</string>
     <string name="editor_export">Export</string>
     <string name="editor_exporting">Baking Export</string>
     <string name="editor_exporting_detail">Rendering at full resolution and saving to gallery…</string>
