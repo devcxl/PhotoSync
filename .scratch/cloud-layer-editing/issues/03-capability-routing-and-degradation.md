@@ -1,8 +1,9 @@
 # 按 Provider 能力路由与降级
 
 Type: grilling
-Status: open
-Assignee: unassigned
+Status: resolved
+Assignee: orchestrator
+Claimed: 2026-12-07 (orchestrator，用户确认口径)
 Parent: [PhotoSync 静态照片主体/背景两层云端改图路线地图](../map.md)
 Blocked by:
 - [豆包 Seedream/Seedance、OpenAI 与 Google 官方静态图编辑与分层能力边界调研](01-seedream-seedance-openai-google-static-edit-capability-research.md)
@@ -12,7 +13,7 @@ Blocks:
 
 ## Question
 
-依据 [能力边界调研](01-seedream-seedance-openai-google-static-edit-capability-research.md) 与 [两层契约](02-two-layer-occlusion-and-untouched-layer-contract.md)，锁定「选哪家 Provider、做不到时怎么办」的规则：
+依据 [能力边界调研](01-seedream-seedance-openai-google-static-edit-capability-research.md) 与 [两层契约](02-two-layer-occlusion-and-untouched-layer-contract.md)，锁定「选哪家 Provider、做不到时怎么办」的规则（不得推翻 02 已锁定的固定轮廓、拒绝条件与「不暗中整图」——只在 02 允许的范围内选 Provider 与降级路径）：
 
 1. **能力到行为的映射**：`maskMode = HARD` 走真局部改图；`SOFT`（如 Gemini）走「整图生成 + 按 mask 回贴」并显式提示不保证严格选区；`NONE` 是直接禁用该层入口，还是只允许整图重绘而不宣称分层？每种映射的 UI 提示文案归属哪一层（设置页固定说明 vs 每次请求提示）。
 2. **Provider 选择**：默认选中规则（用户配置顺序 / 上次成功使用 / 手动指定）？同一张照片的主体层与背景层是否允许使用不同 Provider，成本不一致与观感不一致如何取舍？分层选择是否复用既有 `CloudProviderConfigStore` 的默认项，不新增第二套配置存储？
@@ -26,3 +27,55 @@ Blocks:
 - 一张路由表：`层 × Provider 能力 → 行为（真局部 / 回贴 / 禁用）+ 用户可见提示`。
 - 降级流程图（文字版即可）与失败后的可恢复路径；明确列出不做的降级（如「静默整图重绘」）。
 - 需要新增或改动的配置项清单（若确有必要），以及为何不能复用既有配置。
+
+## Answer
+
+标注约定：**[用户]** 为用户原话确认；**[默认]** 为本次为落地而定、可推翻但须回改；**[继承]** 为沿用既有结论（[02 契约](02-two-layer-occlusion-and-untouched-layer-contract.md)、`ai-tools` 的 BYOK 规范与既有 `AI_CLOUD` 行为），不在本工单重议。
+
+### 1. 配置层级
+- **[用户]** 可以配置多个 Provider。
+- **[用户]** 每家 Provider 下可以有多个模型。
+- **[用户]** 每个模型可以提供多种能力。
+- **[默认]** 同一 Provider 下的模型共享该 Provider 的端点与凭据；密钥不按模型复制。
+- **[默认]** 自建 ComfyUI 的模型条目可绑定用户实际导入的 workflow。
+- **[继承]** 沿用既有配置源（`CloudProviderConfigStore` + 既有密钥库），不新增第二套配置存储。
+- **[默认]** 旧的单模型配置映射为该 Provider 下的一个模型。
+
+### 2. 能力与候选
+- **[默认]** 能力集合取：可执行任务、输入/输出形态与上限、掩码语义、安全要求、工作流要求（`ModelCapability`）。
+- **[默认]** 候选按任务、输入输出形态、安全约束、工作流可用性筛选；不按品牌或模型名硬编码。
+- **[默认]** 能力未知的模型**可以保存在设置里**，但**在确认支持该任务之前不得实际用于该任务**。
+- **[用户]** 用户可以手动换模型。
+- **[默认]** 推荐时同 Provider 优先，再列其他 Provider。
+- **[默认]** 手动跨 Provider 仅本次生效，不改变默认。
+
+### 3. 确认与费用
+- **[继承]** 首次云端请求前的隐私与费用告知，以及外发前的 EXIF 清洗管线保持不变。
+- **[继承]** 只有用户确认后才发送照片。
+- **[默认]** 确认单列：端点、模型、将上传的输入（含长边与蒙版分辨率）、本次层数与请求次数、额外请求费用。
+- **[默认]** 联动光照属于额外请求，费用提示在发起该次请求之前出现。
+
+### 4. 失败与越界
+- **[继承]** 超时不自动重试，防重复扣费。
+- **[默认]** 不跨端点、不换模型规避内容审核。
+- **[默认]** 不静默跨 Provider 降级；任何降级或换模型必须对用户可见。
+
+### 5. 掩码语义
+- **[继承]** `HARD` 与 `SOFT` 都走本地固定蒙版回贴；`SOFT` 额外提示不保证严格像素选区。
+- **[默认]** `NONE` 不等于不能编辑，须按任务能力判断；不能完成时禁用入口或给出可操作替代。
+- **[继承]** 缺蒙版、蒙版形状或比例与请求图不匹配时拒绝（与 02 一致）。
+- **[默认]** 「可操作替代」限定为换同 Provider 下的其他模型、换 Provider、收窄诉求；不含静默整图重绘。
+
+### 6. 联动光照
+- **[继承]** 完全遵循 02：单独预览确认、仅光照、失败或拒绝不动已有主体。
+
+### 7. ComfyUI
+- **[默认]** 能力按用户实际导入的工作流声明与校验；不虚构「必须双 mask」之类强制要求，工作流不满足任务即视为不具备该能力。
+
+### 8. 开关与空状态
+- **[继承]** P4 总开关关闭时，分层入口与既有 `AI_CLOUD` 一致地完全隐藏。
+- **[默认]** 未配置任何 Provider：空状态引导去设置页添加，不展示无法执行的入口。
+- **[默认]** 有 Provider 但无满足任务的模型：禁用入口并给出可操作替代。
+
+### 9. 覆盖范围
+- 本工单只定路由与降级，不改 02 契约，不定重开/导出（[04](04-reopen-and-export-acceptance.md)），不展开 UI 布局与实现细节。
