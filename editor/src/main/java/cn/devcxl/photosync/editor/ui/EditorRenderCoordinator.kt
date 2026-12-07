@@ -116,12 +116,23 @@ internal class EditorRenderCoordinator(
      * re-uploading the texture) per step would be pure jank.
      */
     private fun syncCloudLayer(graph: EditGraph) {
-        val layer = graph.cloudLayer
-        val key = layer?.let { "${it.imageRelPath}|${it.sha256}|${it.maskRelPath}|${it.geometryDigest}" }
+        val layers = graph.cloudLayers
+        val key = if (layers.isEmpty()) {
+            null
+        } else {
+            buildString {
+                layers.forEach { layer ->
+                    append(layer.imageRelPath).append('|').append(layer.sha256).append('|')
+                    append(layer.maskRelPath).append('|').append(layer.geometryDigest).append('|')
+                    append(layer.role.wireName).append(';')
+                }
+                if (graph.hasRoleLayers()) append(graph.subject.maskRef)
+            }
+        }
         if (key == stagedCloudKey) return
         stagedCloudKey = key
         cloudJob?.cancel()
-        if (layer == null) {
+        if (key == null) {
             previewSession.applyCloudLayer(null)
             return
         }

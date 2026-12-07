@@ -517,7 +517,7 @@ internal object PreviewCacheWriter {
         width: Int,
         height: Int
     ): LinearCloudLayer? {
-        if (graph.cloudLayer == null || assets == null) return null
+        if (graph.cloudLayers.isEmpty() || assets == null) return null
         return CloudPreviewBlend.prepareLinear(assets, graph, width, height)
     }
 

@@ -177,8 +177,7 @@ class AiAssetStoreTest {
     }
 
     @Test
-    fun shouldCollectEveryReferencedPath_whenListingAGraphsAssetReferences() {
-        val graph = EditGraph(
+    fun shouldCollectEveryReferencedPath_whenListingAGraphsAssetReferences() {        val graph = EditGraph(
             subject = SubjectOps(maskRef = "edits/7/subject_mask_a.png"),
             inpaint = listOf(
                 InpaintPatchRef(
@@ -195,9 +194,11 @@ class AiAssetStoreTest {
                 assetType = SkyAssetType.CUSTOM,
                 assetIdOrRelPath = "edits/7/sky_asset_a.png"
             ),
-            cloudLayer = CloudEditLayerRef(
-                imageRelPath = "edits/7/cloud_layer_a.png",
-                maskRelPath = "edits/7/cloud_mask_a.png"
+            cloudLayers = listOf(
+                CloudEditLayerRef(
+                    imageRelPath = "edits/7/cloud_layer_a.png",
+                    maskRelPath = "edits/7/cloud_mask_a.png"
+                )
             )
         )
 
@@ -215,6 +216,50 @@ class AiAssetStoreTest {
             ),
             store().referencedRelativePaths(graph)
         )
+    }
+
+    @Test
+    fun shouldKeepBothRoleLayerPayloads_whenCollectingAGraphsAssetReferences() {
+        val graph = EditGraph(
+            cloudLayers = listOf(
+                CloudEditLayerRef(
+                    imageRelPath = "edits/7/cloud_layer_bg.png",
+                    maskRelPath = "edits/7/cloud_mask_bg.png",
+                    role = LayerRole.BACKGROUND
+                ),
+                CloudEditLayerRef(
+                    imageRelPath = "edits/7/cloud_layer_fg.png",
+                    maskRelPath = "edits/7/cloud_mask_fg.png",
+                    role = LayerRole.SUBJECT
+                )
+            )
+        )
+
+        assertEquals(
+            setOf(
+                "edits/7/cloud_layer_bg.png",
+                "edits/7/cloud_mask_bg.png",
+                "edits/7/cloud_layer_fg.png",
+                "edits/7/cloud_mask_fg.png"
+            ),
+            store().referencedRelativePaths(graph)
+        )
+    }
+
+    @Test
+    fun shouldKeepTheOtherLayer_whenOneRoleLayerAssetBecomesOrphaned() {
+        val retained = checkNotNull(store().write(7L, AiAssetKind.CLOUD_LAYER, byteArrayOf(1, 1)))
+        val removed = checkNotNull(store().write(7L, AiAssetKind.CLOUD_LAYER, byteArrayOf(2, 2)))
+
+        val report = store().collectOrphanAssets(
+            referencedRelativePathsProvider = { setOf(retained.relativePath) },
+            activePhotoIds = emptySet()
+        )
+
+        assertEquals(1, report.deletedFiles)
+        assertEquals(2L, report.reclaimedBytes)
+        assertArrayEquals(byteArrayOf(1, 1), store().read(retained))
+        assertNull(store().read(removed))
     }
 
     @Test

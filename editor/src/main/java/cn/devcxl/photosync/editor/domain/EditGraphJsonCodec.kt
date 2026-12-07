@@ -48,7 +48,7 @@ object EditGraphJsonCodec {
         sb.append(',')
         encodeSky(sb, clean.sky)
         sb.append(',')
-        encodeCloudLayer(sb, clean.cloudLayer)
+        encodeCloudLayers(sb, clean.cloudLayers)
         sb.append(',')
         encodeRawDenoise(sb, clean.rawDenoise)
         sb.append('}')
@@ -246,19 +246,20 @@ object EditGraphJsonCodec {
         sb.append('}')
     }
 
-    private fun encodeCloudLayer(sb: StringBuilder, layer: CloudEditLayerRef?) {
-        sb.append("\"cloudLayer\":")
-        if (layer == null) {
-            sb.append("null")
-            return
+    private fun encodeCloudLayers(sb: StringBuilder, layers: List<CloudEditLayerRef>) {
+        sb.append("\"cloudLayers\":[")
+        layers.forEachIndexed { index, layer ->
+            if (index > 0) sb.append(',')
+            sb.append("{\"imageRelPath\":").append(quote(layer.imageRelPath)).append(',')
+            sb.append("\"maskRelPath\":").append(layer.maskRelPath?.let(::quote) ?: "null").append(',')
+            sb.append("\"sha256\":").append(quote(layer.sha256)).append(',')
+            sb.append("\"opacity\":").append(layer.opacity).append(',')
+            sb.append("\"featherPx\":").append(fmt(layer.featherPx)).append(',')
+            sb.append("\"geometryDigest\":").append(quote(layer.geometryDigest)).append(',')
+            sb.append("\"providerTag\":").append(quote(layer.providerTag)).append(',')
+            sb.append("\"role\":").append(quote(layer.role.wireName)).append('}')
         }
-        sb.append("{\"imageRelPath\":").append(quote(layer.imageRelPath)).append(',')
-        sb.append("\"maskRelPath\":").append(layer.maskRelPath?.let(::quote) ?: "null").append(',')
-        sb.append("\"sha256\":").append(quote(layer.sha256)).append(',')
-        sb.append("\"opacity\":").append(layer.opacity).append(',')
-        sb.append("\"featherPx\":").append(fmt(layer.featherPx)).append(',')
-        sb.append("\"geometryDigest\":").append(quote(layer.geometryDigest)).append(',')
-        sb.append("\"providerTag\":").append(quote(layer.providerTag)).append('}')
+        sb.append(']')
     }
 
     private fun encodeRawDenoise(sb: StringBuilder, ops: RawDenoiseOps) {

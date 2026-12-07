@@ -2,6 +2,7 @@ package cn.devcxl.photosync.editor.render
 
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.LayerRole
 
 /**
  * Pure derived values of one preview frame.
@@ -43,7 +44,17 @@ internal object EditorRenderStateMath {
      * branch and the texture is never sampled.
      */
     fun cloudLayerOpacity(graph: EditGraph): Float {
-        val layer = graph.cloudLayer ?: return 0.0f
+        if (graph.cloudLayers.isEmpty()) return 0.0f
+        if (graph.hasRoleLayers()) {
+            // The subject/background composite bakes each role's opacity into its own alpha, so the
+            // shader uniform must stay fully open; a framing mismatch closes the branch entirely.
+            if (graph.subject.maskRef.isBlank()) return 0.0f
+            val anyBound = graph.cloudLayers
+                .filter { it.role != LayerRole.UNSPECIFIED }
+                .any { CloudGeometryDigest.matches(it, graph.geometry) }
+            return if (anyBound) 1.0f else 0.0f
+        }
+        val layer = graph.cloudLayers.firstOrNull() ?: return 0.0f
         if (!CloudGeometryDigest.matches(layer, graph.geometry)) return 0.0f
         return layer.opacity.coerceIn(0, 100) / 100.0f
     }

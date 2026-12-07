@@ -24,6 +24,8 @@ import cn.devcxl.photosync.editor.cloud.CloudProviderSource
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.LayerRole
+import cn.devcxl.photosync.editor.domain.LayerTarget
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 
@@ -63,6 +65,7 @@ internal class EditorCloudController(
     private var mode = CloudEditMode.WHOLE_IMAGE
     private var prompt = ""
     private var featherPx = CloudEditCommand.DEFAULT_FEATHER_PX.toInt()
+    private var layerTarget = LayerTarget.SUBJECT
     private var job: Job? = null
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
@@ -119,6 +122,13 @@ internal class EditorCloudController(
             return
         }
         this.mode = mode
+        // Replacing the background is a background-layer edit; the role follows the intent.
+        if (mode == CloudEditMode.SUBJECT_BACKGROUND) layerTarget = LayerTarget.BACKGROUND
+        refresh()
+    }
+
+    override fun onCloudTargetSelected(target: LayerTarget) {
+        layerTarget = target
         refresh()
     }
 
@@ -148,24 +158,29 @@ internal class EditorCloudController(
     }
 
     override fun onCloudOpacityChanged(opacity: Int) {
-        val layer = undoController.currentGraph.cloudLayer ?: return
+        val layer = selectedLayer(undoController.currentGraph) ?: return
         host.onCloudLayerPreviewChanged(layer.copy(opacity = opacity.coerceIn(0, 100)))
     }
 
     override fun onCloudOpacityCommitted(opacity: Int) {
         val graph = undoController.currentGraph
-        val layer = graph.cloudLayer ?: return
+        val layer = selectedLayer(graph) ?: return
         val updated = opacity.coerceIn(0, 100)
         if (layer.opacity == updated) return
-        commit(graph.copy(cloudLayer = layer.copy(opacity = updated)), EditParameterKey.AI_CLOUD)
+        commit(graph.withLayerReplacing(layer.copy(opacity = updated)), EditParameterKey.AI_CLOUD)
     }
 
     override fun onCloudRemoveLayerClicked() {
         val graph = undoController.currentGraph
-        if (graph.cloudLayer == null) return
-        commit(graph.copy(cloudLayer = null), EditParameterKey.AI_CLOUD)
+        val layer = selectedLayer(graph) ?: return
+        val cleared = graph.withoutRole(layer.role)
+        commit(cleared, EditParameterKey.AI_CLOUD)
         host.showToast(R.string.editor_cloud_layer_removed)
     }
+
+    /** The layer the controls act on: the selected role, or the only legacy layer. */
+    private fun selectedLayer(graph: EditGraph) =
+        graph.layerForRole(layerTarget.role) ?: graph.layerForRole(LayerRole.UNSPECIFIED)
 
     private fun startGeneration() {
         job?.cancel()
@@ -202,14 +217,16 @@ internal class EditorCloudController(
         when (outcome) {
             is CloudEditOutcome.Applied -> {
                 val graph = undoController.currentGraph
-                if (!CloudGeometryDigest.matches(outcome.layer, graph.geometry)) {
+                // The selected target decides the persisted role; the other role's layer survives.
+                val committed = outcome.layer.copy(role = layerTarget.role)
+                if (!CloudGeometryDigest.matches(committed, graph.geometry)) {
                     // The user changed framing while the request was in flight; the result no longer
                     // belongs to the current canvas and must not be committed as if it did.
                     Timber.w("Discarding a cloud result produced for a different geometry")
                     host.showToast(R.string.editor_cloud_failed)
                     return
                 }
-                commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
+                commit(graph.withLayerReplacing(committed), EditParameterKey.AI_CLOUD)
                 host.showToast(R.string.editor_cloud_applied)
             }
             is CloudEditOutcome.Failed -> host.showToast(
@@ -233,10 +250,11 @@ internal class EditorCloudController(
     }
 
     private fun currentState(): CloudPanelState {
-        val layer = undoController.currentGraph.cloudLayer
+        val layer = selectedLayer(undoController.currentGraph)
         return CloudPanelState(
             mode = mode,
             prompt = prompt,
+            target = layerTarget,
             hasLayer = layer != null,
             opacity = layer?.opacity ?: 100,
             featherPx = featherPx,

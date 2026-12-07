@@ -19,6 +19,14 @@
         android:gravity="center_vertical"
         android:orientation="horizontal" />
 
+    <LinearLayout
+        android:id="@+id/cloudTargetRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal" />
+
     <EditText
         android:id="@+id/cloudPromptInput"
         android:layout_width="match_parent"

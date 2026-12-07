@@ -184,7 +184,7 @@ object PresetGraphMerger {
      * The liquify grid is referenced from `geometry` but lives outside the graph, so the editor must
      * additionally clear its [LiquifySession] mesh when it applies this reset; the history
      * coordinator records both halves as one undoable step. The external AI payloads referenced by
-     * `subject`, `inpaint` and `cloudLayer` become unreferenced and are reclaimed by the offline
+     * `subject`, `inpaint` and `cloudLayers` become unreferenced and are reclaimed by the offline
      * [AiAssetStore] collector. The RAW-denoise group carries parameters only, so resetting it is
      * just another neutral assignment.
      */
@@ -200,7 +200,7 @@ object PresetGraphMerger {
             subject = SubjectOps(),
             inpaint = emptyList(),
             sky = SkyOps(),
-            cloudLayer = null,
+            cloudLayers = emptyList(),
             rawDenoise = RawDenoiseOps()
         )
     )

@@ -26,7 +26,8 @@ internal object EditGraphJsonDecoder {
             subject = decodeSubject(root.obj("subject")),
             inpaint = decodeInpaint(root.list("inpaint")),
             sky = decodeSky(root.obj("sky")),
-            cloudLayer = decodeCloudLayer(root.obj("cloudLayer")),
+            cloudLayers = decodeCloudLayers(root.list("cloudLayers"))
+                ?: listOfNotNull(decodeCloudLayer(root.obj("cloudLayer"))),
             rawDenoise = decodeRawDenoise(root.obj("rawDenoise"))
         )
         return EditValidator.sanitize(raw)
@@ -281,6 +282,20 @@ internal object EditGraphJsonDecoder {
         )
     }
 
+    /**
+     * Decodes the schema v3 layer set.
+     *
+     * @return The decoded layers, or `null` when the key is absent so the caller can fall back to
+     *   the legacy single `cloudLayer` field. A present but empty array decodes to an empty list.
+     */
+    private fun decodeCloudLayers(list: List<*>?): List<CloudEditLayerRef>? {
+        if (list == null) return null
+        return list.mapNotNull { item ->
+            val m = item as? Map<*, *> ?: return@mapNotNull null
+            decodeCloudLayer(m)
+        }
+    }
+
     private fun decodeCloudLayer(m: Map<*, *>?): CloudEditLayerRef? {
         if (m == null) return null
         val imagePath = m.str("imageRelPath") ?: return null
@@ -291,7 +306,8 @@ internal object EditGraphJsonDecoder {
             opacity = m.int("opacity", 100),
             featherPx = m.float("featherPx", 0.0f),
             geometryDigest = m.str("geometryDigest") ?: "",
-            providerTag = m.str("providerTag") ?: ""
+            providerTag = m.str("providerTag") ?: "",
+            role = LayerRole.fromWireName(m.str("role"))
         )
     }
 

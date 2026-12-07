@@ -5,6 +5,7 @@ import cn.devcxl.photosync.editor.domain.ColorGradingParams
 import cn.devcxl.photosync.editor.domain.ColumnBandTiling
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.GeometryMath
+import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.domain.PassDEffectsParams
 import cn.devcxl.photosync.editor.domain.SourceSliceRect
 import cn.devcxl.photosync.editor.domain.SpatialDetailParams
@@ -71,7 +72,15 @@ internal object BakeFrameFactory {
      * misaligned pixels.
      */
     fun cloudLayerOpacity(graph: EditGraph): Float {
-        val layer = graph.cloudLayer ?: return 0.0f
+        if (graph.cloudLayers.isEmpty()) return 0.0f
+        if (graph.hasRoleLayers()) {
+            if (graph.subject.maskRef.isBlank()) return 0.0f
+            val anyBound = graph.cloudLayers
+                .filter { it.role != LayerRole.UNSPECIFIED }
+                .any { CloudGeometryDigest.matches(it, graph.geometry) }
+            return if (anyBound) 1.0f else 0.0f
+        }
+        val layer = graph.cloudLayers.firstOrNull() ?: return 0.0f
         if (!CloudGeometryDigest.matches(layer, graph.geometry)) return 0.0f
         return layer.opacity.coerceIn(0, 100) / PERCENT_MAX
     }

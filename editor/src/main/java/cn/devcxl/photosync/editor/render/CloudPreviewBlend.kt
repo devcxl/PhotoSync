@@ -22,12 +22,21 @@ internal object CloudPreviewBlend {
 
     /** True when [graph] has a layer that was generated for its current Pass A framing. */
     fun isBound(graph: EditGraph): Boolean {
-        val layer = graph.cloudLayer ?: return false
+        if (graph.hasRoleLayers()) {
+            if (graph.subject.maskRef.isBlank()) return false
+            return graph.cloudLayers
+                .filter { it.role != cn.devcxl.photosync.editor.domain.LayerRole.UNSPECIFIED }
+                .all { CloudGeometryDigest.matches(it, graph.geometry) }
+        }
+        val layer = graph.cloudLayers.firstOrNull() ?: return false
         return CloudGeometryDigest.matches(layer, graph.geometry)
     }
 
     /**
      * Decodes and resamples the layer for a `width x height` frame.
+     *
+     * Explicit subject/background layers are fused through the shared fixed mask by
+     * [CloudLayerSetResolver]; a legacy single layer keeps its own mask and opacity.
      *
      * @param assets Asset store of the photo directory, or `null` to skip the layer entirely.
      */
@@ -37,14 +46,22 @@ internal object CloudPreviewBlend {
         width: Int,
         height: Int
     ): CloudLayerPixels? {
-        val layer = graph.cloudLayer ?: return null
-        if (assets == null) return null
+        val store = assets ?: return null
         if (width <= 0 || height <= 0) return null
+        if (graph.hasRoleLayers()) {
+            val composite = CloudLayerSetResolver(store).resolve(graph, width, height)
+            if (!composite.isComposed) {
+                Timber.w("Preview skips the cloud layer set: %s", composite.status)
+                return null
+            }
+            return composite.pixels
+        }
+        val layer = graph.cloudLayers.firstOrNull() ?: return null
         if (!CloudGeometryDigest.matches(layer, graph.geometry)) {
             Timber.w("Preview skips the cloud layer: geometry digest mismatch")
             return null
         }
-        val blender = CloudLayerBlender(assets)
+        val blender = CloudLayerBlender(store)
         return when (val loaded = blender.prepare(layer, graph.geometry, width, height)) {
             is CloudLayerLoad.Ready -> loaded.pixels
             is CloudLayerLoad.NotApplied -> {

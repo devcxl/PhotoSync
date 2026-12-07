@@ -7,6 +7,8 @@
     <string name="editor_cloud_mode_whole">整图改图</string>
     <string name="editor_cloud_mode_painted">涂抹重绘</string>
     <string name="editor_cloud_mode_background">反选主体换背景</string>
+    <string name="editor_cloud_target_subject">主体层</string>
+    <string name="editor_cloud_target_background">背景层</string>
     <string name="editor_cloud_prompt_hint">例：把外套换成深蓝色风衣，保持现场光影</string>
     <string name="editor_cloud_generate">生成</string>
     <string name="editor_cloud_soft_mask_warning">当前 Gemini 引擎不保证严格像素边界</string>
@@ -25,7 +27,7 @@
 
     <!-- Geometry conflict guard -->
     <string name="editor_cloud_geometry_title">几何修改将影响当前云端图层</string>
-    <string name="editor_cloud_geometry_message">当前照片包含绑定于原裁剪画幅的 CloudEditLayer。继续修改裁剪 / 旋转 / 透视 / 液化需要移除该云端图层。</string>
+    <string name="editor_cloud_geometry_message">当前照片包含绑定于原裁剪画幅的云端图层（主体 / 背景）。继续修改裁剪 / 旋转 / 透视 / 液化时，将逐层校验并只移除与旧画幅不匹配的层，或取消几何改动。</string>
     <string name="editor_cloud_geometry_remove">移除云端层并应用新几何</string>
     <string name="editor_cloud_geometry_cancel">取消几何改动</string>
 
