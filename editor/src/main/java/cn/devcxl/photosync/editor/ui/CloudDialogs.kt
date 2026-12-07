@@ -6,6 +6,7 @@ import androidx.appcompat.app.AlertDialog
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
+import cn.devcxl.photosync.editor.domain.LayerRole
 
 /**
  * Blocking disclosure sheets of the P4 cloud workflow.
@@ -34,21 +35,50 @@ internal object CloudDialogs {
     /**
      * Shows the non-destructive geometry guard when the layer digest no longer matches.
      *
-     * @param onRemoveLayer The user chose to clear the cloud layer and continue.
-     * @param onCancel The user chose to keep the layer; the geometry change must be abandoned.
+     * The sheet names the layers it would drop: a generic "some layers" warning hides the cost of
+     * the change. There is deliberately no "keep one layer" option — when two layers are stale the
+     * remaining one is stale as well, so keeping it would only mislead.
+     *
+     * @param roles Layers whose digest no longer matches the pending framing.
+     * @param onRemoveLayer The user chose to drop exactly those layers and continue.
+     * @param onCancel The user chose to keep the layers; the geometry change must be abandoned.
      */
     fun showGeometryConflict(
         context: Context,
+        roles: List<LayerRole>,
         onRemoveLayer: () -> Unit,
         onCancel: () -> Unit = {}
     ) {
         AlertDialog.Builder(context)
             .setTitle(R.string.editor_cloud_geometry_title)
-            .setMessage(R.string.editor_cloud_geometry_message)
-            .setPositiveButton(R.string.editor_cloud_geometry_remove) { _, _ -> onRemoveLayer() }
+            .setMessage(geometryConflictMessage(context, roles))
+            .setPositiveButton(geometryConflictRemoveLabel(context, roles.size)) { _, _ -> onRemoveLayer() }
             .setNegativeButton(R.string.editor_cloud_geometry_cancel) { _, _ -> onCancel() }
             .setOnCancelListener { onCancel() }
             .show()
+    }
+
+    /** Builds the localized body naming [roles]; kept separate so it can be asserted on the JVM. */
+    internal fun geometryConflictMessage(context: Context, roles: List<LayerRole>): String =
+        context.getString(
+            R.string.editor_cloud_geometry_message,
+            roles.joinToString(context.getString(R.string.editor_cloud_layer_join)) {
+                context.getString(layerLabelRes(it))
+            }
+        )
+
+    /** Positive button of the conflict sheet, with the number of layers it removes. */
+    internal fun geometryConflictRemoveLabel(context: Context, count: Int): String =
+        context.resources.getQuantityString(
+            R.plurals.editor_cloud_geometry_remove_count,
+            count,
+            count
+        )
+
+    private fun layerLabelRes(role: LayerRole): Int = when (role) {
+        LayerRole.SUBJECT -> R.string.editor_cloud_target_subject
+        LayerRole.BACKGROUND -> R.string.editor_cloud_target_background
+        LayerRole.UNSPECIFIED -> R.string.editor_cloud_target_legacy
     }
 
     /**

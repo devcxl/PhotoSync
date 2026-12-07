@@ -492,7 +492,11 @@ class EditorCloudRelightTest {
             onPick: (CloudModelTarget) -> Unit
         ) = Unit
 
-        override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) = Unit
+        override fun showGeometryConflictDialog(
+            roles: List<LayerRole>,
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ) = Unit
 
         override fun showBackgroundCandidateDecision(
             onAcceptBackground: () -> Unit,

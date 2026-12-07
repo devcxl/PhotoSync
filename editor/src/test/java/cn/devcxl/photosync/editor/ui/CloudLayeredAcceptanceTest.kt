@@ -373,7 +373,11 @@ class CloudLayeredAcceptanceTest {
 
         override fun showRelightPreviewDecision(onAccept: () -> Unit, onReject: () -> Unit) = Unit
 
-        override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) = Unit
+        override fun showGeometryConflictDialog(
+            roles: List<LayerRole>,
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ) = Unit
 
         override fun onGraphCommitted(graph: EditGraph) = Unit
 

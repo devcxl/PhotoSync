@@ -65,6 +65,7 @@ internal class CloudGeometryGuard(
         pendingKey = parameterKey
         pendingMismatched = mismatched
         host().showGeometryConflictDialog(
+            roles = pendingMismatched.map { it.role }.distinct(),
             onRemoveLayer = { resolve() },
             onCancel = { cancel() }
         )

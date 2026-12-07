@@ -26,6 +26,7 @@ import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.GeometryOps
+import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
@@ -207,7 +208,11 @@ class CloudEditCommandFactoryTest {
             onPick: (CloudModelTarget) -> Unit
         ) = Unit
 
-        override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) = Unit
+        override fun showGeometryConflictDialog(
+            roles: List<LayerRole>,
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ) = Unit
 
         override fun showBackgroundCandidateDecision(
             onAcceptBackground: () -> Unit,

@@ -122,8 +122,17 @@ internal class EditorCloudHostBridge(
         CloudModelPickerDialog.show(context, options, current, onPick)
     }
 
-    override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) {
-        CloudDialogs.showGeometryConflict(context, onRemoveLayer = onRemoveLayer, onCancel = onCancel)
+    override fun showGeometryConflictDialog(
+        roles: List<LayerRole>,
+        onRemoveLayer: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        CloudDialogs.showGeometryConflict(
+            context,
+            roles = roles,
+            onRemoveLayer = onRemoveLayer,
+            onCancel = onCancel
+        )
     }
 
     override fun showBackgroundCandidateDecision(

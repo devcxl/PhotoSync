@@ -383,6 +383,11 @@ class EditorCloudControllerTest {
 
         host.conflictCallbacks.single().invoke()
 
+        assertEquals(
+            "the sheet must name exactly the stale layer",
+            listOf(LayerRole.SUBJECT),
+            host.conflictRoles.single()
+        )
         assertEquals(newGeometry, undoController.currentGraph.geometry)
         assertEquals(
             "only the mismatched subject layer may be removed",
@@ -390,6 +395,62 @@ class EditorCloudControllerTest {
             undoController.currentGraph.cloudLayers
         )
         assertEquals(1, undoController.undoDepth)
+    }
+
+    @Test
+    fun shouldNameOnlyTheStaleBackground_whenTheSubjectStillMatches() {
+        val oldGeometry = GeometryOps()
+        val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
+        val matchingSubject = roleLayer(newGeometry, LayerRole.SUBJECT, "fg")
+        val staleBackground = roleLayer(oldGeometry, LayerRole.BACKGROUND, "bg")
+        undoController.resetTo(EditGraph(cloudLayers = listOf(matchingSubject, staleBackground)))
+        installedController()
+        undoController.onParameterDrag(
+            undoController.currentGraph.copy(geometry = newGeometry),
+            EditParameterKey.GEOMETRY_CROP
+        )
+
+        assertEquals(
+            "a matching layer must not be threatened by the sheet",
+            listOf(LayerRole.BACKGROUND),
+            host.conflictRoles.single()
+        )
+        val message = CloudDialogs.geometryConflictMessage(application, host.conflictRoles.single())
+        assertTrue(message.contains(application.getString(R.string.editor_cloud_target_background)))
+        assertFalse(message.contains(application.getString(R.string.editor_cloud_target_subject)))
+    }
+
+    @Test
+    fun shouldNameBothLayers_whenTheWholeLayerSetIsStale() {
+        val oldGeometry = GeometryOps()
+        val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
+        val subject = roleLayer(oldGeometry, LayerRole.SUBJECT, "fg")
+        val background = roleLayer(oldGeometry, LayerRole.BACKGROUND, "bg")
+        undoController.resetTo(EditGraph(cloudLayers = listOf(subject, background)))
+        installedController()
+        undoController.onParameterDrag(
+            undoController.currentGraph.copy(geometry = newGeometry),
+            EditParameterKey.GEOMETRY_CROP
+        )
+
+        assertEquals(
+            "both stale layers must be listed, never only one of them",
+            listOf(LayerRole.SUBJECT, LayerRole.BACKGROUND),
+            host.conflictRoles.single()
+        )
+        val roles = host.conflictRoles.single()
+        val message = CloudDialogs.geometryConflictMessage(application, roles)
+        assertTrue(message.contains(application.getString(R.string.editor_cloud_target_subject)))
+        assertTrue(message.contains(application.getString(R.string.editor_cloud_target_background)))
+        assertTrue(
+            "the positive button must state how many layers it removes",
+            CloudDialogs.geometryConflictRemoveLabel(application, roles.size).contains("2")
+        )
+
+        host.conflictCallbacks.single().invoke()
+
+        assertEquals(newGeometry, undoController.currentGraph.geometry)
+        assertTrue(undoController.currentGraph.cloudLayers.isEmpty())
     }
 
     @Test
@@ -670,6 +731,7 @@ class EditorCloudControllerTest {
         val consentCallbacks = mutableListOf<() -> Unit>()
         val conflictCallbacks = mutableListOf<() -> Unit>()
         val conflictCancels = mutableListOf<() -> Unit>()
+        val conflictRoles = mutableListOf<List<LayerRole>>()
         val committedGraphs = mutableListOf<EditGraph>()
         val sendConfirmations = mutableListOf<CloudEditConfirmation>()
         val modelPickCallbacks = mutableListOf<(CloudModelTarget) -> Unit>()
@@ -733,7 +795,12 @@ class EditorCloudControllerTest {
             modelPickCallbacks += onPick
         }
 
-        override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) {
+        override fun showGeometryConflictDialog(
+            roles: List<LayerRole>,
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ) {
+            conflictRoles += roles
             conflictCallbacks += onRemoveLayer
             conflictCancels += onCancel
         }

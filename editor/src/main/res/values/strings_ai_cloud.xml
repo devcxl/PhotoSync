@@ -82,8 +82,11 @@
 
     <!-- Geometry conflict guard -->
     <string name="editor_cloud_geometry_title">几何修改将影响当前云端图层</string>
-    <string name="editor_cloud_geometry_message">当前照片包含绑定于原裁剪画幅的云端图层（主体 / 背景）。继续修改裁剪 / 旋转 / 透视 / 液化时，将逐层校验并只移除与旧画幅不匹配的层，或取消几何改动。</string>
-    <string name="editor_cloud_geometry_remove">移除云端层并应用新几何</string>
+    <string name="editor_cloud_geometry_message">以下云端层绑定于旧裁剪画幅，应用新的裁剪 / 旋转 / 透视 / 液化后将被移除：%1$s。取消则不改动任何图层。</string>
+    <plurals name="editor_cloud_geometry_remove_count">
+        <item quantity="other">移除 %1$d 层并应用</item>
+    </plurals>
+    <string name="editor_cloud_layer_join">、</string>
     <string name="editor_cloud_geometry_cancel">取消几何改动</string>
 
     <!-- Status and errors -->

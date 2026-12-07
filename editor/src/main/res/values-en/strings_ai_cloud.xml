@@ -82,8 +82,12 @@
 
     <!-- Geometry conflict guard -->
     <string name="editor_cloud_geometry_title">Geometry change affects the cloud layer</string>
-    <string name="editor_cloud_geometry_message">This photo contains cloud layers (subject / background) bound to the current crop. Changing crop, rotation, perspective or liquify checks each layer and removes only those that no longer match, or you can cancel the geometry change.</string>
-    <string name="editor_cloud_geometry_remove">Remove layer and apply geometry</string>
+    <string name="editor_cloud_geometry_message">These cloud layers are bound to the previous crop and will be removed if the new crop, rotation, perspective or liquify is applied: %1$s. Cancel to keep every layer.</string>
+    <plurals name="editor_cloud_geometry_remove_count">
+        <item quantity="one">Remove the layer and apply</item>
+        <item quantity="other">Remove %1$d layers and apply</item>
+    </plurals>
+    <string name="editor_cloud_layer_join">, </string>
     <string name="editor_cloud_geometry_cancel">Cancel geometry change</string>
 
     <!-- Status and errors -->

@@ -404,6 +404,7 @@ class EditorCloudEligibilityTest {
         }
 
         override fun showGeometryConflictDialog(
+            roles: List<LayerRole>,
             onRemoveLayer: () -> Unit,
             onCancel: () -> Unit
         ) = Unit

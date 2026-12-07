@@ -6,6 +6,7 @@ import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
 import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.vision.SubjectMask
@@ -81,10 +82,16 @@ internal interface EditorCloudHost {
     /**
      * Shows the geometry conflict sheet.
      *
-     * @param onRemoveLayer The user accepted dropping the layer to keep the new framing.
-     * @param onCancel The user kept the layer; the geometry change must be abandoned.
+     * @param roles Layers whose geometry digest no longer matches; the sheet names them so the user
+     *   sees exactly what would be removed instead of a generic warning.
+     * @param onRemoveLayer The user accepted dropping those layers to keep the new framing.
+     * @param onCancel The user kept the layers; the geometry change must be abandoned.
      */
-    fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit = {})
+    fun showGeometryConflictDialog(
+        roles: List<LayerRole>,
+        onRemoveLayer: () -> Unit,
+        onCancel: () -> Unit = {}
+    )
 
     /**
      * Shows the relight preview decision of a background candidate.
