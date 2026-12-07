@@ -205,7 +205,8 @@ class CloudEditServiceTest {
                 geometry = GeometryOps(),
                 source = source,
                 subjectMask = subject,
-                featherPx = 0.0f
+                featherPx = 0.0f,
+                sourceAspect = 64.0f / 48.0f
             )
         ) {}
 
@@ -222,6 +223,102 @@ class CloudEditServiceTest {
         val coverage = decodeGrayscale(maskPng)
         assertEquals(0, coverage.getPixel(4, 24) and 0xFF)
         assertEquals(255, coverage.getPixel(60, 24) and 0xFF)
+    }
+
+    @Test
+    fun shouldWarpTheUploadedBackgroundMaskThroughTheCrop_whenBackgroundReplacementIsCropped() =
+        runBlocking {
+            consent.accept()
+            val source = solidBitmap(64, 48, Color.GREEN)
+            val subject = SubjectMask(
+                width = 64,
+                height = 48,
+                alpha = FloatArray(64 * 48) { index -> if (index % 64 < 32) 1.0f else 0.0f }
+            )
+            val provider = RecordingProvider()
+            val service = service(provider)
+
+            val outcome = service.execute(
+                CloudEditCommand(
+                    mode = CloudEditMode.SUBJECT_BACKGROUND,
+                    prompt = "replace the background",
+                    // The output frame is the right half of the pre-crop source, i.e. pure background.
+                    geometry = GeometryOps(crop = CropRect(0.5f, 0f, 1f, 1f)),
+                    source = source,
+                    subjectMask = subject,
+                    featherPx = 0.0f,
+                    sourceAspect = 64.0f / 48.0f
+                )
+            ) {}
+
+            appliedLayer(outcome)
+            val providerMask = provider.capture?.maskBytes
+                ?: throw AssertionError("A background edit must send a mask")
+            // With the fixed mask mapped through the same crop, the whole upload is background and
+            // therefore editable. A blind stretch would still preserve the source's left half.
+            assertMaskPixel(providerMask, 4, 24, 0)
+            assertMaskPixel(providerMask, 60, 24, 0)
+        }
+
+    @Test
+    fun shouldNotUploadAtAll_whenTheMaskBelongsToAnotherAspect() = runBlocking {
+        consent.accept()
+        val provider = RecordingProvider()
+        val service = service(provider)
+
+        val outcome = service.execute(
+            CloudEditCommand(
+                mode = CloudEditMode.SUBJECT_BACKGROUND,
+                prompt = "replace the background",
+                geometry = GeometryOps(),
+                source = solidBitmap(64, 48, Color.GREEN),
+                // A portrait 48x64 mask against a 4:3 source: the pre-rotation frame, not this one.
+                subjectMask = SubjectMask(
+                    width = 48,
+                    height = 64,
+                    alpha = FloatArray(48 * 64) { 1.0f }
+                ),
+                featherPx = 0.0f,
+                sourceAspect = 64.0f / 48.0f
+            )
+        ) {}
+
+        assertEquals(
+            CloudEditInputIssue.MASK_SOURCE_MISMATCH,
+            (outcome as? CloudEditOutcome.InvalidInput)?.issue
+        )
+        assertEquals("nothing may reach the provider", 0, provider.editCalls)
+    }
+
+    @Test
+    fun shouldUpload_whenTheMaskAspectOnlyDriftsByItsDownscaleRounding() = runBlocking {
+        consent.accept()
+        val provider = RecordingProvider()
+        val service = service(provider)
+
+        // A 512-long-edge mask of a 5000x3000 source rounds its height to 307, so the mask aspect
+        // (1.66775) differs from the source aspect (1.66667) by less than the rounding bound.
+        val outcome = service.execute(
+            CloudEditCommand(
+                mode = CloudEditMode.SUBJECT_BACKGROUND,
+                prompt = "replace the background",
+                geometry = GeometryOps(),
+                source = solidBitmap(64, 48, Color.GREEN),
+                subjectMask = SubjectMask(
+                    width = 512,
+                    height = 307,
+                    alpha = FloatArray(512 * 307) { 1.0f }
+                ),
+                featherPx = 0.0f,
+                sourceAspect = 5000.0f / 3000.0f
+            )
+        ) {}
+
+        assertTrue(
+            "downscale rounding must not be treated as a mismatch",
+            outcome is CloudEditOutcome.Applied
+        )
+        assertEquals(1, provider.editCalls)
     }
 
     @Test

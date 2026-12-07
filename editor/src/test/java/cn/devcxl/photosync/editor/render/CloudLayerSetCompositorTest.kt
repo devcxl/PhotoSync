@@ -209,6 +209,37 @@ class CloudLayerSetCompositorTest {
     }
 
     @Test
+    fun shouldReportMaskChanged_whenInspectingALayerBoundToAnotherMask() {
+        val currentMask = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        val staleMask = writeMask(floatArrayOf(1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = currentMask),
+            cloudLayers = listOf(writeLayer(LayerRole.BACKGROUND, SOLID_RED, staleMask))
+        )
+
+        assertEquals(
+            CloudLayerSetStatus.MASK_CHANGED,
+            CloudLayerSetResolver(assets).inspect(graph)
+        )
+    }
+
+    @Test
+    fun shouldReportAssetMissing_whenInspectingATamperedLayer() {
+        val maskRef = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+        File(filesDir, background.imageRelPath).writeBytes(byteArrayOf(1, 2, 3))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(background)
+        )
+
+        assertEquals(
+            CloudLayerSetStatus.ASSET_INVALID,
+            CloudLayerSetResolver(assets).inspect(graph)
+        )
+    }
+
+    @Test
     fun shouldRefuseATamperedRoleLayer_whenItsAssetFailsVerification() {
         val maskRef = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
         val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
@@ -305,12 +336,13 @@ class CloudLayerSetCompositorTest {
         val ref = checkNotNull(assets.write(PHOTO_ID, AiAssetKind.CLOUD_LAYER, pngBytes(color, width, height)))
         return CloudEditLayerRef(
             imageRelPath = ref.relativePath,
-            maskRelPath = maskRef,
+            maskRelPath = null,
             sha256 = ref.sha256,
             opacity = 100,
             geometryDigest = CloudGeometryDigest.digest(GeometryOps()),
             providerTag = "test",
-            role = role
+            role = role,
+            fixedMaskRef = maskRef
         )
     }
 

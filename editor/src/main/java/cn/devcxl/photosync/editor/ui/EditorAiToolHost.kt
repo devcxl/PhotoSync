@@ -159,6 +159,9 @@ internal class EditorAiToolHost(
             postPassAProvider = { postPassABitmap() },
             paintedMaskProvider = { paintedMaskBitmap() },
             subjectMaskProvider = { subjectController.currentMask() },
+            sourceAspectProvider = {
+                previewSession.source?.let { it.width.toFloat() / it.height }
+            },
             onGraphCommitted = { onGraphChanged() },
             onCloudLayerPreview = { layer ->
                 onPreviewGraph(

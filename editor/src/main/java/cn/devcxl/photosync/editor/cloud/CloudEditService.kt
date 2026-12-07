@@ -17,6 +17,8 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
+import cn.devcxl.photosync.editor.domain.GeometryMath
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
@@ -73,6 +75,7 @@ class CloudEditService internal constructor(
         if (!providers.isCloudEnabled()) return@withContext CloudEditOutcome.ProviderUnavailable
         if (!consent.isAccepted()) return@withContext CloudEditOutcome.ConsentRequired
         validate(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
+        aspectIssue(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
         val target = command.modelTarget ?: providers.selectedModelTarget()
         val liveTarget = when (val checked = checkTarget(target)) {
             is TargetCheck.Rejected -> return@withContext CloudEditOutcome.InvalidInput(checked.issue)
@@ -183,6 +186,24 @@ class CloudEditService internal constructor(
         }
     }
 
+    /**
+     * Re-checks the mask/source aspect agreement before staging, so a mask for another framing never
+     * produces an upload.
+     *
+     * The editor already refuses one, but a command can also arrive from a caller that built it by
+     * hand; the service must not trust it.
+     */
+    private fun aspectIssue(command: CloudEditCommand): CloudEditInputIssue? {
+        if (command.mode == CloudEditMode.WHOLE_IMAGE) return null
+        val mask = command.subjectMask ?: return null
+        val aspect = command.sourceAspect
+        return if (CloudBlendMask.isCompatibleSourceAspect(mask.width, mask.height, aspect)) {
+            null
+        } else {
+            CloudEditInputIssue.MASK_SOURCE_MISMATCH
+        }
+    }
+
     private fun stage(command: CloudEditCommand, target: CloudModelTarget?): Staging {
         val image = try {
             uploads.createUpload(command.source)
@@ -208,6 +229,14 @@ class CloudEditService internal constructor(
             image.close()
             return Staging.Rejected(CloudEditOutcome.InvalidInput(stagedIssue))
         }
+        // The fixed subject mask lives in pre-crop source space; map it through the same Pass A
+        // inverse the frame used so the uploaded provider mask lines up with the upload. The aspect
+        // is the verified upright source aspect the command carries, never the mask's own aspect.
+        val maskInverse = command.subjectMask?.let { subject ->
+            command.sourceAspect?.let { aspect ->
+                GeometryMath.buildPassAInverseMatrix(command.geometry, aspect)
+            }
+        }
         var mask: CloudUploadHandle? = null
         try {
             val featherPx = if (command.mode == CloudEditMode.WHOLE_IMAGE) {
@@ -215,8 +244,8 @@ class CloudEditService internal constructor(
             } else {
                 command.featherPx.takeIf { it.isFinite() && it > 0.0f } ?: 0.0f
             }
-            mask = createProviderMask(command, image.width, image.height)
-            val blendMask = buildBlendMask(command, image.width, image.height, featherPx)
+            mask = createProviderMask(command, image.width, image.height, maskInverse)
+            val blendMask = buildBlendMask(command, image.width, image.height, featherPx, maskInverse)
             if (mask != null && blendMask == null) {
                 throw CloudSanitizationException("Blend mask encoding failed")
             }
@@ -246,7 +275,8 @@ class CloudEditService internal constructor(
     private fun createProviderMask(
         command: CloudEditCommand,
         width: Int,
-        height: Int
+        height: Int,
+        subjectInverse: Mat3?
     ): CloudUploadHandle? = when (command.mode) {
         CloudEditMode.WHOLE_IMAGE -> null
         CloudEditMode.PAINTED_MASK -> writeEditableMask(
@@ -257,7 +287,8 @@ class CloudEditService internal constructor(
         CloudEditMode.SUBJECT_BACKGROUND -> writeSubjectMask(
             command.subjectMask ?: throw CloudSanitizationException("Missing subject mask"),
             width,
-            height
+            height,
+            subjectInverse ?: throw CloudSanitizationException("Missing subject mask mapping")
         )
     }
 
@@ -265,7 +296,8 @@ class CloudEditService internal constructor(
         command: CloudEditCommand,
         width: Int,
         height: Int,
-        featherPx: Float
+        featherPx: Float,
+        subjectInverse: Mat3?
     ): ByteArray? {
         val coverage = when (command.mode) {
             CloudEditMode.WHOLE_IMAGE -> return null
@@ -273,7 +305,7 @@ class CloudEditService internal constructor(
                 CloudBlendMask.paintedCoverage(mask, width, height)
             }
             CloudEditMode.SUBJECT_BACKGROUND -> command.subjectMask?.let { subject ->
-                CloudBlendMask.backgroundCoverage(subject, width, height)
+                subjectInverse?.let { CloudBlendMask.backgroundCoverage(subject, width, height, it) }
             }
         } ?: return null
         val feathered = CloudBlendMask.feather(coverage, width, height, featherPx)
@@ -289,9 +321,15 @@ class CloudEditService internal constructor(
     private fun writeSubjectMask(
         subject: SubjectMask,
         width: Int,
-        height: Int
+        height: Int,
+        inverse: Mat3
     ): CloudUploadHandle {
-        val bitmap = CloudMaskPngEncoder.createBackgroundEditableMaskBitmap(subject, width, height)
+        val bitmap = CloudMaskPngEncoder.createBackgroundEditableMaskBitmap(
+            subject,
+            width,
+            height,
+            inverse
+        )
         return try {
             val file = File(maskDirectory, "cloud_mask_${UUID.randomUUID()}.png")
             CloudMaskPngEncoder.writePreservingAlphaPng(bitmap, file)

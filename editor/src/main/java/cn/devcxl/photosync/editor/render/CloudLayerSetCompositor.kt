@@ -6,6 +6,7 @@ import kotlin.math.roundToInt
 
 import timber.log.Timber
 
+import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -189,7 +190,7 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         // regeneration changes a layer's meaning without changing its geometry digest, so it must be
         // refused rather than composed through the new mask.
         val present = listOfNotNull(subjectLayer, backgroundLayer)
-        if (present.any { it.maskRelPath?.trim() != maskRef }) {
+        if (present.any { it.fixedMaskRef?.trim() != maskRef }) {
             return CloudLayerSetComposite(CloudLayerSetStatus.MASK_CHANGED)
         }
         val mask = loadFixedMask(graph, maskRef, width, height, sourceAspect)
@@ -215,6 +216,60 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         }
         return CloudLayerSetComposite(status)
     }
+
+    /**
+     * Lightweight, pixel-free status of the role set for the panel.
+     *
+     * Reads and verifies the fixed mask and each layer payload but does not decode or compose pixels,
+     * so it can report a missing asset or a changed mask without deleting anything or regenerating.
+     */
+    fun inspect(graph: EditGraph): CloudLayerSetStatus {
+        val subjectLayer = graph.layerForRole(LayerRole.SUBJECT)
+        val backgroundLayer = graph.layerForRole(LayerRole.BACKGROUND)
+        if (subjectLayer == null && backgroundLayer == null) {
+            return CloudLayerSetStatus.NO_LAYER
+        }
+        val maskRef = graph.subject.maskRef.trim()
+        if (maskRef.isEmpty()) return CloudLayerSetStatus.NO_FIXED_MASK
+        val present = listOfNotNull(subjectLayer, backgroundLayer)
+        if (present.any { it.fixedMaskRef?.trim() != maskRef }) {
+            return CloudLayerSetStatus.MASK_CHANGED
+        }
+        val maskDigest = SubjectMaskCodec.digestFromRef(maskRef)
+            ?: return CloudLayerSetStatus.NO_FIXED_MASK
+        if (assets.read(maskRef, maskDigest) == null) {
+            return CloudLayerSetStatus.NO_FIXED_MASK
+        }
+        var anyValid = false
+        var anyGeometryMismatch = false
+        var anyAssetInvalid = false
+        present.forEach { layer ->
+            if (!CloudGeometryDigest.matches(layer, graph.geometry)) {
+                anyGeometryMismatch = true
+                return@forEach
+            }
+            val digest = layer.sha256.trim().takeIf(::isSha256Hex) ?: digestFromPath(layer.imageRelPath)
+            if (digest == null || assets.read(layer.imageRelPath, digest) == null) {
+                anyAssetInvalid = true
+            } else {
+                anyValid = true
+            }
+        }
+        return when {
+            anyValid -> CloudLayerSetStatus.COMPOSED
+            anyAssetInvalid -> CloudLayerSetStatus.ASSET_INVALID
+            anyGeometryMismatch -> CloudLayerSetStatus.GEOMETRY_MISMATCH
+            else -> CloudLayerSetStatus.ASSET_INVALID
+        }
+    }
+
+    private fun digestFromPath(relativePath: String): String? {
+        val name = relativePath.substringAfterLast('/').substringBeforeLast('.')
+        return name.substringAfterLast('_', "").takeIf(::isSha256Hex)
+    }
+
+    private fun isSha256Hex(value: String): Boolean =
+        value.length == 64 && value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
 
     private fun load(
         layer: CloudEditLayerRef?,

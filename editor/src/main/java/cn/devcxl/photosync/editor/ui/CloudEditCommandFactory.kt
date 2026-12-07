@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui
 import android.graphics.Bitmap
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.CloudBlendMask
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudMaskMode
@@ -12,6 +13,7 @@ import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.GeometryOps
 
 /**
@@ -88,13 +90,34 @@ internal class CloudEditCommandFactory(
             host.showToast(R.string.editor_cloud_mask_unsupported)
             return null
         }
-        val mask = if (subjectMaskAsPainted) {
-            val subject = host.subjectMask()
-            if (subject == null) {
+        val subject = if (subjectMaskAsPainted) {
+            host.subjectMask() ?: run {
                 host.showToast(R.string.editor_cloud_subject_mask_missing)
                 return null
             }
-            CloudMaskPngEncoder.createSubjectPaintedBitmap(subject, subject.width, subject.height)
+        } else {
+            null
+        }
+        val uploadAspect = subject?.let { resolved ->
+            // The uploaded mask and the local composition must be mapped through one aspect: the
+            // upright pre-crop source the mask was drawn from. The mask's own aspect differs from it
+            // only by downscale rounding; anything larger means the mask belongs to another framing
+            // (a pre-EXIF-upright or cropped shape) and must not be uploaded at all.
+            val aspect = host.sourceFrameAspect()
+            if (!CloudBlendMask.isCompatibleSourceAspect(resolved.width, resolved.height, aspect)) {
+                host.showToast(R.string.editor_cloud_mask_source_mismatch)
+                return null
+            }
+            aspect
+        }
+        val mask = if (subject != null) {
+            val aspect = uploadAspect ?: return null
+            CloudMaskPngEncoder.createSubjectPaintedBitmap(
+                subject,
+                source.width,
+                source.height,
+                GeometryMath.buildPassAInverseMatrix(geometry, aspect)
+            )
         } else {
             host.paintedMaskBitmap()?.takeIf { !it.isRecycled }
         }
@@ -109,7 +132,8 @@ internal class CloudEditCommandFactory(
             source = source,
             paintedMask = mask,
             featherPx = featherPx,
-            modelTarget = target
+            modelTarget = target,
+            sourceAspect = uploadAspect
         )
     }
 
@@ -130,6 +154,12 @@ internal class CloudEditCommandFactory(
             host.showToast(R.string.editor_cloud_subject_mask_missing)
             return null
         }
+        val uploadAspect = host.sourceFrameAspect()
+        if (!CloudBlendMask.isCompatibleSourceAspect(subject.width, subject.height, uploadAspect)) {
+            // Same rule as the subject-role shape: a mask drawn for another framing is never uploaded.
+            host.showToast(R.string.editor_cloud_mask_source_mismatch)
+            return null
+        }
         return CloudEditCommand(
             mode = mode,
             prompt = prompt,
@@ -137,7 +167,8 @@ internal class CloudEditCommandFactory(
             source = source,
             subjectMask = subject,
             featherPx = featherPx,
-            modelTarget = target
+            modelTarget = target,
+            sourceAspect = uploadAspect
         )
     }
 

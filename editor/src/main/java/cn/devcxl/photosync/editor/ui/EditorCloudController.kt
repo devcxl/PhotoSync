@@ -33,6 +33,9 @@ import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.GeometryOps
 import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.domain.LayerTarget
+import cn.devcxl.photosync.editor.settings.CloudLayerTargetStore
+import cn.devcxl.photosync.editor.settings.InMemoryCloudLayerTargetStore
+import cn.devcxl.photosync.editor.ui.widgets.CloudLayerProblem
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
@@ -63,7 +66,11 @@ internal class EditorCloudController(
     private val executor: CloudEditExecutor,
     private val consent: CloudConsentStore,
     /** Dispatcher that renders the Post-Pass A upload frame; overridable in unit tests. */
-    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Non-destructive inspection of the role set for the visible degradation hint. */
+    private val problemInspector: (EditGraph) -> CloudLayerProblem? = { null },
+    /** Persists the last selected layer target across editor sessions. */
+    private val layerTargetStore: CloudLayerTargetStore = InMemoryCloudLayerTargetStore()
 ) : CloudPanelListener {
 
     init {
@@ -82,8 +89,10 @@ internal class EditorCloudController(
      * [LayerRole.UNSPECIFIED]. Non-null marks an **explicit layered task**: the fixed subject mask is
      * required before sending and the result is bound to that generation-time mask.
      */
-    private var layerTarget: LayerTarget? = null
+    private var layerTarget: LayerTarget? = layerTargetStore.read()
     private var job: Job? = null
+    private var problemJob: Job? = null
+    private var lastProblem: CloudLayerProblem? = null
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
         host = { host },
@@ -107,11 +116,13 @@ internal class EditorCloudController(
     fun refresh(enabled: Boolean = providers.isCloudEnabled()) {
         if (!enabled || providers.activeProfile() == null) {
             cancel()
+            lastProblem = null
             panel.setCloudPanelVisible(false)
             return
         }
         panel.setCloudPanelVisible(true)
         panel.renderCloudPanel(currentState())
+        refreshProblem()
     }
 
     /** True when the P4 switch is on, so the drawer may offer the cloud sub-tool. */
@@ -129,7 +140,11 @@ internal class EditorCloudController(
     }
 
     /** Cancels jobs owned by this controller. */
-    fun release() = cancel()
+    fun release() {
+        cancel()
+        problemJob?.cancel()
+        problemJob = null
+    }
 
     override fun onCloudModeSelected(mode: CloudEditMode) {
         if (!providers.isCloudEnabled()) {
@@ -146,6 +161,7 @@ internal class EditorCloudController(
 
     override fun onCloudTargetSelected(target: LayerTarget?) {
         layerTarget = target
+        layerTargetStore.write(target)
         refresh()
     }
 
@@ -369,9 +385,9 @@ internal class EditorCloudController(
                         // Legacy path: never infer a role from a whole-image or painted request.
                         outcome.layer
                     } else {
-                        // Re-paste both layers through the generation-time fixed mask, not the
-                        // provider blend mask the service persisted.
-                        outcome.layer.copy(role = target.role, maskRelPath = snapshot.fixedMaskRef)
+                        // Bind the layer to the generation-time fixed SubjectMask; the provider blend
+                        // mask stays in maskRelPath so the two references never get confused.
+                        outcome.layer.copy(role = target.role, fixedMaskRef = snapshot.fixedMaskRef)
                     }
                     if (!CloudGeometryDigest.matches(committed, graph.geometry)) {
                         // The user changed framing while the request was in flight; the result no
@@ -414,6 +430,24 @@ internal class EditorCloudController(
         refresh()
     }
 
+    /**
+     * Recomputes the visible degradation hint off the main thread.
+     *
+     * Inspection only reads and verifies assets; it never deletes a layer or regenerates one. The
+     * result is applied only while the graph is still the one that was inspected.
+     */
+    private fun refreshProblem() {
+        val graph = undoController.currentGraph
+        problemJob?.cancel()
+        problemJob = scope.launch {
+            val problem = withContext(frameDispatcher) { problemInspector(graph) }
+            if (undoController.currentGraph == graph) {
+                lastProblem = problem
+                panel.renderCloudPanel(currentState())
+            }
+        }
+    }
+
     private fun currentState(): CloudPanelState {
         val layer = selectedLayer(undoController.currentGraph)
         val modelTarget = commandFactory.modelTarget()
@@ -433,7 +467,8 @@ internal class EditorCloudController(
             modelLabel = modelTarget?.let { it.modelName.ifBlank { it.displayName } },
             modelCapabilityUnknown = modelTarget != null && !modelTarget.capabilityKnown,
             modelPickerAvailable = providers.allModelTargets().size > 1,
-            modelBlockedHintRes = blockedIssue?.let(::shortLabelFor)
+            modelBlockedHintRes = blockedIssue?.let(::shortLabelFor),
+            problem = lastProblem
         )
     }
 
@@ -519,6 +554,7 @@ internal class EditorCloudController(
             R.string.editor_cloud_model_format_unsupported
         CloudEditInputIssue.PROVIDER_CONFIG_CHANGED ->
             R.string.editor_cloud_provider_config_changed
+        CloudEditInputIssue.MASK_SOURCE_MISMATCH -> R.string.editor_cloud_mask_source_mismatch
     }
 
     /** Short form of the same reason, for the panel hint line next to the disabled button. */

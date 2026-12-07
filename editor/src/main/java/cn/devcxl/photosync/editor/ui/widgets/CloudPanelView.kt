@@ -19,6 +19,22 @@ import cn.devcxl.photosync.editor.domain.LayerTarget
 import cn.devcxl.photosync.editor.ui.CloudPanelPort
 import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 
+/** Visible degradation of the selected subject/background layer set. */
+internal enum class CloudLayerProblem(val messageRes: Int) {
+
+    /** The layer payload is missing or fails its content-addressed check. */
+    ASSET_MISSING(R.string.editor_cloud_problem_asset_missing),
+
+    /** The layer was generated against a fixed SubjectMask that the graph no longer references. */
+    MASK_CHANGED(R.string.editor_cloud_problem_mask_changed),
+
+    /** The graph has no readable fixed SubjectMask, so the role layer cannot be composed. */
+    FIXED_MASK_MISSING(R.string.editor_cloud_problem_fixed_mask_missing),
+
+    /** The layer belongs to a different Pass A framing. */
+    GEOMETRY_MISMATCH(R.string.editor_cloud_problem_geometry_mismatch)
+}
+
 /**
  * Everything the cloud panel needs to render one frame of controller state.
  *
@@ -36,6 +52,7 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  * @property modelPickerAvailable True when more than one model can be picked.
  * @property modelBlockedHintRes Localized reason the selected model cannot run the current request;
  *   `null` when it can.
+ * @property problem Visible, non-destructive degradation of the layer set; `null` when healthy.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -49,7 +66,8 @@ internal data class CloudPanelState(
     val modelLabel: String? = null,
     val modelCapabilityUnknown: Boolean = false,
     val modelPickerAvailable: Boolean = false,
-    val modelBlockedHintRes: Int? = null
+    val modelBlockedHintRes: Int? = null,
+    val problem: CloudLayerProblem? = null
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -107,6 +125,7 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val targetRow: LinearLayout
     private val softMaskWarning: TextView
     private val providerHint: TextView
+    private val layerProblem: TextView
     private val generateButton: TextView
     private val layerControls: LinearLayout
     private val opacitySeek: SeekBar
@@ -130,6 +149,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         targetRow = findViewById(R.id.cloudTargetRow)
         softMaskWarning = findViewById(R.id.cloudSoftMaskWarning)
         providerHint = findViewById(R.id.cloudProviderHint)
+        layerProblem = findViewById(R.id.cloudLayerProblem)
         generateButton = findViewById(R.id.cloudGenerateButton)
         layerControls = findViewById(R.id.cloudLayerControls)
         opacitySeek = findViewById(R.id.cloudOpacitySeek)
@@ -167,6 +187,8 @@ internal class CloudPanelView @JvmOverloads constructor(
         }
         if (promptInput.text.toString() != state.prompt) promptInput.setText(state.prompt)
         softMaskWarning.visibility = if (state.softMaskWarning) View.VISIBLE else View.GONE
+        layerProblem.visibility = if (state.problem != null) View.VISIBLE else View.GONE
+        state.problem?.let { layerProblem.text = context.getString(it.messageRes) }
         providerHint.visibility = if (state.hasLayer) View.GONE else View.VISIBLE
         layerControls.visibility = if (state.hasLayer) View.VISIBLE else View.GONE
         featherRow.visibility = if (state.supportsMask) View.VISIBLE else View.GONE

@@ -48,6 +48,9 @@ import cn.devcxl.photosync.editor.domain.GeometryOps
 import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.domain.LayerTarget
 import cn.devcxl.photosync.editor.domain.SubjectOps
+import cn.devcxl.photosync.editor.settings.CloudLayerTargetStore
+import cn.devcxl.photosync.editor.settings.InMemoryCloudLayerTargetStore
+import cn.devcxl.photosync.editor.ui.widgets.CloudLayerProblem
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.vision.SubjectMask
@@ -414,7 +417,7 @@ class EditorCloudControllerTest {
         assertEquals(
             "the result must bind to the generation-time fixed mask",
             FIXED_MASK_REF,
-            background?.maskRelPath
+            background?.fixedMaskRef
         )
         assertEquals(1, undoController.undoDepth)
     }
@@ -476,7 +479,7 @@ class EditorCloudControllerTest {
 
         val subject = undoController.currentGraph.layerForRole(LayerRole.SUBJECT)
         assertNotNull("the result belongs to the generation-time subject target", subject)
-        assertEquals(FIXED_MASK_REF, subject?.maskRelPath)
+        assertEquals(FIXED_MASK_REF, subject?.fixedMaskRef)
         assertEquals(existingBackground, undoController.currentGraph.layerForRole(LayerRole.BACKGROUND))
     }
 
@@ -544,9 +547,29 @@ class EditorCloudControllerTest {
         )
         assertEquals(LayerRole.SUBJECT, reopened.layerForRole(LayerRole.SUBJECT)?.role)
         assertEquals(LayerRole.BACKGROUND, reopened.layerForRole(LayerRole.BACKGROUND)?.role)
-        assertEquals(FIXED_MASK_REF, reopened.layerForRole(LayerRole.SUBJECT)?.maskRelPath)
-        assertEquals(FIXED_MASK_REF, reopened.layerForRole(LayerRole.BACKGROUND)?.maskRelPath)
+        assertEquals(FIXED_MASK_REF, reopened.layerForRole(LayerRole.SUBJECT)?.fixedMaskRef)
+        assertEquals(FIXED_MASK_REF, reopened.layerForRole(LayerRole.BACKGROUND)?.fixedMaskRef)
         assertTrue(reopened.hasRoleLayers())
+    }
+
+    @Test
+    fun shouldShowTheMaskChangedHint_whenTheLayerSetIsDegraded() {
+        val controller = controller(problemInspector = { CloudLayerProblem.MASK_CHANGED })
+
+        controller.refresh()
+
+        assertEquals(CloudLayerProblem.MASK_CHANGED, state().problem)
+    }
+
+    @Test
+    fun shouldRestoreTheLastLayerTarget_whenANewControllerIsCreated() {
+        val store = InMemoryCloudLayerTargetStore()
+        controller(layerTargetStore = store).onCloudTargetSelected(LayerTarget.BACKGROUND)
+
+        val reopened = controller(layerTargetStore = store)
+        reopened.refresh()
+
+        assertEquals(LayerTarget.BACKGROUND, state().target)
     }
 
     @Test
@@ -571,7 +594,10 @@ class EditorCloudControllerTest {
         return controller
     }
 
-    private fun controller(): EditorCloudController = EditorCloudController(
+    private fun controller(
+        problemInspector: (EditGraph) -> CloudLayerProblem? = { null },
+        layerTargetStore: CloudLayerTargetStore = InMemoryCloudLayerTargetStore()
+    ): EditorCloudController = EditorCloudController(
         scope = scope,
         host = host,
         panel = panel,
@@ -579,7 +605,9 @@ class EditorCloudControllerTest {
         providers = source,
         executor = executor,
         consent = consent,
-        frameDispatcher = Dispatchers.Unconfined
+        frameDispatcher = Dispatchers.Unconfined,
+        problemInspector = problemInspector,
+        layerTargetStore = layerTargetStore
     )
 
     private fun layer(geometry: GeometryOps): CloudEditLayerRef = CloudEditLayerRef(
@@ -635,6 +663,9 @@ class EditorCloudControllerTest {
         private val painted: Bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
         private val subject: SubjectMask = SubjectMask(4, 4, FloatArray(16) { 1.0f })
 
+        /** Upright pre-crop aspect; square by default so it agrees with the 4×4 subject mask. */
+        var sourceAspect: Float? = 1.0f
+
         val toasts = mutableListOf<Int>()
         val consentCallbacks = mutableListOf<() -> Unit>()
         val conflictCallbacks = mutableListOf<() -> Unit>()
@@ -663,6 +694,8 @@ class EditorCloudControllerTest {
         override fun paintedMaskBitmap(): Bitmap = painted
 
         override fun subjectMask(): SubjectMask = subject
+
+        override fun sourceFrameAspect(): Float? = sourceAspect
 
         override fun showProgress(labelRes: Int, initialPercent: Int) {
             progressVisible = true

@@ -186,6 +186,7 @@ public class AiAssetStore(private val filesDir: File) {
         graph.cloudLayers.forEach { layer ->
             add(layer.imageRelPath)
             layer.maskRelPath?.let(::add)
+            layer.fixedMaskRef?.let(::add)
         }
         return paths
     }

@@ -29,6 +29,16 @@ internal interface EditorCloudHost {
     /** Refined subject mask for the background-replacement mode. */
     fun subjectMask(): SubjectMask?
 
+    /**
+     * Width/height ratio of the upright **pre-crop** source, or `null` while it is unknown.
+     *
+     * This is the frame the fixed subject mask was drawn against, and the same aspect Pass A uses for
+     * its source. It must come from the preview source, never from [currentPostPassABitmap]: that
+     * frame is already cropped, so its aspect is the *output* shape and would warp a pre-crop mask
+     * back through the crop.
+     */
+    fun sourceFrameAspect(): Float?
+
     /** Shows the shared non-blocking progress bar. */
     fun showProgress(labelRes: Int, initialPercent: Int)
 

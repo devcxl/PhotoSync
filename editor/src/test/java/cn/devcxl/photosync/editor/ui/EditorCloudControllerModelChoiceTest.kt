@@ -497,6 +497,9 @@ class EditorCloudControllerModelChoiceTest {
         private val painted = Bitmap.createBitmap(4096, 2048, Bitmap.Config.ARGB_8888)
         private val subject = SubjectMask(4, 4, FloatArray(16) { 1.0f })
 
+        /** Upright pre-crop aspect; square by default so it agrees with the 4×4 subject mask. */
+        var sourceAspect: Float? = 1.0f
+
         val toasts = mutableListOf<Int>()
         val confirmations = mutableListOf<CloudEditConfirmation>()
         val confirmCallbacks = mutableListOf<() -> Unit>()
@@ -513,6 +516,8 @@ class EditorCloudControllerModelChoiceTest {
         override fun paintedMaskBitmap(): Bitmap = painted
 
         override fun subjectMask(): SubjectMask = subject
+
+        override fun sourceFrameAspect(): Float? = sourceAspect
 
         override fun showProgress(labelRes: Int, initialPercent: Int) = Unit
 

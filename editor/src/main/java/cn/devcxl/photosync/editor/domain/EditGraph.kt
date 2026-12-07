@@ -456,6 +456,10 @@ enum class LayerTarget(val role: LayerRole) {
  * The layer is mounted in the Post-Pass A / Pre-Pass B space and bound to the geometry digest it
  * was generated for; a later geometry change invalidates it. [role] is explicit for every layer the
  * subject/background split writes; older single-layer results keep [LayerRole.UNSPECIFIED].
+ *
+ * [maskRelPath] is the **provider blend mask** the service persisted (a coverage PNG). [fixedMaskRef]
+ * is the content-addressed `SubjectMask` a role layer was generated against, so the renderer and the
+ * offline collector never confuse the two. Legacy layers leave [fixedMaskRef] `null`.
  */
 data class CloudEditLayerRef(
     val imageRelPath: String,
@@ -465,7 +469,8 @@ data class CloudEditLayerRef(
     val featherPx: Float = 0.0f,
     val geometryDigest: String = "",
     val providerTag: String = "",
-    val role: LayerRole = LayerRole.UNSPECIFIED
+    val role: LayerRole = LayerRole.UNSPECIFIED,
+    val fixedMaskRef: String? = null
 )
 
 /**

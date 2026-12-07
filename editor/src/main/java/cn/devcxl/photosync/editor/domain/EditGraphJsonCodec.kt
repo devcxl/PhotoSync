@@ -257,7 +257,8 @@ object EditGraphJsonCodec {
             sb.append("\"featherPx\":").append(fmt(layer.featherPx)).append(',')
             sb.append("\"geometryDigest\":").append(quote(layer.geometryDigest)).append(',')
             sb.append("\"providerTag\":").append(quote(layer.providerTag)).append(',')
-            sb.append("\"role\":").append(quote(layer.role.wireName)).append('}')
+            sb.append("\"role\":").append(quote(layer.role.wireName)).append(',')
+            sb.append("\"fixedMaskRef\":").append(layer.fixedMaskRef?.let(::quote) ?: "null").append('}')
         }
         sb.append(']')
     }

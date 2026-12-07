@@ -274,7 +274,12 @@ object EditValidator {
             featherPx = sanitizeFloat(layer.featherPx, 0.0f, 0.0f, MAX_CLOUD_FEATHER_PX),
             geometryDigest = layer.geometryDigest.trim().take(MAX_GEOMETRY_DIGEST_LENGTH),
             providerTag = layer.providerTag.trim().take(MAX_PROVIDER_TAG_LENGTH),
-            role = layer.role
+            role = layer.role,
+            // Only a content-addressed SubjectMask may live here; a provider blend mask is rejected
+            // so the renderer's fixed-mask lookup can never read the wrong PNG.
+            fixedMaskRef = layer.fixedMaskRef
+                ?.let(::sanitizeRelativePath)
+                ?.takeIf { FIXED_MASK_NAME.containsMatchIn(it) }
         )
     }
 
@@ -324,4 +329,7 @@ object EditValidator {
 
     /** Id of the only RAW-denoise artifact this schema knows how to run. */
     private const val RAW_DENOISE_MODEL_ID = "treenet-denoise-light"
+
+    /** A fixed-mask reference must name a content-addressed `SubjectMask` PNG, not a blend mask. */
+    private val FIXED_MASK_NAME = Regex("(?:^|/)subject_mask_[0-9a-fA-F]{64}\\.png$")
 }

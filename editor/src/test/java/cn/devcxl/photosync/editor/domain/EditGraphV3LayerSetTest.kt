@@ -116,6 +116,31 @@ class EditGraphV3LayerSetTest {
     }
 
     @Test
+    fun shouldRoundTripTheFixedMaskBinding_whenTheLayerSetIsEncoded() {
+        val fixedMask = "edits/9/subject_mask_${digest}.png"
+        val original = EditGraph(
+            cloudLayers = listOf(layer(LayerRole.SUBJECT).copy(fixedMaskRef = fixedMask))
+        )
+
+        val decoded = checkNotNull(EditGraphJsonCodec.decode(EditGraphJsonCodec.encode(original)))
+
+        assertEquals(fixedMask, decoded.cloudLayers.single().fixedMaskRef)
+    }
+
+    @Test
+    fun shouldDropABlendMaskFromTheFixedMaskField_whenSanitizing() {
+        val dirty = EditGraph(
+            cloudLayers = listOf(
+                layer(LayerRole.SUBJECT).copy(fixedMaskRef = "edits/9/cloud_mask_${digest}.png")
+            )
+        )
+
+        val clean = EditValidator.sanitize(dirty)
+
+        assertNull("a provider blend mask is not a SubjectMask reference", clean.cloudLayers.single().fixedMaskRef)
+    }
+
+    @Test
     fun shouldReplaceOnlyTheMatchingRole_whenApplyingANewLayer() {
         val graph = EditGraph(
             cloudLayers = listOf(layer(LayerRole.SUBJECT, "fg"), layer(LayerRole.BACKGROUND, "bg"))

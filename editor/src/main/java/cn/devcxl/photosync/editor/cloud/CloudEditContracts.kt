@@ -50,7 +50,13 @@ enum class CloudEditInputIssue {
     MODEL_FORMAT_UNSUPPORTED,
 
     /** The approved provider profile was deleted or changed before the request could be sent. */
-    PROVIDER_CONFIG_CHANGED
+    PROVIDER_CONFIG_CHANGED,
+
+    /**
+     * The fixed mask and the upright source frame disagree on aspect, so the mask was drawn for a
+     * different framing and must not be uploaded.
+     */
+    MASK_SOURCE_MISMATCH
 }
 
 /**
@@ -69,6 +75,9 @@ enum class CloudEditInputIssue {
  * @property negativePrompt Optional provider negative prompt.
  * @property modelTarget Model chosen when the confirmation sheet was shown, so a selection change
  *   cannot swap the endpoint or the model behind an approved request.
+ * @property sourceAspect Width/height ratio of the **upright pre-crop** source the fixed mask belongs
+ *   to, verified against the mask before the command was built. `null` only for requests without a
+ *   fixed mask. Upload and local composition both map through this one aspect.
  */
 class CloudEditCommand(
     val mode: CloudEditMode,
@@ -79,7 +88,8 @@ class CloudEditCommand(
     val subjectMask: SubjectMask? = null,
     val featherPx: Float = DEFAULT_FEATHER_PX,
     val negativePrompt: String? = null,
-    val modelTarget: CloudModelTarget? = null
+    val modelTarget: CloudModelTarget? = null,
+    val sourceAspect: Float? = null
 ) {
     companion object {
         /** Soft edge used for local masks when the caller has no stronger preference. */
