@@ -265,6 +265,12 @@ object CloudModelCatalog {
                     CloudMaskMode.NONE
                 }
             )
+            CloudProviderKind.ARK -> CloudModelCapability(
+                // Ark has no mask field, but its prompt carries a normalized bbox, so masked tasks
+                // are provable semantics on top of a SOFT contract.
+                tasks = wholeImageOnly + maskTasks,
+                maskMode = CloudMaskMode.SOFT
+            )
         }
     }
 }

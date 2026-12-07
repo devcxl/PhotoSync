@@ -186,6 +186,7 @@ internal class CloudEditCommandFactory(
             CloudProviderKind.COMFY_UI -> {
                 if (profile.maskNodeId.isNotBlank()) CloudMaskMode.HARD else CloudMaskMode.NONE
             }
+            CloudProviderKind.ARK -> CloudMaskMode.SOFT
         }
     }
 }

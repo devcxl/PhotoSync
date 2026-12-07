@@ -171,6 +171,22 @@ class CloudModelCatalogTest {
     }
 
     @Test
+    fun shouldDeriveSemanticLocatorCapability_whenTheLegacyProfileIsArk() {
+        val profile = profile(kind = CloudProviderKind.ARK, model = "user-selected-ark-model")
+
+        val legacy = CloudModelCatalog.modelsOf(profile).single()
+
+        assertEquals("user-selected-ark-model", legacy.modelName)
+        assertEquals(
+            "Ark has no binary mask, so local edits are prompt semantics only",
+            CloudMaskMode.SOFT,
+            legacy.capability?.maskMode
+        )
+        assertTrue(legacy.capability?.supports(CloudModelTask.PAINTED_MASK_EDIT) ?: false)
+        assertTrue(legacy.capability?.supports(CloudModelTask.BACKGROUND_REPLACE) ?: false)
+    }
+
+    @Test
     fun shouldExposeUnknownCapabilityOnTheTarget_whenTheModelWasSavedWithoutOne() {
         val profile = profile(
             models = listOf(model("m-unknown", "Unknown", "model-unknown", capability = null))

@@ -63,6 +63,19 @@ class CloudModelSettingsTest {
     }
 
     @Test
+    fun shouldDefaultNewArkModelsToSoftMaskSemantics_whenTheDialogIsEmpty() {
+        val ark = CloudModelForm.valuesOf(null, CloudProviderKind.ARK)
+        val openAi = CloudModelForm.valuesOf(null, CloudProviderKind.OPENAI_COMPATIBLE)
+
+        assertEquals(
+            "Ark has no binary mask, so a new entry must not claim HARD",
+            CloudMaskMode.SOFT,
+            ark.maskMode
+        )
+        assertEquals(CloudMaskMode.HARD, openAi.maskMode)
+    }
+
+    @Test
     fun shouldStoreNoCapability_whenTheUserMarksTheModelAsUnknown() {
         val values = CloudModelForm.valuesOf(null).copy(
             displayName = "New model",

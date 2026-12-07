@@ -25,6 +25,48 @@ class CloudModelPreflightTest {
     }
 
     @Test
+    fun shouldAcceptAMaskedTask_whenTheModelDeclaresSoftSemanticsOnly() {
+        // Ark has no mask field: the staged mask becomes a bbox prompt, so SOFT must pass a masked
+        // request instead of being treated like "no mask support".
+        val blockers = CloudModelPreflight.blockersOf(
+            capability = capability(
+                tasks = setOf(
+                    CloudModelTask.WHOLE_IMAGE_EDIT,
+                    CloudModelTask.PAINTED_MASK_EDIT,
+                    CloudModelTask.BACKGROUND_REPLACE
+                ),
+                maskMode = CloudMaskMode.SOFT
+            ),
+            mode = CloudEditMode.SUBJECT_BACKGROUND,
+            uploadLongEdgePx = 2048
+        )
+
+        assertTrue(blockers.toString(), blockers.isEmpty())
+        assertNull(CloudModelPreflight.issueFor(blockers))
+    }
+
+    @Test
+    fun shouldReportTheMissingMaskChannel_whenTheModelDeclaresNone() {
+        val blockers = CloudModelPreflight.blockersOf(
+            capability = capability(
+                tasks = setOf(
+                    CloudModelTask.WHOLE_IMAGE_EDIT,
+                    CloudModelTask.PAINTED_MASK_EDIT
+                ),
+                maskMode = CloudMaskMode.NONE
+            ),
+            mode = CloudEditMode.PAINTED_MASK,
+            uploadLongEdgePx = 2048
+        )
+
+        assertEquals(listOf(CloudModelBlocker.MASK_NOT_SUPPORTED), blockers)
+        assertEquals(
+            CloudEditInputIssue.MASK_NOT_SUPPORTED,
+            CloudModelPreflight.issueFor(blockers)
+        )
+    }
+
+    @Test
     fun shouldReportUnknownCapability_whenNothingWasDeclared() {
         val blockers = CloudModelPreflight.blockersOf(null, CloudEditMode.WHOLE_IMAGE, 2048)
 

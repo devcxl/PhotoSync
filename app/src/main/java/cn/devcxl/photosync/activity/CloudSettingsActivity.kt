@@ -313,7 +313,8 @@ class CloudSettingsActivity : AppCompatActivity() {
             return
         }
         CloudModelEditorDialog(this, profile.kind, ::saveModel).show(
-            values = CloudModelForm.valuesOf(null).copy(modelId = UUID.randomUUID().toString()),
+            values = CloudModelForm.valuesOf(null, profile.kind)
+                .copy(modelId = UUID.randomUUID().toString()),
             isNew = true
         )
     }
@@ -399,6 +400,7 @@ class CloudSettingsActivity : AppCompatActivity() {
             CloudProviderKind.OPENAI_COMPATIBLE -> R.string.cloud_kind_openai
             CloudProviderKind.GEMINI -> R.string.cloud_kind_gemini
             CloudProviderKind.COMFY_UI -> R.string.cloud_kind_comfy
+            CloudProviderKind.ARK -> R.string.cloud_kind_ark
         }
     )
 

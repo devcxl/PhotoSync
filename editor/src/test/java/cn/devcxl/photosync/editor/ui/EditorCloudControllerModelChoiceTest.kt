@@ -137,6 +137,53 @@ class EditorCloudControllerModelChoiceTest {
     }
 
     @Test
+    fun shouldConfirmTheArkEndpoint_whenTheSessionPickIsAnArkModel() {
+        // The active profile stays the OpenAI-compatible default; only the picked model is Ark.
+        source.targets = listOf(
+            target(
+                profileId = "ark-session",
+                modelId = "ark-img",
+                displayName = "Ark static image",
+                modelName = "doubao-seededit",
+                capability = CloudModelCapability(
+                    tasks = setOf(
+                        CloudModelTask.WHOLE_IMAGE_EDIT,
+                        CloudModelTask.PAINTED_MASK_EDIT,
+                        CloudModelTask.BACKGROUND_REPLACE
+                    ),
+                    // Ark has no mask field; local edits are semantic bbox prompts.
+                    maskMode = CloudMaskMode.SOFT
+                ),
+                baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+                kind = CloudProviderKind.ARK,
+                profileName = "Ark (Beijing)"
+            )
+        )
+        val controller = controller()
+        controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
+        controller.onCloudPromptChanged("把天空换成傍晚")
+
+        controller.onCloudGenerateClicked()
+
+        val confirmation = host.confirmations.single()
+        assertEquals(
+            "the sheet must name the endpoint of the picked model, not the active default",
+            "https://ark.cn-beijing.volces.com/api/v3",
+            confirmation.endpoint
+        )
+        assertEquals("Ark (Beijing)", confirmation.providerName)
+        assertEquals("ark-session", confirmation.profileId)
+        assertEquals("doubao-seededit", confirmation.modelName)
+        assertEquals(CloudEditMode.PAINTED_MASK, confirmation.mode)
+        assertTrue("Ark's soft contract must not block a masked request", confirmation.capabilityKnown)
+        assertFalse(
+            "a SOFT mask channel is usable, so it must not be reported as unsupported",
+            host.toasts.contains(R.string.editor_cloud_mask_unsupported)
+        )
+        assertNull("nothing blocks a SOFT masked task", state().modelBlockedHintRes)
+    }
+
+    @Test
     fun shouldIncludeTheMaskSize_whenALocalMaskIsUploaded() {
         val controller = controller()
         controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
@@ -465,11 +512,13 @@ class EditorCloudControllerModelChoiceTest {
         displayName: String = "Fast model",
         modelName: String = "model-fast",
         capability: CloudModelCapability? = declaredCapability(),
-        baseUrl: String = "https://gateway.example.test"
+        baseUrl: String = "https://gateway.example.test",
+        kind: CloudProviderKind = CloudProviderKind.OPENAI_COMPATIBLE,
+        profileName: String = "Loopback gateway"
     ) = CloudModelTarget(
         profileId = profileId,
-        profileName = "Loopback gateway",
-        kind = CloudProviderKind.OPENAI_COMPATIBLE,
+        profileName = profileName,
+        kind = kind,
         baseUrl = baseUrl,
         model = CloudModel(modelId, displayName, modelName, capability)
     )

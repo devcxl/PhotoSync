@@ -12,8 +12,8 @@
     <string name="editor_cloud_target_legacy">Single layer</string>
     <string name="editor_cloud_prompt_hint">e.g. turn the jacket into a deep blue trench coat, keep the light</string>
     <string name="editor_cloud_generate">Generate</string>
-    <string name="editor_cloud_soft_mask_warning">The Gemini engine does not guarantee strict pixel boundaries</string>
-    <string name="editor_cloud_provider_hint">Works with OpenAI / Gemini / self-hosted ComfyUI; results become a mid-pipeline layer you can keep colour grading.</string>
+    <string name="editor_cloud_soft_mask_warning">This model has no binary mask; the region is only described in the prompt, so strict pixel boundaries are not guaranteed</string>
+    <string name="editor_cloud_provider_hint">Works with OpenAI / Gemini / Volcengine Ark / self-hosted ComfyUI; results become a mid-pipeline layer you can keep colour grading.</string>
     <string name="editor_cloud_opacity_label">Layer opacity</string>
     <string name="editor_cloud_opacity_value">%1$d%%</string>
     <string name="editor_cloud_feather_label">Mask feather</string>
@@ -55,7 +55,7 @@
 
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">First cloud-generated edit</string>
-    <string name="editor_cloud_consent_message">The photo is stripped of all EXIF / GPS metadata and scaled so its long edge is at most 2048 px before it is sent directly to the BYOK endpoint you configured (OpenAI / Gemini / self-hosted ComfyUI). PhotoSync never sees or stores your photo or API key; the endpoint provider may charge for the request.</string>
+    <string name="editor_cloud_consent_message">The photo is stripped of all EXIF / GPS metadata and scaled so its long edge is at most 2048 px before it is sent directly to the BYOK endpoint you configured (OpenAI / Gemini / Volcengine Ark / self-hosted ComfyUI). PhotoSync never sees or stores your photo or API key; the endpoint provider may charge for the request.</string>
     <string name="editor_cloud_consent_accept">I understand, send it</string>
     <string name="editor_cloud_consent_cancel">Cancel</string>
 

@@ -391,6 +391,7 @@ class CloudEditService internal constructor(
         CloudProviderKind.OPENAI_COMPATIBLE -> "openai"
         CloudProviderKind.GEMINI -> "gemini"
         CloudProviderKind.COMFY_UI -> "comfyui"
+        CloudProviderKind.ARK -> "ark"
     }
 
     /** True when the returned frame keeps the request's aspect within [MAX_ASPECT_DRIFT]. */

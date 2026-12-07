@@ -6,7 +6,7 @@
     <string name="cloud_master_title">Enable cloud generative edits (BYOK)</string>
     <string name="cloud_master_desc">Off by default. When enabled, only edits you start send an EXIF-free copy to the endpoint you configured; secrets are encrypted with the on-device AndroidKeyStore.</string>
     <string name="cloud_master_off_hint">Cloud features are off: the app sends nothing to any external endpoint until you enable the switch above.</string>
-    <string name="cloud_intro">Pure BYOK. The app ships no backend; enter your own OpenAI-compatible gateway, Gemini or self-hosted ComfyUI endpoint.</string>
+    <string name="cloud_intro">Pure BYOK. The app ships no backend; enter your own OpenAI-compatible gateway, Gemini, Volcengine Ark or self-hosted ComfyUI endpoint.</string>
 
     <!-- Profile list -->
     <string name="cloud_profiles_title">Provider profiles</string>
@@ -17,10 +17,12 @@
     <string name="cloud_kind_openai">OpenAI compatible</string>
     <string name="cloud_kind_gemini">Gemini Interactions</string>
     <string name="cloud_kind_comfy">ComfyUI (self-hosted)</string>
+    <string name="cloud_kind_ark">Volcengine Ark (Seedream)</string>
     <string-array name="cloud_provider_kinds">
         <item>@string/cloud_kind_openai</item>
         <item>@string/cloud_kind_gemini</item>
         <item>@string/cloud_kind_comfy</item>
+        <item>@string/cloud_kind_ark</item>
     </string-array>
 
     <!-- Form -->
@@ -28,9 +30,9 @@
     <string name="cloud_field_name">Name</string>
     <string name="cloud_field_kind">Provider</string>
     <string name="cloud_field_base_url">Base URL</string>
-    <string name="cloud_base_url_hint">Gateway root without /v1: https://… or an explicitly allowed LAN http://192.168.x.x:8188</string>
+    <string name="cloud_base_url_hint">Gateway root without a version path: https://… or an explicitly allowed LAN http://192.168.x.x:8188; Ark uses https://ark.cn-beijing.volces.com (no /api/v3)</string>
     <string name="cloud_field_model">Model</string>
-    <string name="cloud_model_hint">Enter a model your gateway actually serves (no retired model is hardcoded)</string>
+    <string name="cloud_model_hint">Enter a model your gateway actually serves (no retired model is hardcoded); for Ark use the model id copied from its console</string>
     <string name="cloud_field_api_key">API key / token</string>
     <string name="cloud_api_key_hint_saved">Saved: %1$s (leave blank to keep)</string>
     <string name="cloud_api_key_hint_empty">Enter a secret; it is encrypted on this device</string>
