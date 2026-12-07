@@ -1,7 +1,9 @@
 # 云端改图（BYOK）使用与边界说明
 
-> **状态：PR 中的实验功能，未发布。** 本文对应提交 `49a62c6`。
+> **状态：PR 中的实验功能，未发布。** 本文对应提交 `89301db`。
 > 其中主体/背景两角色云端编辑已经接入 `EditGraph`、合成器、预览与导出链路，但**没有任何设备级验证证据**；火山方舟适配器也只做过代码级核验，**未用真实账户跑过**。在拿到真实证据前，不要对外宣称"已支持/已发布"。
+>
+> 分层入口由独立开关 `cloud_layered_editing` 控制：**默认关闭**，且与 BYOK 总开关 `cloud_enabled` **互相独立**。打开 BYOK 不会自动打开分层入口；关闭 BYOK 也不会改掉分层开关已存的值。
 
 ---
 
@@ -19,6 +21,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 | --- | --- |
 | 设置 → 云端增强 | 进入"云端生成式增强（BYOK）" |
 | 页首开关 | **默认关闭**；关闭时连"连通性测试"都会被拦下 |
+| 设置 → 云端增强 → 实验功能：分层改图（默认关闭） | 独立开关 `cloud_layered_editing`。开启后编辑器才会出现主体/背景目标、方舟原生拆图与补光入口；关闭后已保存的分层结果仍可重开、离线预览、导出，旧的单层编辑不受影响 |
 | 编辑器 → AI → 云端 | 真正发起改图；首次会弹隐私与费用告知 |
 
 ## 3. 配置单位是"服务 + 模型清单"
@@ -30,6 +33,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 - **任务**：整图 / 涂抹 / 换背景（可多选）
 - **掩码语义**：硬蒙版 / 软语义 / 无
 - **长边上限、字节上限、输入/输出格式**，以及"输出可带透明通道"等可选声明
+- **最大拆分图层数**：只对"拆图"任务生效（未勾选拆图时即使填了也按空处理）；留空表示由服务商默认；勾选拆图后填非正整数会被表单校验直接拦下（`CloudModelForm`）
 
 ### 未知能力一律不发送
 
@@ -57,7 +61,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 - **火山方舟**：无 mask 参数。涂抹区域被**在本地**换算成提示词里的 `<bbox>x1 y1 x2 y2</bbox>`（0–999 归一化），**蒙版图片本身不上传**（`ArkRegionMarker`）。这仍然是语义定位，不是像素契约。
 - **ComfyUI**：由你的工作流决定；没有接蒙版节点时只能整图改。
 
-> 局域网明文：应用自身有显式开关 + 私网校验，但 Android 平台默认禁止明文流量（应用清单未声明 `usesCleartextTraffic`，`targetSdk 36`），所以 `http://192.168.x.x:8188` 在真机上能否连通**尚未验证**，可能需要平台层配置或改用 HTTPS 反代。
+> 局域网明文：应用内有"允许局域网明文 HTTP"开关 + 私网校验，但那只是应用自己的策略判断。`targetSdk 36` 且应用清单未声明 `usesCleartextTraffic` / `networkSecurityConfig`，Android 平台对明文 HTTP 一律拒绝，所以 `http://私有IP:8188` **会被平台策略拦下，应用内开关不能绕过平台策略**。当前可行的做法是在前面放一个 HTTPS 反代（自签证书还需在设备上信任），或者等后续版本在平台层显式放行明文流量。
 
 ### 两角色（主体 / 背景）编辑：同一 PR 的实验功能
 
@@ -65,6 +69,13 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 - 合成：`CloudLayerSetCompositor` 用同一份固定 `SubjectMask` 把两角色融回一个 Post-Pass A 层；拿不到固定蒙版、蒙版被换、几何帧不一致或资产校验失败时**不合成**（`NO_FIXED_MASK` / `MASK_CHANGED` / `GEOMETRY_MISMATCH` / `ASSET_INVALID`）。
 - 链路：预览（`PostPassAFrameRenderer` / `EditorPreviewSession`）与导出（`BakeExporter` / `BakeFrameFactory`）都已接这条合成结果。
 - 仍然只是实验：功能未发布，也没有真机证据（发丝、半透明、大幅位移、主体占满画面都未验证）。"能选两层"不等于"未选层像素不变"。
+
+### 分层结果的边界
+
+- **几何冲突（裁剪 / 旋转 / 透视 / 液化）**：每层都绑定在生成时的画幅上，改动几何时先逐层校验。若有层不匹配，对话框会**列出具体会被移除的层**（主体层 / 背景层 / 旧单层），只有两个选择：**移除这些层并应用新几何**，或**取消几何改动**。这里**没有**"只保留某一层"的选项 —— 两层同时失配时，被保留下来的那层同样已经错位，保留它只会误导用户。
+- **原子撤销**：接受补光时，背景与补光作为**一步撤销**写入（撤销一次即回到换背景之前的图）；拒绝补光只保留背景，同样只产生一步。两条路径都不会留下半应用的补光。
+- **透明导出**：透明 PNG 只属于既有的"主体抠图"路径 —— 只有 `subject.bgMode = TRANSPARENT` 时导出才选 PNG（`BakeOutputNaming`），云层结果默认走 JPEG。**云层叠加 + 透明去背的组合未验证**，本文不把它算作已支持。
+- **更高版本的编辑图**：若某张照片的编辑由更新版本的 App 保存（`schema_version` 列或 JSON 里的 `schema` 高于当前 `CURRENT_SCHEMA_VERSION`），编辑器会提示"该照片含新版本编辑"并退出，既不加载也不写回；保存层（`RoomEditStore`）同样拒绝覆盖这种行；冷启动的 AI 资产 GC 会**整目录跳过**该照片，避免删掉新版本仍引用的资产。
 
 ## 5. "连通性测试"不是真实改图
 
@@ -132,14 +143,15 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 ## 12. 代码指针
 
 `editor/src/main/java/cn/devcxl/photosync/editor/cloud/` 下：`CloudProviderKind`（四类）、`CloudModelCatalog`/`CloudModelConfigCodec`/`CloudModelPreflight`（模型清单与能力门禁）、`CloudRequestPreflight`/`CloudEditConfirmation`（确认与二次校验）、`OpenAiEditProvider`、`GeminiEditProvider`、`ArkEditProvider`、`ArkRegionMarker`、`ComfyUiEditProvider`/`ComfyUiHttpClient`、`CloudRelightService`（补光）、`CloudNetworkPolicy`（HTTPS/私网/拒重定向）、`ByokSecretStore`（密钥）。
-两角色链路：`editor/src/main/java/cn/devcxl/photosync/editor/domain/EditGraph.kt`（`cloudLayers` / `LayerRole` / `LayerTarget`）、`editor/src/main/java/cn/devcxl/photosync/editor/render/CloudLayerSetCompositor.kt`（合成与失败状态）、`render/PostPassAFrameRenderer.kt`、`render/EditorPreviewSession.kt`、`export/BakeExporter.kt`。
+两角色链路：`editor/src/main/java/cn/devcxl/photosync/editor/domain/EditGraph.kt`（`cloudLayers` / `LayerRole` / `LayerTarget`）、`editor/src/main/java/cn/devcxl/photosync/editor/render/CloudLayerSetCompositor.kt`（合成与失败状态；`BASE_ONLY` 为角色层集被拒但健康旧单层仍渲染，逐角色降级见 `inspectDetailed().problems`）、`render/PostPassAFrameRenderer.kt`、`render/EditorPreviewSession.kt`、`export/BakeExporter.kt`。
+版本与保护：`editor/src/main/java/cn/devcxl/photosync/editor/domain/EditGraphVersionGate.kt`（高版本闸门，读路径与写路径共用同一判定）、`app/src/main/java/cn/devcxl/photosync/data/NewerSchemaPhotoIds.kt`（冷启动资产 GC 的跳过名单）、`editor/src/main/java/cn/devcxl/photosync/editor/ui/CloudGeometryGuard.kt`（几何冲突检测，只移除失配层）、`ui/CloudDialogs.kt`（列出被移除层名的冲突弹窗）、`ui/EditorRelightFlow.kt`（`acceptRelight`：背景 + 补光一步撤销）。
 界面文案：`app/src/main/res/values/strings_cloud_settings.xml`、`editor/src/main/res/values/strings_ai_cloud.xml`。
 
 ## 13. 未验证清单
 
-1. 方舟真实账户的模型开通、可用模型 ID、限流与审核结果——**未测**。
-2. `/api/v3/models` 探针端点是否真实存在——**未取证**。
-3. 各模型在 OpenAiEditProvider / GeminiEditProvider 上的真实可用性、价格、配额——**未测**。
-4. 两角色（主体/背景）云端编辑：已接数据模型、合成器、预览与导出，但属实验功能、未发布，**无设备证据**（发丝、半透明、大幅位移、主体占满画面均未验证）。
-5. 方舟原生拆图：本版不保证入口存在；只有版本开放入口且所选模型声明拆图能力时才可能可用，**未验证**。
-6. 补光在真实端点上的效果与额外费用——**未测**。
+1. 真实账号与端点：OpenAI / Gemini / 火山方舟三家都**未用真实账户跑过**（模型是否开通、可用模型 ID、限流、价格与配额）；方舟 `/api/v3/models` 探针端点是否真实存在——**未取证**。
+2. 方舟原生拆图的真实效果（层数上限、接缝、透明层质量）——**未测**。
+3. 补光在真实端点上的效果与额外费用——**未测**。
+4. 真机 6 项：飞行模式 0 外发、24 MP / 60 MP 内存与耗时、列带接缝、透明 Alpha、相册单条目与原片字节、真实 Activity / MediaStore 重开——**全部 pending**。
+5. 云层叠加 + 透明去背的组合——**未验证**。
+6. 高版本编辑图防护：只有 JVM 单元测试（版本闸门、保存拒绝、资产 GC 跳过），**无设备 / 跨版本实测**。
