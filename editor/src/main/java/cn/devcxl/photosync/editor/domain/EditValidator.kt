@@ -13,7 +13,7 @@ object EditValidator {
     private const val MAX_GEOMETRY_DIGEST_LENGTH = 128
     private const val MAX_PROVIDER_TAG_LENGTH = 64
     private const val MAX_CLOUD_FEATHER_PX = 128.0f
-    private const val MAX_CLOUD_LAYERS = 2
+    private const val MAX_CLOUD_LAYERS = 3
 
     /**
      * Returns [graph] with every externally reachable value clamped or dropped into its legal
@@ -286,9 +286,10 @@ object EditValidator {
     /**
      * Sanitizes the layer set, keeping at most one layer per role.
      *
-     * Explicit subject/background roles win over a legacy [LayerRole.UNSPECIFIED] entry so a
-     * corrupt row can never push a real role out of the two-layer budget. Duplicate roles collapse
-     * to their first surviving entry.
+     * The two editable roles are subject and background; a legacy [LayerRole.UNSPECIFIED] entry is
+     * the pre-split **base** layer, not a third editable role. It survives alongside both roles so
+     * adding a background to an old whole-image result never drops the pixels the untouched region
+     * must keep. Duplicate roles collapse to their first surviving entry.
      */
     private fun sanitizeCloudLayers(layers: List<CloudEditLayerRef>): List<CloudEditLayerRef> {
         val seen = HashSet<LayerRole>(LayerRole.entries.size)

@@ -93,14 +93,15 @@ class EditGraphV3LayerSetTest {
 
         val clean = EditValidator.sanitize(duplicated)
 
-        assertEquals(2, clean.cloudLayers.size)
+        assertEquals(3, clean.cloudLayers.size)
         assertEquals(LayerRole.SUBJECT, clean.cloudLayers[0].role)
         assertEquals(LayerRole.BACKGROUND, clean.cloudLayers[1].role)
+        assertEquals(LayerRole.UNSPECIFIED, clean.cloudLayers[2].role)
         assertEquals("bg1", clean.cloudLayers[1].imageRelPath.substringAfter("cloud_layer_").substringBefore('_'))
     }
 
     @Test
-    fun shouldPreferAnExplicitRoleOverALegacyLayer_whenTheSetOverflows() {
+    fun shouldKeepTheLegacyBaseAlongsideBothRoles_whenSanitizingThreeLayers() {
         val graph = EditGraph(
             cloudLayers = listOf(
                 layer(LayerRole.UNSPECIFIED, "legacy"),
@@ -111,8 +112,30 @@ class EditGraphV3LayerSetTest {
 
         val clean = EditValidator.sanitize(graph)
 
-        assertEquals(setOf(LayerRole.SUBJECT, LayerRole.BACKGROUND), clean.cloudLayers.map { it.role }.toSet())
+        assertEquals(
+            "the pre-split base is kept so an untouched region can stay on pre-edit pixels",
+            setOf(LayerRole.SUBJECT, LayerRole.BACKGROUND, LayerRole.UNSPECIFIED),
+            clean.cloudLayers.map { it.role }.toSet()
+        )
         assertTrue(clean.hasRoleLayers())
+    }
+
+    @Test
+    fun shouldRoundTripTheLegacyBaseAlongsideBothRoles_whenEncodingAndDecoding() {
+        val original = EditGraph(
+            cloudLayers = listOf(
+                layer(LayerRole.SUBJECT, "fg"),
+                layer(LayerRole.BACKGROUND, "bg"),
+                layer(LayerRole.UNSPECIFIED, "legacy")
+            )
+        )
+
+        val decoded = checkNotNull(EditGraphJsonCodec.decode(EditGraphJsonCodec.encode(original)))
+
+        assertEquals(3, decoded.cloudLayers.size)
+        assertEquals(LayerRole.UNSPECIFIED, decoded.layerForRole(LayerRole.UNSPECIFIED)?.role)
+        assertEquals(LayerRole.SUBJECT, decoded.layerForRole(LayerRole.SUBJECT)?.role)
+        assertEquals(LayerRole.BACKGROUND, decoded.layerForRole(LayerRole.BACKGROUND)?.role)
     }
 
     @Test

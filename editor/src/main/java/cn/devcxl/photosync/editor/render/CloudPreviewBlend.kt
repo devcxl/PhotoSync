@@ -55,11 +55,17 @@ internal object CloudPreviewBlend {
         if (width <= 0 || height <= 0) return null
         if (graph.hasRoleLayers()) {
             val composite = CloudLayerSetResolver(store).resolve(graph, width, height, sourceAspect)
-            if (!composite.isComposed) {
+            val pixels = composite.pixels
+            if (pixels == null) {
                 Timber.w("Preview skips the cloud layer set: %s", composite.status)
                 return null
             }
-            return composite.pixels
+            if (!composite.isComposed) {
+                // The roles were refused but a healthy legacy base still had pixels; applying it is
+                // strictly better than silently reverting the photo to its original film.
+                Timber.w("Preview keeps the legacy base only: %s", composite.status)
+            }
+            return pixels
         }
         val layer = graph.cloudLayers.firstOrNull() ?: return null
         if (!CloudGeometryDigest.matches(layer, graph.geometry)) {

@@ -316,6 +316,164 @@ class CloudLayerSetCompositorTest {
         assertEquals(255, Color.alpha(composed.argb[1]))
     }
 
+    @Test
+    fun shouldKeepTheLegacyBaseInTheSubjectRegion_whenTheBackgroundRoleIsAdded() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeBase(SOLID_BLUE),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertTrue(result.isComposed)
+        assertEquals(setOf(LayerRole.BACKGROUND), result.appliedRoles)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        // The untouched subject must stay on the pre-edit base pixels, never the original film.
+        assertEquals(SOLID_BLUE, frame[0])
+        assertEquals(SOLID_BLUE, frame[1])
+        assertEquals(SOLID_BLUE, frame[4])
+        assertEquals(SOLID_BLUE, frame[5])
+        assertEquals(SOLID_RED, frame[2])
+        assertEquals(SOLID_RED, frame[3])
+    }
+
+    @Test
+    fun shouldKeepTheLegacyBaseInTheBackgroundRegion_whenTheSubjectRoleIsAdded() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeBase(SOLID_BLUE),
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertTrue(result.isComposed)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        assertEquals(SOLID_GREEN, frame[0])
+        assertEquals(SOLID_GREEN, frame[1])
+        assertEquals(SOLID_GREEN, frame[4])
+        assertEquals(SOLID_GREEN, frame[5])
+        assertEquals(SOLID_BLUE, frame[2])
+        assertEquals(SOLID_BLUE, frame[3])
+    }
+
+    @Test
+    fun shouldOverlayBothRolesOnTopOfTheLegacyBase_whenBothArePresent() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeBase(SOLID_BLUE),
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertTrue(result.isComposed)
+        assertEquals(setOf(LayerRole.SUBJECT, LayerRole.BACKGROUND), result.appliedRoles)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        assertEquals(SOLID_GREEN, frame[0])
+        assertEquals(SOLID_RED, frame[2])
+    }
+
+    @Test
+    fun shouldKeepTheHealthyRoleAndReportOnlyTheDamagedOne_whenOneRoleAssetIsMissing() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val subject = writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef)
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+        File(filesDir, background.imageRelPath).writeBytes(byteArrayOf(1, 2, 3))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(subject, background)
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertTrue("the healthy role must still render", result.isComposed)
+        assertEquals(setOf(LayerRole.SUBJECT), result.appliedRoles)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        assertEquals(SOLID_GREEN, frame[0])
+        // The damaged background does not mask the healthy subject, and the set reports the damage.
+        val inspection = CloudLayerSetResolver(assets).inspectDetailed(graph)
+        assertEquals(setOf(LayerRole.BACKGROUND), inspection.problems.keys)
+        assertEquals(CloudLayerSetStatus.ASSET_INVALID, inspection.problems[LayerRole.BACKGROUND])
+        assertTrue(LayerRole.SUBJECT !in inspection.problems)
+        assertEquals(CloudLayerSetStatus.ASSET_INVALID, inspection.status)
+    }
+
+    @Test
+    fun shouldUseTheLegacyBaseThroughTheSharedPreviewEntryPoint_whenBackgroundIsAdded() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeBase(SOLID_BLUE),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+            )
+        )
+
+        // The preview entry point and the bake both call CloudLayerSetResolver.resolve.
+        val pixels = checkNotNull(CloudPreviewBlend.prepare(assets, graph, WIDTH, HEIGHT))
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, pixels)
+
+        assertEquals(SOLID_BLUE, frame[0])
+        assertEquals(SOLID_RED, frame[2])
+    }
+
+    @Test
+    fun shouldBlendAFractionalLegacyBaseUnderTheBackgroundRole() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeBase(SOLID_BLUE, opacity = 50),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertTrue(result.isComposed)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        // Background region: the role fully covers the 50% base (a = b + w - b*w = 1).
+        assertEquals(SOLID_RED, frame[2])
+        // Subject region: only the 50% opaque base remains, blended over the original.
+        val original = BASE_FRAME[0]
+        assertEquals(
+            (Color.red(original) * 0.5f + Color.red(SOLID_BLUE) * 0.5f + 0.5f).toInt(),
+            Color.red(frame[0])
+        )
+    }
+
+    private fun writeBase(color: Int, opacity: Int = 100): CloudEditLayerRef {
+        val ref = checkNotNull(assets.write(PHOTO_ID, AiAssetKind.CLOUD_LAYER, pngBytes(color)))
+        return CloudEditLayerRef(
+            imageRelPath = ref.relativePath,
+            maskRelPath = null,
+            sha256 = ref.sha256,
+            opacity = opacity,
+            geometryDigest = CloudGeometryDigest.digest(GeometryOps()),
+            providerTag = "test",
+            role = LayerRole.UNSPECIFIED,
+            fixedMaskRef = null
+        )
+    }
+
     private fun writeMask(
         coverage: FloatArray,
         width: Int = WIDTH,
@@ -379,6 +537,7 @@ class CloudLayerSetCompositorTest {
 
         val SOLID_RED: Int = Color.rgb(220, 30, 30)
         val SOLID_GREEN: Int = Color.rgb(30, 200, 60)
+        val SOLID_BLUE: Int = Color.rgb(20, 60, 220)
         val MISSING_MASK_REF = "edits/21/subject_mask_${"f".repeat(64)}.png"
         val BASE_FRAME: IntArray = IntArray(WIDTH * HEIGHT) { index ->
             Color.rgb(20 + index * 3, 40 + index * 5, 60 + index * 7)

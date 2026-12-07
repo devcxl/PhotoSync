@@ -18,6 +18,8 @@ import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.LayerRole
+import cn.devcxl.photosync.editor.render.CloudLayerSetInspection
 import cn.devcxl.photosync.editor.render.CloudLayerSetResolver
 import cn.devcxl.photosync.editor.render.CloudLayerSetStatus
 import cn.devcxl.photosync.editor.settings.PreferencesCloudLayerTargetStore
@@ -226,16 +228,49 @@ internal object EditorCloudBindings {
             consent = consent,
             relightExecutor = CloudRelightService(context, photoId, providers),
             problemInspector = { graph ->
-                when (CloudLayerSetResolver(AiAssetStore(context.filesDir)).inspect(graph)) {
-                    CloudLayerSetStatus.NO_FIXED_MASK -> CloudLayerProblem.FIXED_MASK_MISSING
-                    CloudLayerSetStatus.MASK_CHANGED -> CloudLayerProblem.MASK_CHANGED
-                    CloudLayerSetStatus.ASSET_INVALID -> CloudLayerProblem.ASSET_MISSING
-                    CloudLayerSetStatus.GEOMETRY_MISMATCH -> CloudLayerProblem.GEOMETRY_MISMATCH
-                    CloudLayerSetStatus.COMPOSED, CloudLayerSetStatus.NO_LAYER -> null
-                }
+                cloudLayerProblem(
+                    CloudLayerSetResolver(AiAssetStore(context.filesDir)).inspectDetailed(graph)
+                )
             },
             layerTargetStore = PreferencesCloudLayerTargetStore(SettingsStorage.open(context), photoId),
             splitController = splitController
         )
+    }
+}
+
+/**
+ * Maps a per-layer inspection to the panel hint without hiding a damaged role behind a healthy one.
+ *
+ * Shared problems (a changed or missing fixed mask) affect every role and win; otherwise exactly one
+ * damaged layer is named so the remaining healthy layers keep rendering with an explicit notice.
+ */
+internal fun cloudLayerProblem(inspection: CloudLayerSetInspection): CloudLayerProblem? {
+    when (inspection.status) {
+        CloudLayerSetStatus.MASK_CHANGED -> return if (inspection.baseRetained) {
+            // Saying only "the mask changed" would read as "your edit is gone"; the base is not.
+            CloudLayerProblem.BASE_KEPT_MASK_CHANGED
+        } else {
+            CloudLayerProblem.MASK_CHANGED
+        }
+        CloudLayerSetStatus.NO_FIXED_MASK -> return if (inspection.baseRetained) {
+            CloudLayerProblem.BASE_KEPT_FIXED_MASK_MISSING
+        } else {
+            CloudLayerProblem.FIXED_MASK_MISSING
+        }
+        else -> Unit
+    }
+    val problems = inspection.problems
+    if (problems.isEmpty()) return null
+    if (problems.size == 1) {
+        return when (problems.keys.first()) {
+            LayerRole.SUBJECT -> CloudLayerProblem.SUBJECT_DEGRADED
+            LayerRole.BACKGROUND -> CloudLayerProblem.BACKGROUND_DEGRADED
+            LayerRole.UNSPECIFIED -> CloudLayerProblem.BASE_DEGRADED
+        }
+    }
+    return if (problems.values.all { it == CloudLayerSetStatus.GEOMETRY_MISMATCH }) {
+        CloudLayerProblem.GEOMETRY_MISMATCH
+    } else {
+        CloudLayerProblem.ASSET_MISSING
     }
 }

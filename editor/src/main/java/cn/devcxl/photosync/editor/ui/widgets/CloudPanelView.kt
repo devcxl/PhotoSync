@@ -25,11 +25,26 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
     /** The layer payload is missing or fails its content-addressed check. */
     ASSET_MISSING(R.string.editor_cloud_problem_asset_missing),
 
+    /** Only the subject role is damaged; the background role/base still renders. */
+    SUBJECT_DEGRADED(R.string.editor_cloud_problem_subject_degraded),
+
+    /** Only the background role is damaged; the subject role/base still renders. */
+    BACKGROUND_DEGRADED(R.string.editor_cloud_problem_background_degraded),
+
+    /** Only the legacy base is damaged; the role layers still overlay the original. */
+    BASE_DEGRADED(R.string.editor_cloud_problem_base_degraded),
+
     /** The layer was generated against a fixed SubjectMask that the graph no longer references. */
     MASK_CHANGED(R.string.editor_cloud_problem_mask_changed),
 
     /** The graph has no readable fixed SubjectMask, so the role layer cannot be composed. */
     FIXED_MASK_MISSING(R.string.editor_cloud_problem_fixed_mask_missing),
+
+    /** The roles are unusable because the mask changed, but the legacy base is still applied. */
+    BASE_KEPT_MASK_CHANGED(R.string.editor_cloud_problem_base_kept_mask_changed),
+
+    /** The roles are unusable for lack of a fixed mask, but the legacy base is still applied. */
+    BASE_KEPT_FIXED_MASK_MISSING(R.string.editor_cloud_problem_base_kept_fixed_mask_missing),
 
     /** The layer belongs to a different Pass A framing. */
     GEOMETRY_MISMATCH(R.string.editor_cloud_problem_geometry_mismatch)
