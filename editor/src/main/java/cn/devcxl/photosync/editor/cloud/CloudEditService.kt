@@ -17,6 +17,8 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
+import cn.devcxl.photosync.editor.domain.GeometryMath
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
@@ -131,6 +133,14 @@ class CloudEditService internal constructor(
                 CloudEditOutcome.Failed(CloudEditError.Invalid(CloudEditIssue.GENERIC))
             )
         }
+        // The fixed subject mask lives in pre-crop source space; map it through the same Pass A
+        // inverse the frame used so the uploaded provider mask lines up with the upload.
+        val maskInverse = command.subjectMask?.let { subject ->
+            GeometryMath.buildPassAInverseMatrix(
+                command.geometry,
+                subject.width.toFloat() / subject.height.toFloat()
+            )
+        }
         var mask: CloudUploadHandle? = null
         try {
             val featherPx = if (command.mode == CloudEditMode.WHOLE_IMAGE) {
@@ -138,8 +148,8 @@ class CloudEditService internal constructor(
             } else {
                 command.featherPx.takeIf { it.isFinite() && it > 0.0f } ?: 0.0f
             }
-            mask = createProviderMask(command, image.width, image.height)
-            val blendMask = buildBlendMask(command, image.width, image.height, featherPx)
+            mask = createProviderMask(command, image.width, image.height, maskInverse)
+            val blendMask = buildBlendMask(command, image.width, image.height, featherPx, maskInverse)
             if (mask != null && blendMask == null) {
                 throw CloudSanitizationException("Blend mask encoding failed")
             }
@@ -168,7 +178,8 @@ class CloudEditService internal constructor(
     private fun createProviderMask(
         command: CloudEditCommand,
         width: Int,
-        height: Int
+        height: Int,
+        subjectInverse: Mat3?
     ): CloudUploadHandle? = when (command.mode) {
         CloudEditMode.WHOLE_IMAGE -> null
         CloudEditMode.PAINTED_MASK -> writeEditableMask(
@@ -179,7 +190,8 @@ class CloudEditService internal constructor(
         CloudEditMode.SUBJECT_BACKGROUND -> writeSubjectMask(
             command.subjectMask ?: throw CloudSanitizationException("Missing subject mask"),
             width,
-            height
+            height,
+            subjectInverse ?: throw CloudSanitizationException("Missing subject mask mapping")
         )
     }
 
@@ -187,7 +199,8 @@ class CloudEditService internal constructor(
         command: CloudEditCommand,
         width: Int,
         height: Int,
-        featherPx: Float
+        featherPx: Float,
+        subjectInverse: Mat3?
     ): ByteArray? {
         val coverage = when (command.mode) {
             CloudEditMode.WHOLE_IMAGE -> return null
@@ -195,7 +208,7 @@ class CloudEditService internal constructor(
                 CloudBlendMask.paintedCoverage(mask, width, height)
             }
             CloudEditMode.SUBJECT_BACKGROUND -> command.subjectMask?.let { subject ->
-                CloudBlendMask.backgroundCoverage(subject, width, height)
+                subjectInverse?.let { CloudBlendMask.backgroundCoverage(subject, width, height, it) }
             }
         } ?: return null
         val feathered = CloudBlendMask.feather(coverage, width, height, featherPx)
@@ -211,9 +224,15 @@ class CloudEditService internal constructor(
     private fun writeSubjectMask(
         subject: SubjectMask,
         width: Int,
-        height: Int
+        height: Int,
+        inverse: Mat3
     ): CloudUploadHandle {
-        val bitmap = CloudMaskPngEncoder.createBackgroundEditableMaskBitmap(subject, width, height)
+        val bitmap = CloudMaskPngEncoder.createBackgroundEditableMaskBitmap(
+            subject,
+            width,
+            height,
+            inverse
+        )
         return try {
             val file = File(maskDirectory, "cloud_mask_${UUID.randomUUID()}.png")
             CloudMaskPngEncoder.writePreservingAlphaPng(bitmap, file)

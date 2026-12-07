@@ -225,6 +225,40 @@ class CloudEditServiceTest {
     }
 
     @Test
+    fun shouldWarpTheUploadedBackgroundMaskThroughTheCrop_whenBackgroundReplacementIsCropped() =
+        runBlocking {
+            consent.accept()
+            val source = solidBitmap(64, 48, Color.GREEN)
+            val subject = SubjectMask(
+                width = 64,
+                height = 48,
+                alpha = FloatArray(64 * 48) { index -> if (index % 64 < 32) 1.0f else 0.0f }
+            )
+            val provider = RecordingProvider()
+            val service = service(provider)
+
+            val outcome = service.execute(
+                CloudEditCommand(
+                    mode = CloudEditMode.SUBJECT_BACKGROUND,
+                    prompt = "replace the background",
+                    // The output frame is the right half of the pre-crop source, i.e. pure background.
+                    geometry = GeometryOps(crop = CropRect(0.5f, 0f, 1f, 1f)),
+                    source = source,
+                    subjectMask = subject,
+                    featherPx = 0.0f
+                )
+            ) {}
+
+            appliedLayer(outcome)
+            val providerMask = provider.capture?.maskBytes
+                ?: throw AssertionError("A background edit must send a mask")
+            // With the fixed mask mapped through the same crop, the whole upload is background and
+            // therefore editable. A blind stretch would still preserve the source's left half.
+            assertMaskPixel(providerMask, 4, 24, 0)
+            assertMaskPixel(providerMask, 60, 24, 0)
+        }
+
+    @Test
     fun shouldRejectLocalMask_whenProviderHasNoMaskChannel() = runBlocking {
         consent.accept()
         val provider = RecordingProvider(

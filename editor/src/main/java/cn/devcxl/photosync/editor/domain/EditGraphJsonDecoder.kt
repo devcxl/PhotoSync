@@ -307,7 +307,8 @@ internal object EditGraphJsonDecoder {
             featherPx = m.float("featherPx", 0.0f),
             geometryDigest = m.str("geometryDigest") ?: "",
             providerTag = m.str("providerTag") ?: "",
-            role = LayerRole.fromWireName(m.str("role"))
+            role = LayerRole.fromWireName(m.str("role")),
+            fixedMaskRef = m.str("fixedMaskRef")
         )
     }
 

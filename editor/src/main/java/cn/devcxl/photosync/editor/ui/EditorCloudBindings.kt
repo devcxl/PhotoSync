@@ -11,11 +11,17 @@ import cn.devcxl.photosync.editor.cloud.CloudEditService
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.cloud.ConfigStoreCloudProviderSource
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
+import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.render.CloudLayerSetResolver
+import cn.devcxl.photosync.editor.render.CloudLayerSetStatus
+import cn.devcxl.photosync.editor.settings.PreferencesCloudLayerTargetStore
+import cn.devcxl.photosync.editor.settings.SettingsStorage
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
+import cn.devcxl.photosync.editor.ui.widgets.CloudLayerProblem
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelView
@@ -143,7 +149,17 @@ internal object EditorCloudBindings {
             undoController = undoController,
             providers = providers,
             executor = CloudEditService(context, photoId, providers),
-            consent = consent
+            consent = consent,
+            problemInspector = { graph ->
+                when (CloudLayerSetResolver(AiAssetStore(context.filesDir)).inspect(graph)) {
+                    CloudLayerSetStatus.NO_FIXED_MASK -> CloudLayerProblem.FIXED_MASK_MISSING
+                    CloudLayerSetStatus.MASK_CHANGED -> CloudLayerProblem.MASK_CHANGED
+                    CloudLayerSetStatus.ASSET_INVALID -> CloudLayerProblem.ASSET_MISSING
+                    CloudLayerSetStatus.GEOMETRY_MISMATCH -> CloudLayerProblem.GEOMETRY_MISMATCH
+                    CloudLayerSetStatus.COMPOSED, CloudLayerSetStatus.NO_LAYER -> null
+                }
+            },
+            layerTargetStore = PreferencesCloudLayerTargetStore(SettingsStorage.open(context))
         )
     }
 }

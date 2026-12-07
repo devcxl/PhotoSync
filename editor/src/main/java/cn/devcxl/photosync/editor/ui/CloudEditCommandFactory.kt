@@ -11,6 +11,7 @@ import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.GeometryOps
 
 /**
@@ -79,7 +80,16 @@ internal class CloudEditCommandFactory(
                 host.showToast(R.string.editor_cloud_subject_mask_missing)
                 return null
             }
-            CloudMaskPngEncoder.createSubjectPaintedBitmap(subject, subject.width, subject.height)
+            // Sample the pre-crop mask through the same Pass A inverse the frame went through, so
+            // the uploaded subject region lines up with a cropped or rotated upload.
+            val sourceAspect = subject.width.toFloat() / subject.height.toFloat()
+            val inverse = GeometryMath.buildPassAInverseMatrix(geometry, sourceAspect)
+            CloudMaskPngEncoder.createSubjectPaintedBitmap(
+                subject,
+                source.width,
+                source.height,
+                inverse
+            )
         } else {
             host.paintedMaskBitmap()?.takeIf { !it.isRecycled }
         }

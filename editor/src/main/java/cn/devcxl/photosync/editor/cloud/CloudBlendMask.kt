@@ -5,6 +5,7 @@ import kotlin.math.roundToInt
 import android.graphics.Bitmap
 import android.graphics.Color
 
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
 
@@ -59,14 +60,41 @@ internal object CloudBlendMask {
     }
 
     /**
-     * Coverage of the inverted [subject]: the background (`alpha = 0`) is editable, the subject is
-     * preserved.
+     * Subject coverage in the **output frame**, sampled through [inverse] so a crop or rotation maps
+     * the pre-crop mask exactly like Pass A maps the pixels.
      */
-    fun backgroundCoverage(subject: SubjectMask, width: Int, height: Int): FloatArray {
+    fun subjectCoverage(
+        subject: SubjectMask,
+        width: Int,
+        height: Int,
+        inverse: Mat3
+    ): FloatArray {
         require(width > 0 && height > 0) { "Mask dimensions must be positive" }
-        val resampled = subject.resampled(width, height)
-        return FloatArray(width * height) { index ->
-            (1.0f - resampled.alpha[index]).coerceIn(0.0f, 1.0f)
+        val coverage = FloatArray(width * height)
+        for (row in 0 until height) {
+            val v = (row + 0.5f) / height
+            for (column in 0 until width) {
+                val u = (column + 0.5f) / width
+                val source = inverse.map(u, v)
+                coverage[row * width + column] = subject.sample(source.u, source.v)
+            }
+        }
+        return coverage
+    }
+
+    /**
+     * Coverage of the inverted [subject] in the output frame: the background (`alpha = 0`) is
+     * editable, the subject is preserved.
+     */
+    fun backgroundCoverage(
+        subject: SubjectMask,
+        width: Int,
+        height: Int,
+        inverse: Mat3
+    ): FloatArray {
+        val subjectCoverage = subjectCoverage(subject, width, height, inverse)
+        return FloatArray(subjectCoverage.size) { index ->
+            (1.0f - subjectCoverage[index]).coerceIn(0.0f, 1.0f)
         }
     }
 

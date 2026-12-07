@@ -38,6 +38,10 @@
     <string name="editor_cloud_subject_mask_missing">请先生成主体蒙版</string>
     <string name="editor_cloud_layer_target_required">该照片已有分层结果，请选择「主体层」或「背景层」再发送</string>
     <string name="editor_cloud_mask_changed">主体蒙版已更换，本次结果未应用；请重新发送</string>
+    <string name="editor_cloud_problem_asset_missing">该层资产缺失或校验失败，可重新生成；不会自动删除或重试。</string>
+    <string name="editor_cloud_problem_mask_changed">主体蒙版已更换，该层绑定的是旧蒙版；请为选中层重新生成，旧层不会被自动删除。</string>
+    <string name="editor_cloud_problem_fixed_mask_missing">缺少可读取的固定主体蒙版，无法合成该层；请先生成主体蒙版。</string>
+    <string name="editor_cloud_problem_geometry_mismatch">该层与当前画幅不匹配，可重新生成或移除；不会自动重投影。</string>
     <string name="editor_cloud_mask_unsupported">当前云端端点未配置局部蒙版节点，仅支持整图改图</string>
     <string name="editor_cloud_source_unavailable">画面尚未就绪，请稍后重试</string>
     <string name="editor_cloud_applied">云端图层已应用（可继续调色）</string>

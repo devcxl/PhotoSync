@@ -220,17 +220,20 @@ class AiAssetStoreTest {
 
     @Test
     fun shouldKeepBothRoleLayerPayloads_whenCollectingAGraphsAssetReferences() {
+        val sharedMask = "edits/7/subject_mask_${"a".repeat(64)}.png"
         val graph = EditGraph(
             cloudLayers = listOf(
                 CloudEditLayerRef(
                     imageRelPath = "edits/7/cloud_layer_bg.png",
                     maskRelPath = "edits/7/cloud_mask_bg.png",
-                    role = LayerRole.BACKGROUND
+                    role = LayerRole.BACKGROUND,
+                    fixedMaskRef = sharedMask
                 ),
                 CloudEditLayerRef(
                     imageRelPath = "edits/7/cloud_layer_fg.png",
                     maskRelPath = "edits/7/cloud_mask_fg.png",
-                    role = LayerRole.SUBJECT
+                    role = LayerRole.SUBJECT,
+                    fixedMaskRef = sharedMask
                 )
             )
         )
@@ -240,7 +243,8 @@ class AiAssetStoreTest {
                 "edits/7/cloud_layer_bg.png",
                 "edits/7/cloud_mask_bg.png",
                 "edits/7/cloud_layer_fg.png",
-                "edits/7/cloud_mask_fg.png"
+                "edits/7/cloud_mask_fg.png",
+                sharedMask
             ),
             store().referencedRelativePaths(graph)
         )

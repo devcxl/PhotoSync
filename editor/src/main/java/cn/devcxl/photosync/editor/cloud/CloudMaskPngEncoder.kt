@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import android.graphics.Bitmap
 import android.graphics.Color
 
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
@@ -60,20 +61,21 @@ internal object CloudMaskPngEncoder {
      *
      * The background is the edit target, so background pixels become fully transparent
      * (`alpha = 0`, editable) while the subject stays opaque (`alpha = 255`, preserved). The subject
-     * mask is sampled bilinearly, so the provider mask keeps the hair transition band instead of a
-     * stair-stepped silhouette.
+     * mask is sampled through [inverse], the same Pass A mapping the frame used, so the provider
+     * region still lines up after a crop or rotation.
      *
      * @return A new `ARGB_8888` bitmap owned by the caller.
      */
     fun createBackgroundEditableMaskBitmap(
         subject: SubjectMask,
         width: Int,
-        height: Int
+        height: Int,
+        inverse: Mat3
     ): Bitmap {
         require(width > 0 && height > 0) { "Mask dimensions must be positive" }
-        val resampled = subject.resampled(width, height)
+        val coverage = CloudBlendMask.subjectCoverage(subject, width, height, inverse)
         val pixels = IntArray(width * height) { index ->
-            val alpha = (resampled.alpha[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
+            val alpha = (coverage[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
                 .coerceIn(0, BYTE_MAX)
             Color.argb(alpha, 0, 0, 0)
         }
@@ -89,15 +91,21 @@ internal object CloudMaskPngEncoder {
      * Passing this through [createEditableMaskBitmap] turns the **subject** region into the editable
      * provider mask (transparent) and preserves the background, which is the subject-role request
      * semantics. [CloudBlendMask.paintedCoverage] on the same bitmap yields the subject coverage, so
-     * the provider mask and the persisted blend coverage describe the same region.
+     * the provider mask and the persisted blend coverage describe the same region. The coverage is
+     * sampled through [inverse] so the uploaded mask uses the same Pass A mapping as the frame.
      *
      * @return A new `ARGB_8888` bitmap owned by the caller.
      */
-    fun createSubjectPaintedBitmap(subject: SubjectMask, width: Int, height: Int): Bitmap {
+    fun createSubjectPaintedBitmap(
+        subject: SubjectMask,
+        width: Int,
+        height: Int,
+        inverse: Mat3
+    ): Bitmap {
         require(width > 0 && height > 0) { "Mask dimensions must be positive" }
-        val resampled = subject.resampled(width, height)
+        val coverage = CloudBlendMask.subjectCoverage(subject, width, height, inverse)
         val pixels = IntArray(width * height) { index ->
-            val level = (resampled.alpha[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
+            val level = (coverage[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
                 .coerceIn(0, BYTE_MAX)
             Color.argb(BYTE_MAX, level, level, level)
         }

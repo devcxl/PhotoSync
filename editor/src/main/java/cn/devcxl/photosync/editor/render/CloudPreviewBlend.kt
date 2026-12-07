@@ -27,7 +27,7 @@ internal object CloudPreviewBlend {
             if (maskRef.isEmpty()) return false
             return graph.cloudLayers
                 .filter { it.role != cn.devcxl.photosync.editor.domain.LayerRole.UNSPECIFIED }
-                .all { it.maskRelPath?.trim() == maskRef && CloudGeometryDigest.matches(it, graph.geometry) }
+                .all { it.fixedMaskRef?.trim() == maskRef && CloudGeometryDigest.matches(it, graph.geometry) }
         }
         val layer = graph.cloudLayers.firstOrNull() ?: return false
         return CloudGeometryDigest.matches(layer, graph.geometry)
