@@ -67,6 +67,13 @@
             android:text="@string/cloud_model_task_background"
             android:textSize="13sp" />
 
+        <CheckBox
+            android:id="@+id/cloudModelTaskSplitCheck"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/cloud_model_task_split"
+            android:textSize="13sp" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

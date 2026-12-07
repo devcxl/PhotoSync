@@ -21,6 +21,7 @@ internal data class CloudModelFormValues(
     val supportsWholeImage: Boolean,
     val supportsPaintedMask: Boolean,
     val supportsBackgroundReplace: Boolean,
+    val supportsLayerSplit: Boolean,
     val maskMode: CloudMaskMode,
     val maxLongEdgePx: String,
     val maxUploadBytes: String,
@@ -61,6 +62,8 @@ internal object CloudModelForm {
         supportsPaintedMask = model?.capability?.supports(CloudModelTask.PAINTED_MASK_EDIT) ?: true,
         supportsBackgroundReplace =
         model?.capability?.supports(CloudModelTask.BACKGROUND_REPLACE) ?: true,
+        supportsLayerSplit =
+        model?.capability?.supports(CloudModelTask.LAYER_DECOMPOSITION) ?: false,
         maskMode = model?.capability?.maskMode ?: defaultMaskMode(kind),
         maxLongEdgePx = model?.capability?.maxLongEdgePx?.toString().orEmpty(),
         maxUploadBytes = model?.capability?.maxUploadBytes?.toString().orEmpty(),
@@ -122,6 +125,7 @@ internal object CloudModelForm {
         if (values.supportsWholeImage) tasks += CloudModelTask.WHOLE_IMAGE_EDIT
         if (values.supportsPaintedMask) tasks += CloudModelTask.PAINTED_MASK_EDIT
         if (values.supportsBackgroundReplace) tasks += CloudModelTask.BACKGROUND_REPLACE
+        if (values.supportsLayerSplit) tasks += CloudModelTask.LAYER_DECOMPOSITION
         return tasks
     }
 

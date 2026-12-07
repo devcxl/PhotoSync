@@ -77,6 +77,7 @@
     <string name="cloud_model_task_whole">整图</string>
     <string name="cloud_model_task_painted">涂抹</string>
     <string name="cloud_model_task_background">换背景</string>
+    <string name="cloud_model_task_split">拆图（原生图层拆分）</string>
     <string name="cloud_model_task_none">未声明</string>
     <string name="cloud_model_join">、</string>
     <string name="cloud_model_mask_hard">硬蒙版</string>

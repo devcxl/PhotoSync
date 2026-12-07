@@ -53,6 +53,8 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
  * @property modelBlockedHintRes Localized reason the selected model cannot run the current request;
  *   `null` when it can.
  * @property problem Visible, non-destructive degradation of the layer set; `null` when healthy.
+ * @property splitAvailable True when the selected model declares Ark layer decomposition and the
+ *   entry may be shown.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -67,7 +69,8 @@ internal data class CloudPanelState(
     val modelCapabilityUnknown: Boolean = false,
     val modelPickerAvailable: Boolean = false,
     val modelBlockedHintRes: Int? = null,
-    val problem: CloudLayerProblem? = null
+    val problem: CloudLayerProblem? = null,
+    val splitAvailable: Boolean = false
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -99,6 +102,9 @@ internal interface CloudPanelListener {
 
     /** The user asked to change the model for this session. */
     fun onCloudModelPickerRequested()
+
+    /** The user asked for an Ark native layer decomposition. */
+    fun onCloudSplitRequested()
 }
 
 /**
@@ -138,6 +144,7 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val modelValue: TextView
     private val modelUnknownBadge: TextView
     private val modelBlockedHint: TextView
+    private val splitButton: TextView
     private var binding = false
 
     init {
@@ -162,6 +169,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         modelValue = findViewById(R.id.cloudModelValue)
         modelUnknownBadge = findViewById(R.id.cloudModelUnknownBadge)
         modelBlockedHint = findViewById(R.id.cloudModelBlockedHint)
+        splitButton = findViewById(R.id.cloudSplitButton)
         buildModeChips()
         buildTargetChips()
         bindActions()
@@ -206,6 +214,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         val blockedHint = state.modelBlockedHintRes
         modelBlockedHint.isVisible = blockedHint != null
         modelBlockedHint.text = blockedHint?.let(context::getString).orEmpty()
+        splitButton.visibility = if (state.splitAvailable) View.VISIBLE else View.GONE
         // A model that cannot serve the current request disables the button instead of letting the
         // user reach a failure after confirmation.
         generateButton.isEnabled = blockedHint == null
@@ -268,6 +277,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         generateButton.setOnClickListener { listener?.onCloudGenerateClicked() }
         removeLayerButton.setOnClickListener { listener?.onCloudRemoveLayerClicked() }
         modelRow.setOnClickListener { listener?.onCloudModelPickerRequested() }
+        splitButton.setOnClickListener { listener?.onCloudSplitRequested() }
         opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser || binding) return
