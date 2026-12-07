@@ -70,9 +70,9 @@ class ArkEditSplitProviderTest {
         val body = captured.jsonObject()
         assertEquals("ark-model", body.getString("model"))
         assertEquals(true, body.getBoolean("layer_decomposition"))
-        assertEquals(
-            ArkSplitLimits.MAX_LAYERS,
-            body.getJSONObject("layer_decomposition_options").getInt("max_images")
+        assertFalse(
+            "no declared cap means no version-specific option: the server default rules",
+            body.has("layer_decomposition_options")
         )
         assertTrue("The user prompt must survive", body.getString("prompt").contains("去掉背景里的路人"))
         assertTrue(
@@ -286,6 +286,81 @@ class ArkEditSplitProviderTest {
             )
             .toString()
     }
+
+    @Test
+    fun shouldSendTheDeclaredLayerCap_whenTheModelDeclaresOne() {
+        lateinit var captured: TestHttpRequest
+        startServer { request ->
+            captured = request
+            jsonResponse(successBody())
+        }
+        val image = uploadHandle(tempFolder.root, imageBytes(format = Bitmap.CompressFormat.JPEG))
+
+        runBlocking {
+            provider().split(
+                ArkSplitRequest(image = image, prompt = "", declaredMaxImages = 3)
+            )
+        }
+
+        server?.throwIfFailed()
+        val options = captured.jsonObject().getJSONObject("layer_decomposition_options")
+        assertEquals(3, options.getInt("max_images"))
+    }
+
+    @Test
+    fun shouldClampTheDeclaredLayerCap_whenItFallsOutsideTheDocumentedRange() {
+        lateinit var captured: TestHttpRequest
+        startServer { request ->
+            captured = request
+            jsonResponse(successBody())
+        }
+        val image = uploadHandle(tempFolder.root, imageBytes(format = Bitmap.CompressFormat.JPEG))
+
+        runBlocking {
+            provider().split(
+                ArkSplitRequest(image = image, prompt = "", declaredMaxImages = 1)
+            )
+        }
+
+        server?.throwIfFailed()
+        assertEquals(
+            "a cap below the documented floor must not be sent literally",
+            2,
+            captured.jsonObject()
+                .getJSONObject("layer_decomposition_options")
+                .getInt("max_images")
+        )
+    }
+
+    @Test
+    fun shouldRejectTheResponse_whenTheCumulativeCompressedBytesExceedTheBudget() {
+        // Three layers of ~4 MB each stay under every per-image limit but blow the transfer budget.
+        val chunk = ByteArray(4 * 1024 * 1024) { 0x42 }
+        val oversized = encodeBase64(chunk)
+        val largeLayer = JSONObject()
+            .put("name", "big")
+            .put("b64_json", oversized)
+            .put("z_index", 1)
+            .put("bounding_box", bounds(0, 0, 8, 6))
+        val body = JSONObject()
+            .put("data", JSONArray(listOf(successBodyBase(), largeLayer, largeLayer, largeLayer)))
+            .toString()
+        startServer { jsonResponse(body) }
+        val image = uploadHandle(tempFolder.root, imageBytes(format = Bitmap.CompressFormat.JPEG))
+
+        val result = runBlocking {
+            provider().split(ArkSplitRequest(image = image, prompt = ""))
+        }
+
+        assertTrue("An oversized transfer must be refused", result is ArkSplitResult.Failure)
+    }
+
+    private fun successBodyBase(): JSONObject =
+        JSONObject()
+            .put("name", "layer-0")
+            .put("b64_json", encodeBase64(imageBytes(width = 8, height = 6, color = Color.GREEN)))
+            .put("z_index", 0)
+            .put("bounding_box", bounds(0, 0, 8, 6))
 
     private fun bounds(left: Int, top: Int, right: Int, bottom: Int): JSONObject =
         JSONObject().put("absolute", JSONArray(listOf(left, top, right, bottom)))

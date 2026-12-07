@@ -98,6 +98,21 @@ class CloudProviderConfigStore internal constructor(
         preferences.edit().putBoolean(KEY_CLOUD_ENABLED, enabled).apply()
     }
 
+    /**
+     * True only after the user explicitly opted into the **experimental layered editing** UI.
+     *
+     * Deliberately separate from [isCloudEnabled] and `false` for every existing install: enabling a
+     * BYOK endpoint must not silently surface subject/background targets, the native split entry or
+     * the relight entry. Plain whole-image and painted edits stay available either way.
+     */
+    fun isLayeredEditingEnabled(): Boolean =
+        preferences.getBoolean(KEY_LAYERED_EDITING, false)
+
+    /** Persists the experimental layered-editing opt-in. */
+    fun setLayeredEditingEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_LAYERED_EDITING, enabled).apply()
+    }
+
     /** Returns every readable profile in insertion order; malformed entries are skipped. */
     fun loadProfiles(): List<CloudProviderProfile> {
         val raw = preferences.getString(KEY_PROFILES, null) ?: return emptyList()
@@ -471,6 +486,7 @@ class CloudProviderConfigStore internal constructor(
         const val PREFERENCES_NAME = "photosync_cloud_providers"
 
         private const val KEY_CLOUD_ENABLED = "cloud_enabled"
+        private const val KEY_LAYERED_EDITING = "cloud_layered_editing"
         private const val KEY_PROFILES = "profiles"
         private const val KEY_ACTIVE_PROFILE = "active_profile_id"
 

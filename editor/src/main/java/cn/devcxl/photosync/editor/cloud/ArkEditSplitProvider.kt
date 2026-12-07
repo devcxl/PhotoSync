@@ -107,28 +107,52 @@ internal class ArkEditSplitProvider(
     private fun buildPayload(request: ArkSplitRequest, model: String): JSONObject {
         val prompt = request.prompt.trim()
         val text = if (prompt.isEmpty()) DECOMPOSITION_PROMPT else "$prompt\n\n$DECOMPOSITION_PROMPT"
-        return JSONObject()
+        val payload = JSONObject()
             .put("model", model)
             .put("prompt", text)
             .put("image", dataUrl(request.image.file))
             .put("layer_decomposition", true)
-            .put(
-                "layer_decomposition_options",
-                JSONObject().put("max_images", MAX_LAYERS_REQUESTED)
-            )
             .put("response_format", RESPONSE_FORMAT)
+        // Only an explicitly declared layer cap is sent: the option belongs to the documented version
+        // (§5.5 of the provider guide), not to "this model can decompose". Without a declaration the
+        // server default rules, so a version that has no such option is never contradicted.
+        request.declaredMaxImages?.let { declared ->
+            payload.put(
+                "layer_decomposition_options",
+                JSONObject().put(
+                    "max_images",
+                    declared.coerceIn(MIN_DECLARED_LAYERS, MAX_LAYERS_REQUESTED)
+                )
+            )
+        }
+        return payload
     }
 
     private suspend fun downloadRemotePayloads(
         parsed: ArkSplitParse.Ok,
         onStage: (CloudJobStage) -> Unit
     ): ArkSplitResult {
-        if (parsed.layers.none { it.payload is ArkSplitPayload.Remote } &&
-            parsed.base.payload !is ArkSplitPayload.Remote
-        ) {
-            return ArkSplitResult.Success(parsed)
+        val needsDownload = parsed.layers.any { it.payload is ArkSplitPayload.Remote } ||
+            parsed.base.payload is ArkSplitPayload.Remote
+        if (needsDownload) onStage(CloudJobStage.DOWNLOADING)
+        // The budget covers every payload, inline or fetched: an all-inline response can carry the
+        // same cumulative volume as one that spreads it over several URLs.
+        var compressedBytes = 0L
+        fun spend(payload: ArkSplitPayload): ArkSplitDefect? {
+            val size = when (payload) {
+                is ArkSplitPayload.Inline -> payload.bytes.size.toLong()
+                is ArkSplitPayload.Remote -> 0L
+            }
+            compressedBytes += size
+            return if (compressedBytes > ArkSplitLimits.TOTAL_COMPRESSED_BYTES_BUDGET) {
+                ArkSplitDefect.COMPRESSED_BUDGET_EXCEEDED
+            } else {
+                null
+            }
         }
-        onStage(CloudJobStage.DOWNLOADING)
+        spend(parsed.base.payload)?.let { defect ->
+            return ArkSplitResult.Failure(budgetError(defect))
+        }
         val base = when (val resolved = resolvePayload(parsed.base)) {
             is Resolved.Failed -> return ArkSplitResult.Failure(resolved.error)
             is Resolved.Ok -> resolved.layer
@@ -137,11 +161,19 @@ internal class ArkEditSplitProvider(
         for (layer in parsed.layers) {
             when (val resolved = resolvePayload(layer)) {
                 is Resolved.Failed -> return ArkSplitResult.Failure(resolved.error)
-                is Resolved.Ok -> layers += resolved.layer
+                is Resolved.Ok -> {
+                    spend(resolved.layer.payload)?.let { defect ->
+                        return ArkSplitResult.Failure(budgetError(defect))
+                    }
+                    layers += resolved.layer
+                }
             }
         }
         return ArkSplitResult.Success(ArkSplitParse.Ok(base, layers))
     }
+
+    private fun budgetError(defect: ArkSplitDefect): CloudEditError =
+        CloudEditError.MalformedResponse("The split response exceeded its transfer budget ($defect)")
 
     private suspend fun resolvePayload(layer: ArkSplitLayerDescriptor): Resolved {
         val remote = layer.payload as? ArkSplitPayload.Remote ?: return Resolved.Ok(layer)
@@ -212,6 +244,9 @@ internal class ArkEditSplitProvider(
 
         /** Within the documented `[2, 100]` range of `layer_decomposition_options.max_images`. */
         const val MAX_LAYERS_REQUESTED = ArkSplitLimits.MAX_LAYERS
+
+        /** Lowest declared layer cap the option accepts; below this the server would reject it. */
+        const val MIN_DECLARED_LAYERS = 2
 
         /** Ark has no dedicated decomposition prompt; this states the product's two-role intent. */
         const val DECOMPOSITION_PROMPT =

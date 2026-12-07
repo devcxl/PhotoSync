@@ -59,7 +59,15 @@ data class CloudModelCapability(
     val outputFormats: Set<String> = DEFAULT_MODEL_FORMATS,
     val supportsTransparentOutput: Boolean = false,
     val safetyRequirement: String = "",
-    val workflowRequirement: String = ""
+    val workflowRequirement: String = "",
+    /**
+     * Layer cap the user declared for this model's native decomposition, or `null` to omit it.
+     *
+     * The `layer_decomposition_options.max_images` option exists only for the provider version
+     * documented in §5.5 of the guide. Declaring nothing keeps the request free of version-specific
+     * limits, which is the safe default for upgraded or self-hosted endpoints.
+     */
+    val maxLayerImages: Int? = null
 ) {
 
     /** True when this model may be asked to perform [task]. */

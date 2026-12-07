@@ -6,6 +6,8 @@
     <string name="cloud_master_title">启用云端生成式增强（BYOK）</string>
     <string name="cloud_master_desc">默认关闭。开启后，只有你主动发起的编辑才会把经过 EXIF 清洗的图片发送到你自行配置的端点；密钥仅加密保存在本机 AndroidKeyStore 中。</string>
     <string name="cloud_master_off_hint">云端功能已关闭：在你开启总开关之前，应用不会向任何外部端点发起请求。</string>
+    <string name="cloud_layered_title">实验功能：分层改图（主体 / 背景）</string>
+    <string name="cloud_layered_desc">默认关闭，与上面的 BYOK 总开关互相独立。开启后才会出现主体 / 背景图层选择、方舟原生拆图与补光入口；这些路径仍等同于额外上传与额外费用。关闭后，已保存的分层结果仍可正常打开、离线预览与导出，旧的单层编辑不受影响。</string>
     <string name="cloud_intro">纯 BYOK，应用不提供任何官方后端。请填写你自己的 OpenAI 兼容网关、Gemini、火山方舟或自建 ComfyUI 地址。</string>
 
     <!-- Profile list -->

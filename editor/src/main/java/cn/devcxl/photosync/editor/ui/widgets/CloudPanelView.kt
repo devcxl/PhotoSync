@@ -58,6 +58,8 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
  *   relight decision.
  * @property splitAvailable True when the selected model declares Ark layer decomposition, the
  *   experimental gate is on, and the entry may be shown.
+ * @property layeredEntriesVisible True when the experimental layered-editing gate is on, so the
+ *   subject/background target chips may be shown at all.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -75,7 +77,8 @@ internal data class CloudPanelState(
     val problem: CloudLayerProblem? = null,
     val relightAvailable: Boolean = false,
     val relightRequested: Boolean = false,
-    val splitAvailable: Boolean = false
+    val splitAvailable: Boolean = false,
+    val layeredEntriesVisible: Boolean = false
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -226,6 +229,9 @@ internal class CloudPanelView @JvmOverloads constructor(
         val blockedHint = state.modelBlockedHintRes
         modelBlockedHint.isVisible = blockedHint != null
         modelBlockedHint.text = blockedHint?.let(context::getString).orEmpty()
+        // The gate hides the whole layered surface, not only its buttons: a visible target row on a
+        // gate-closed build would advertise an entry the controller refuses.
+        targetRow.visibility = if (state.layeredEntriesVisible) View.VISIBLE else View.GONE
         splitButton.visibility = if (state.splitAvailable) View.VISIBLE else View.GONE
         // A model that cannot serve the current request disables the button instead of letting the
         // user reach a failure after confirmation.

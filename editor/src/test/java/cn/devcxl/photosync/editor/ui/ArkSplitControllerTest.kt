@@ -286,6 +286,11 @@ class ArkSplitControllerTest {
         return object : CloudProviderSource {
             override fun isCloudEnabled(): Boolean = true
 
+            /** These suites exercise the experimental layered flows, so they opt in. */
+            var layeredEnabled = true
+
+            override fun isLayeredEditingEnabled(): Boolean = layeredEnabled
+
             override fun activeProfile(): CloudProviderProfile = profile
 
             override fun createProvider(): Result<cn.devcxl.photosync.editor.cloud.CloudEditProvider> =

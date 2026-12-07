@@ -83,6 +83,30 @@
                     android:text="@string/cloud_master_off_hint"
                     android:textColor="@color/badge_raw_text"
                     android:textSize="12sp"/>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@color/darkroom_surface_elevated"/>
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/cloudLayeredSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/cloud_layered_title"
+                    android:textColor="@color/darkroom_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold"/>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/cloud_layered_desc"
+                    android:textColor="@color/darkroom_text_secondary"
+                    android:textSize="12sp"/>
             </LinearLayout>
 
             <TextView

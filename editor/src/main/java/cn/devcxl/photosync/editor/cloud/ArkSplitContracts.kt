@@ -93,7 +93,10 @@ enum class ArkSplitDefect {
     PIXEL_BUDGET_EXCEEDED,
 
     /** No layer overlapped the fixed subject mask, so a subject layer cannot be produced. */
-    NO_SUBJECT_LAYER
+    NO_SUBJECT_LAYER,
+
+    /** Compressed bytes of the base plus all layers exceed the cumulative transfer budget. */
+    COMPRESSED_BUDGET_EXCEEDED
 }
 
 /**
@@ -121,6 +124,16 @@ object ArkSplitLimits {
 
     /** Lower bound of the cumulative budget so a tiny thumbnail cannot starve a normal split. */
     const val MIN_TOTAL_PIXEL_BUDGET = 24_000_000L
+
+    /**
+     * Cumulative **compressed** bytes accepted across the base and every layer of one response.
+     *
+     * The per-image edge/pixel limits bound decoding, not transfer: a response could stay under both
+     * while shipping dozens of individually small but cumulatively huge PNGs, over several remote
+     * URLs. This budget is spent as each payload arrives, so the download stops instead of filling
+     * the heap and the cache.
+     */
+    const val TOTAL_COMPRESSED_BYTES_BUDGET = 96L * 1024L * 1024L
 
     /**
      * Cumulative decoded-pixel budget for a split that targets [framePixels].

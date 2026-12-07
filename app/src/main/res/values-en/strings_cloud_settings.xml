@@ -6,6 +6,8 @@
     <string name="cloud_master_title">Enable cloud generative edits (BYOK)</string>
     <string name="cloud_master_desc">Off by default. When enabled, only edits you start send an EXIF-free copy to the endpoint you configured; secrets are encrypted with the on-device AndroidKeyStore.</string>
     <string name="cloud_master_off_hint">Cloud features are off: the app sends nothing to any external endpoint until you enable the switch above.</string>
+    <string name="cloud_layered_title">Experimental: layered edits (subject / background)</string>
+    <string name="cloud_layered_desc">Off by default, independent of the BYOK switch above. Only when enabled do the subject/background targets, Ark native decomposition and relight entries appear; those paths still mean extra uploads and extra cost. Turning it off keeps saved layered results opening, previewing offline and exporting, and leaves legacy single-layer edits untouched.</string>
     <string name="cloud_intro">Pure BYOK. The app ships no backend; enter your own OpenAI-compatible gateway, Gemini, Volcengine Ark or self-hosted ComfyUI endpoint.</string>
 
     <!-- Profile list -->

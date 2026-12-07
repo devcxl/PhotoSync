@@ -34,6 +34,7 @@ internal object CloudModelConfigCodec {
     private const val FIELD_TRANSPARENT = "supportsTransparentOutput"
     private const val FIELD_SAFETY = "safetyRequirement"
     private const val FIELD_WORKFLOW = "workflowRequirement"
+    private const val FIELD_MAX_LAYER_IMAGES = "maxLayerImages"
 
     /** Encodes [models] as the profile's `models` array. */
     fun encode(models: List<CloudModel>): JSONArray {
@@ -73,6 +74,7 @@ internal object CloudModelConfigCodec {
             .put(FIELD_TRANSPARENT, capability.supportsTransparentOutput)
             .put(FIELD_SAFETY, capability.safetyRequirement)
             .put(FIELD_WORKFLOW, capability.workflowRequirement)
+            .put(FIELD_MAX_LAYER_IMAGES, capability.maxLayerImages ?: JSONObject.NULL)
     }
 
     private fun decodeModel(json: JSONObject): CloudModel? {
@@ -102,7 +104,10 @@ internal object CloudModelConfigCodec {
                 outputFormats = decodeFormats(json.optJSONArray(FIELD_OUTPUT_FORMATS)),
                 supportsTransparentOutput = json.optBoolean(FIELD_TRANSPARENT, false),
                 safetyRequirement = json.optString(FIELD_SAFETY),
-                workflowRequirement = json.optString(FIELD_WORKFLOW)
+                workflowRequirement = json.optString(FIELD_WORKFLOW),
+                // Absent for every model stored before the field existed, which keeps the option
+                // out of the request instead of inventing a cap.
+                maxLayerImages = json.optInt(FIELD_MAX_LAYER_IMAGES, 0).takeIf { it > 0 }
             )
         } catch (e: IllegalArgumentException) {
             // A capability written by a newer build must not hide the user's model entry.

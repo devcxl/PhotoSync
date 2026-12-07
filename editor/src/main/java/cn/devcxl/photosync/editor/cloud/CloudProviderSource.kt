@@ -16,6 +16,16 @@ interface CloudProviderSource {
     /** True only while the global P4 switch is on. */
     fun isCloudEnabled(): Boolean
 
+    /**
+     * True when the user opted into experimental layered editing.
+     *
+     * Closed by default, and independent of [isCloudEnabled]: an enabled BYOK endpoint only unlocks
+     * whole-image and painted edits. The subject/background targets, the native split entry and the
+     * relight entry must not appear, and must not be reachable, while this is `false`. Already
+     * persisted role layers keep rendering, reopening and exporting regardless.
+     */
+    fun isLayeredEditingEnabled(): Boolean = false
+
     /** The profile the editor should use, or `null` before the user picks one. */
     fun activeProfile(): CloudProviderProfile?
 
@@ -75,6 +85,8 @@ class ConfigStoreCloudProviderSource(
 ) : CloudProviderSource {
 
     override fun isCloudEnabled(): Boolean = store.isCloudEnabled()
+
+    override fun isLayeredEditingEnabled(): Boolean = store.isLayeredEditingEnabled()
 
     override fun activeProfile(): CloudProviderProfile? = store.activeProfile()
 

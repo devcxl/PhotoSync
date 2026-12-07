@@ -795,6 +795,14 @@ class EditorCloudControllerTest {
 
         override fun isCloudEnabled(): Boolean = enabled
 
+
+        /** These suites exercise the experimental layered flows, so they opt in. */
+
+        var layeredEnabled = true
+
+
+        override fun isLayeredEditingEnabled(): Boolean = layeredEnabled
+
         override fun activeProfile(): CloudProviderProfile? = profile
 
         override fun createProvider(): Result<CloudEditProvider> =

@@ -150,6 +150,30 @@ class CloudProviderConfigStoreTest {
     }
 
     @Test
+    fun shouldKeepLayeredEditingOff_whenOnlyTheByokSwitchWasEnabled() {
+        store.setCloudEnabled(true)
+
+        assertFalse(
+            "enabling BYOK must not opt the user into experimental layered editing",
+            store.isLayeredEditingEnabled()
+        )
+        assertFalse(prefs.getBoolean("cloud_layered_editing", false))
+    }
+
+    @Test
+    fun shouldPersistTheLayeredOptInIndependentlyOfTheByokSwitch() {
+        store.setLayeredEditingEnabled(true)
+        assertFalse("the layered gate does not turn cloud on", store.isCloudEnabled())
+        assertTrue(store.isLayeredEditingEnabled())
+
+        store.setCloudEnabled(true)
+        store.setLayeredEditingEnabled(false)
+        assertTrue("turning the experiment off leaves BYOK on", store.isCloudEnabled())
+        assertFalse(store.isLayeredEditingEnabled())
+        assertFalse(prefs.getBoolean("cloud_layered_editing", false))
+    }
+
+    @Test
     fun shouldRoundTripAnArkProfileAndBuildItsOwnAdapter_whenCloudIsEnabled() {
         val profile = CloudProviderProfile(
             profileId = "ark-beijing",

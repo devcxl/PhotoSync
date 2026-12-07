@@ -46,6 +46,9 @@ class CloudSettingsActivity : AppCompatActivity() {
     private var busy = false
     private var suppressSwitchCallback = false
 
+    /** Guards the experimental layered switch while [applySnapshot] writes its stored value. */
+    private var suppressLayeredCallback = false
+
     private val importLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let(::importWorkflow) }
@@ -73,6 +76,10 @@ class CloudSettingsActivity : AppCompatActivity() {
         binding.cloudEnabledSwitch.setOnCheckedChangeListener { _, checked ->
             onMasterSwitchChanged(checked)
         }
+        binding.cloudLayeredSwitch.setOnCheckedChangeListener { _, checked ->
+            if (suppressLayeredCallback) return@setOnCheckedChangeListener
+            store.setLayeredEditingEnabled(checked)
+        }
         binding.cloudWorkflowImportButton.setOnClickListener {
             importLauncher.launch(arrayOf("application/json", "text/plain"))
         }
@@ -94,6 +101,7 @@ class CloudSettingsActivity : AppCompatActivity() {
             val snapshot = withContext(Dispatchers.IO) {
                 CloudSettingsSnapshot(
                     enabled = store.isCloudEnabled(),
+                    layeredEnabled = store.isLayeredEditingEnabled(),
                     profiles = store.loadProfiles(),
                     activeId = store.activeProfileId()
                 )
@@ -106,6 +114,11 @@ class CloudSettingsActivity : AppCompatActivity() {
         suppressSwitchCallback = true
         binding.cloudEnabledSwitch.isChecked = snapshot.enabled
         suppressSwitchCallback = false
+        // The layered gate is independent of the BYOK switch: it stays exactly as the user left it,
+        // and is never implied by, or forced on with, the master switch.
+        suppressLayeredCallback = true
+        binding.cloudLayeredSwitch.isChecked = snapshot.layeredEnabled
+        suppressLayeredCallback = false
         binding.cloudDisabledHint.isVisible = !snapshot.enabled
         renderProfileList(snapshot.profiles, snapshot.activeId)
         val selected = snapshot.profiles.firstOrNull { it.profileId == selectId }
@@ -406,6 +419,7 @@ class CloudSettingsActivity : AppCompatActivity() {
 
     private data class CloudSettingsSnapshot(
         val enabled: Boolean,
+        val layeredEnabled: Boolean,
         val profiles: List<CloudProviderProfile>,
         val activeId: String?
     )

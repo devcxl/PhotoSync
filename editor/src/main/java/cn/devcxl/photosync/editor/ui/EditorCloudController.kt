@@ -98,8 +98,12 @@ internal class EditorCloudController(
      * [CloudEditMode.PAINTED_MASK] send and commit exactly as before, with
      * [LayerRole.UNSPECIFIED]. Non-null marks an **explicit layered task**: the fixed subject mask is
      * required before sending and the result is bound to that generation-time mask.
+     *
+     * A persisted target is only restored while the experimental gate is on: a role selection saved
+     * by an opted-in build must not turn a later, gate-closed install into a layered editor.
      */
-    private var layerTarget: LayerTarget? = layerTargetStore.read()
+    private var layerTarget: LayerTarget? =
+        if (providers.isLayeredEditingEnabled()) layerTargetStore.read() else null
     private var job: Job? = null
     private var problemJob: Job? = null
     private var lastProblem: CloudLayerProblem? = null
@@ -147,6 +151,14 @@ internal class EditorCloudController(
     /** True when the P4 switch is on, so the drawer may offer the cloud sub-tool. */
     fun isEnabled(): Boolean = providers.isCloudEnabled()
 
+    /**
+     * True when the experimental layered entries may be offered.
+     *
+     * Read live from the source on every use rather than cached, so turning the setting off closes
+     * every entry (target chips, split, relight) without a controller rebuild.
+     */
+    private fun layeredEditingEnabled(): Boolean = providers.isLayeredEditingEnabled()
+
     /** Cancels a running generation; a committed layer is never touched. */
     fun cancel() {
         if (job?.isActive == true) {
@@ -181,6 +193,11 @@ internal class EditorCloudController(
     }
 
     override fun onCloudTargetSelected(target: LayerTarget?) {
+        if (target != null && !layeredEditingEnabled()) {
+            // The chips are hidden behind the gate; a stray intent must not create a layered task.
+            refresh()
+            return
+        }
         layerTarget = target
         layerTargetStore.write(target)
         refresh()
@@ -193,7 +210,9 @@ internal class EditorCloudController(
      * sheet, so toggling mid-flight can neither commit nor drop pixels silently.
      */
     override fun onCloudRelightRequestedChanged(enabled: Boolean) {
-        relightFlow.setRequested(enabled && relightFlow.isAvailable())
+        relightFlow.setRequested(
+            enabled && layeredEditingEnabled() && relightFlow.isAvailable()
+        )
         refresh()
     }
 
@@ -231,6 +250,12 @@ internal class EditorCloudController(
     }
 
     override fun onCloudSplitRequested() {
+        // Native decomposition creates two role layers, so it is an experimental entry too: no
+        // confirmation sheet is shown while the gate is closed.
+        if (!layeredEditingEnabled()) {
+            refresh()
+            return
+        }
         splitController?.requestSplit()
     }
 
@@ -277,10 +302,18 @@ internal class EditorCloudController(
         host.showToast(R.string.editor_cloud_layer_removed)
     }
 
-    /** The layer the controls act on: the selected role, or the only legacy layer. */
+    /**
+     * The layer the controls act on: the selected role, the legacy single layer, or a saved role layer.
+     *
+     * The last fallback matters for a gate-closed install that reopened a photo edited while opted
+     * in: creating a layered result stays closed, but the opacity slider and the remove button must
+     * still reach the layer it already has, or the user would be stuck with an uneditable state.
+     */
     private fun selectedLayer(graph: EditGraph): CloudEditLayerRef? {
-        val target = layerTarget ?: return graph.layerForRole(LayerRole.UNSPECIFIED)
-        return graph.layerForRole(target.role)
+        val target = layerTarget
+        if (target != null) return graph.layerForRole(target.role)
+        graph.layerForRole(LayerRole.UNSPECIFIED)?.let { return it }
+        return graph.cloudLayers.firstOrNull()
     }
 
     /**
@@ -310,6 +343,12 @@ internal class EditorCloudController(
     private fun prepareGeneration(): GenerationSnapshot? {
         val graph = undoController.currentGraph
         val target = layerTarget
+        if (target != null && !layeredEditingEnabled()) {
+            // Defence in depth: even if a role target survived in memory, a gate-closed session must
+            // never send or commit a layered request.
+            host.showToast(R.string.editor_cloud_layer_target_required)
+            return null
+        }
         val fixedMaskRef = graph.subject.maskRef.trim()
         if (target == null) {
             // Legacy whole-image / painted mode stays available only while no explicit split layer
@@ -526,12 +565,13 @@ internal class EditorCloudController(
             modelPickerAvailable = providers.allModelTargets().size > 1,
             modelBlockedHintRes = blockedIssue?.let(::shortLabelFor),
             problem = lastProblem,
-            relightAvailable = relightFlow.isAvailableFor(
+            layeredEntriesVisible = layeredEditingEnabled(),
+            relightAvailable = layeredEditingEnabled() && relightFlow.isAvailableFor(
                 layerTarget,
                 modelTarget?.capability
             ),
             relightRequested = relightFlow.isRequested(),
-            splitAvailable = splitController?.isAvailable() == true
+            splitAvailable = layeredEditingEnabled() && splitController?.isAvailable() == true
         )
     }
 

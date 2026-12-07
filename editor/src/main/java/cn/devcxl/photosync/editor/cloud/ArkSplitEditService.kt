@@ -192,7 +192,10 @@ class ArkSplitEditService internal constructor(
                 ArkSplitRequest(
                     image = upload,
                     prompt = command.prompt,
-                    model = target.modelName.takeIf { it.isNotBlank() }
+                    model = target.modelName.takeIf { it.isNotBlank() },
+                    // Only a declared cap is forwarded; a model that merely supports decomposition
+                    // must not assert a version-specific option it was never configured for.
+                    declaredMaxImages = target.capability?.maxLayerImages
                 ),
                 onStage
             )

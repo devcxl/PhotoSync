@@ -13,7 +13,16 @@ package cn.devcxl.photosync.editor.cloud
 class ArkSplitRequest(
     val image: SanitizedUploadHandle,
     val prompt: String,
-    val model: String? = null
+    val model: String? = null,
+    /**
+     * Layer cap the user declared for this model, or `null` to omit the option entirely.
+     *
+     * `layer_decomposition_options` is documented only for the version described in §5.5 of the
+     * provider guide. Sending it because the model merely *supports* decomposition would assert a
+     * limit for versions that have no such option, so the default is to omit it and let the server
+     * apply its own default.
+     */
+    val declaredMaxImages: Int? = null
 )
 
 /** Result of one Ark layer-decomposition request. */
