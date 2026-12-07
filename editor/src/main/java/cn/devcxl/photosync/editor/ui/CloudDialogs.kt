@@ -72,6 +72,81 @@ internal object CloudDialogs {
             .show()
     }
 
+    /** Dialog copy of the relight request; separate title so the extra cost is explicit. */
+    internal fun relightConfirmationMessage(
+        context: Context,
+        confirmation: CloudEditConfirmation
+    ): String = context.getString(R.string.editor_cloud_relight_confirm_extra) + "\n\n" +
+        sendConfirmationMessage(context, confirmation)
+
+    /**
+     * Shows the background-candidate decision after a successful background replacement.
+     *
+     * It is deliberately explicit: the user either accepts the background alone, asks for a
+     * separately confirmed relight preview, or discards the candidate. Dismissing counts as
+     * discarding, so no unapproved layer is ever committed.
+     */
+    fun showBackgroundCandidateDecision(
+        context: Context,
+        onAcceptBackground: () -> Unit,
+        onPreviewRelight: () -> Unit,
+        onDiscard: () -> Unit
+    ) {
+        AlertDialog.Builder(context)
+            .setTitle(R.string.editor_cloud_relight_candidate_title)
+            .setMessage(R.string.editor_cloud_relight_candidate_message)
+            .setPositiveButton(R.string.editor_cloud_relight_accept_background) { _, _ ->
+                onAcceptBackground()
+            }
+            .setNeutralButton(R.string.editor_cloud_relight_preview_action) { _, _ ->
+                onPreviewRelight()
+            }
+            .setNegativeButton(R.string.editor_cloud_relight_discard) { _, _ -> onDiscard() }
+            .setOnCancelListener { onDiscard() }
+            .show()
+    }
+
+    /**
+     * Shows the extra relight request confirmation.
+     *
+     * @param onConfirm Starts the extra request; only the positive button may upload.
+     * @param onDecline Returns to the background candidate without spending a request.
+     */
+    fun showRelightConfirmation(
+        context: Context,
+        confirmation: CloudEditConfirmation,
+        onConfirm: () -> Unit,
+        onDecline: () -> Unit
+    ) {
+        AlertDialog.Builder(context)
+            .setTitle(R.string.editor_cloud_relight_confirm_title)
+            .setMessage(relightConfirmationMessage(context, confirmation))
+            .setPositiveButton(R.string.editor_cloud_relight_confirm_send) { _, _ -> onConfirm() }
+            .setNegativeButton(R.string.editor_cloud_relight_confirm_cancel) { _, _ -> onDecline() }
+            .setOnCancelListener { onDecline() }
+            .show()
+    }
+
+    /**
+     * Shows the relight preview decision.
+     *
+     * @param onAccept Commits background + relight as one undo step.
+     * @param onReject Keeps only the background.
+     */
+    fun showRelightPreviewDecision(
+        context: Context,
+        onAccept: () -> Unit,
+        onReject: () -> Unit
+    ) {
+        AlertDialog.Builder(context)
+            .setTitle(R.string.editor_cloud_relight_preview_title)
+            .setMessage(R.string.editor_cloud_relight_preview_message)
+            .setPositiveButton(R.string.editor_cloud_relight_preview_accept) { _, _ -> onAccept() }
+            .setNegativeButton(R.string.editor_cloud_relight_preview_reject) { _, _ -> onReject() }
+            .setOnCancelListener { onReject() }
+            .show()
+    }
+
     /** Builds the localized confirmation body; kept separate so it can be asserted on the JVM. */
     internal fun sendConfirmationMessage(
         context: Context,

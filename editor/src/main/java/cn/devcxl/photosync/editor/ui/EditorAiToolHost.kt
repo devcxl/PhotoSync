@@ -168,6 +168,9 @@ internal class EditorAiToolHost(
                         undoController.currentGraph.withLayerReplacing(layer)
                     }
                 )
+            },
+            onCloudCandidatePreview = { graph ->
+                onPreviewGraph(graph ?: undoController.currentGraph)
             }
         )
         cloud.installGeometryGuard(undoController)

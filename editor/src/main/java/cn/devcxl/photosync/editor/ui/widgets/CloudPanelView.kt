@@ -32,6 +32,9 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  * @property modelLabel Model the next request would use, or `null` when nothing is selectable.
  * @property modelCapabilityUnknown True when the selected model never declared its capability.
  * @property modelPickerAvailable True when more than one model can be picked.
+ * @property relightAvailable True when an optional relight can accompany a background request.
+ * @property relightRequested True when the next background request holds its result for the
+ *   relight decision.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -44,7 +47,9 @@ internal data class CloudPanelState(
     val softMaskWarning: Boolean,
     val modelLabel: String? = null,
     val modelCapabilityUnknown: Boolean = false,
-    val modelPickerAvailable: Boolean = false
+    val modelPickerAvailable: Boolean = false,
+    val relightAvailable: Boolean = false,
+    val relightRequested: Boolean = false
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -76,6 +81,9 @@ internal interface CloudPanelListener {
 
     /** The user asked to change the model for this session. */
     fun onCloudModelPickerRequested()
+
+    /** The user opted in or out of the optional relight preview of the next background request. */
+    fun onCloudRelightRequestedChanged(enabled: Boolean)
 }
 
 /**
@@ -113,6 +121,8 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val modelRow: LinearLayout
     private val modelValue: TextView
     private val modelUnknownBadge: TextView
+    private val relightRow: LinearLayout
+    private val relightToggle: TextView
     private var binding = false
 
     init {
@@ -135,6 +145,8 @@ internal class CloudPanelView @JvmOverloads constructor(
         modelRow = findViewById(R.id.cloudModelRow)
         modelValue = findViewById(R.id.cloudModelValue)
         modelUnknownBadge = findViewById(R.id.cloudModelUnknownBadge)
+        relightRow = findViewById(R.id.cloudRelightRow)
+        relightToggle = findViewById(R.id.cloudRelightToggle)
         buildModeChips()
         buildTargetChips()
         bindActions()
@@ -174,6 +186,10 @@ internal class CloudPanelView @JvmOverloads constructor(
             if (state.modelCapabilityUnknown) View.VISIBLE else View.GONE
         modelRow.isClickable = state.modelPickerAvailable
         modelRow.isEnabled = state.modelPickerAvailable
+        relightRow.visibility = if (state.relightAvailable) View.VISIBLE else View.GONE
+        PanelChipFactory.applySelection(context, relightToggle, state.relightRequested)
+        relightToggle.isSelected = state.relightRequested
+        relightToggle.alpha = if (state.relightRequested) 1.0f else 0.75f
         binding = false
     }
 
@@ -232,6 +248,11 @@ internal class CloudPanelView @JvmOverloads constructor(
         generateButton.setOnClickListener { listener?.onCloudGenerateClicked() }
         removeLayerButton.setOnClickListener { listener?.onCloudRemoveLayerClicked() }
         modelRow.setOnClickListener { listener?.onCloudModelPickerRequested() }
+        relightToggle.setOnClickListener {
+            // The chip is rebuilt from controller state on every render, so the click uses the
+            // selection that was last rendered instead of a second local copy of the flag.
+            listener?.onCloudRelightRequestedChanged(!relightToggle.isSelected)
+        }
         opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser || binding) return

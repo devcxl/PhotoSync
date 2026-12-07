@@ -20,6 +20,27 @@
     <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">Remove cloud layer</string>
 
+    <!-- Optional relight preview of a background replacement -->
+    <string name="editor_cloud_relight_toggle">Preview subject relight</string>
+    <string name="editor_cloud_relight_candidate_title">Background generated (preview only)</string>
+    <string name="editor_cloud_relight_candidate_message">The background was generated but is not written to the edit yet. Accept the background alone, or preview one extra subject relight; the relight uploads the frame and subject mask once more and costs one more request with possible extra charges. Discarding drops this background result.</string>
+    <string name="editor_cloud_relight_accept_background">Accept background only</string>
+    <string name="editor_cloud_relight_preview_action">Preview relight (extra request)</string>
+    <string name="editor_cloud_relight_discard">Discard this background</string>
+    <string name="editor_cloud_relight_confirm_title">Confirm the extra relight request</string>
+    <string name="editor_cloud_relight_confirm_extra">The relight is a separate request on top of the background replacement: it uploads the current frame and subject mask again and may be charged separately.</string>
+    <string name="editor_cloud_relight_confirm_send">Send relight</string>
+    <string name="editor_cloud_relight_confirm_cancel">Not now</string>
+    <string name="editor_cloud_relight_preview_title">Relight preview</string>
+    <string name="editor_cloud_relight_preview_message">The relight only changes light direction, intensity and colour temperature: accepted pixels come from the local original frame pasted through the fixed mask, never from a model-repainted face. Accepting records background and relight as one undo step; rejecting keeps the background alone.</string>
+    <string name="editor_cloud_relight_preview_accept">Accept relight</string>
+    <string name="editor_cloud_relight_preview_reject">Reject, keep background</string>
+    <string name="editor_cloud_relight_applied">Background and relight applied (one undo step)</string>
+    <string name="editor_cloud_relight_rejected">Background kept, relight not applied</string>
+    <string name="editor_cloud_relight_failed">Relight failed; the subject and existing layers are unchanged, you can still accept this background</string>
+    <string name="editor_cloud_relight_discarded">Background result discarded</string>
+    <string name="editor_cloud_relight_unavailable">The current model cannot do a subject-local relight request</string>
+
     <!-- Model selection -->
     <string name="editor_cloud_model_label">Model: %1$s</string>
     <string name="editor_cloud_model_unknown">Capability unknown</string>

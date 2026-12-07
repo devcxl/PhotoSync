@@ -76,6 +76,51 @@ internal interface EditorCloudHost {
      */
     fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit = {})
 
+    /**
+     * Shows the relight preview decision of a background candidate.
+     *
+     * @param onAcceptBackground Commits the background alone; the subject stays untouched.
+     * @param onPreviewRelight Offers the extra relight request (separate confirmation, extra cost).
+     * @param onDiscard Drops the uncommitted background candidate without an undo step.
+     */
+    fun showBackgroundCandidateDecision(
+        onAcceptBackground: () -> Unit,
+        onPreviewRelight: () -> Unit,
+        onDiscard: () -> Unit
+    )
+
+    /**
+     * Shows the extra relight request confirmation.
+     *
+     * It is a separate sheet from the main request: it names its own upload, its own request count
+     * and the additional cost, and nothing is uploaded before [onConfirm].
+     *
+     * @param confirmation Endpoint, model, upload and cost of the extra request.
+     * @param onConfirm Starts the relight request.
+     * @param onDecline Keeps the background candidate and spends no request.
+     */
+    fun showRelightConfirmation(
+        confirmation: CloudEditConfirmation,
+        onConfirm: () -> Unit,
+        onDecline: () -> Unit
+    )
+
+    /**
+     * Shows the relight preview so the user can accept or reject it.
+     *
+     * @param onAccept Commits the background and the relight as **one** undo step.
+     * @param onReject Commits only the background; the subject stays untouched.
+     */
+    fun showRelightPreviewDecision(onAccept: () -> Unit, onReject: () -> Unit)
+
+    /**
+     * Previews an uncommitted candidate graph, or restores the committed graph when `null`.
+     *
+     * Used while a background candidate and an optional relight are still undecided; unlike
+     * [onGraphCommitted] this creates no undo step.
+     */
+    fun onCloudCandidatePreviewChanged(graph: EditGraph?)
+
     /** The graph changed and preview/cache/bake consumers must refresh. */
     fun onGraphCommitted(graph: EditGraph)
 

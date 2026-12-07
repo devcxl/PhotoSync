@@ -20,6 +20,27 @@
     <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">移除云端层</string>
 
+    <!-- Optional relight preview of a background replacement -->
+    <string name="editor_cloud_relight_toggle">换背景后预览补光</string>
+    <string name="editor_cloud_relight_candidate_title">背景已生成（仅预览）</string>
+    <string name="editor_cloud_relight_candidate_message">背景已生成，但尚未写入编辑记录。你可以只接受背景，或额外预览一次人物补光；补光会再上传一次画面与主体蒙版，并多产生一次请求与可能的额外费用。放弃则本次背景结果不保留。</string>
+    <string name="editor_cloud_relight_accept_background">只接受背景</string>
+    <string name="editor_cloud_relight_preview_action">预览补光（额外请求）</string>
+    <string name="editor_cloud_relight_discard">放弃本次背景</string>
+    <string name="editor_cloud_relight_confirm_title">确认补光请求（额外一次）</string>
+    <string name="editor_cloud_relight_confirm_extra">补光是独立于换背景的额外一次请求：会再次上传当前画面与主体蒙版，并可能产生额外费用。</string>
+    <string name="editor_cloud_relight_confirm_send">确认发送补光</string>
+    <string name="editor_cloud_relight_confirm_cancel">暂不补光</string>
+    <string name="editor_cloud_relight_preview_title">补光预览</string>
+    <string name="editor_cloud_relight_preview_message">补光只调整受光方向、强度与色温：接受后的像素来自本地原图，按固定蒙版回贴，不使用模型重绘的人脸。接受会与背景一起记为一步撤销；拒绝只保留背景。</string>
+    <string name="editor_cloud_relight_preview_accept">接受补光</string>
+    <string name="editor_cloud_relight_preview_reject">拒绝，仅保留背景</string>
+    <string name="editor_cloud_relight_applied">已应用背景与补光（一步撤销）</string>
+    <string name="editor_cloud_relight_rejected">已保留背景，补光未应用</string>
+    <string name="editor_cloud_relight_failed">补光失败，主体与已有图层未改动；可只接受本次背景</string>
+    <string name="editor_cloud_relight_discarded">已放弃本次背景结果</string>
+    <string name="editor_cloud_relight_unavailable">当前模型不支持局部补光请求</string>
+
     <!-- Model selection -->
     <string name="editor_cloud_model_label">模型：%1$s</string>
     <string name="editor_cloud_model_unknown">能力未知</string>

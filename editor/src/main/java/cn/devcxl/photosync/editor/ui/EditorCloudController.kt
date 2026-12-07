@@ -22,6 +22,7 @@ import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.cloud.CloudJobStage
 import cn.devcxl.photosync.editor.cloud.CloudMaskMode
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
+import cn.devcxl.photosync.editor.cloud.CloudRelightExecutor
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
@@ -58,6 +59,8 @@ internal class EditorCloudController(
     private val providers: CloudProviderSource,
     private val executor: CloudEditExecutor,
     private val consent: CloudConsentStore,
+    /** Extra relight executor of this session; `null` keeps the relight entry closed. */
+    private val relightExecutor: CloudRelightExecutor? = null,
     /** Dispatcher that renders the Post-Pass A upload frame; overridable in unit tests. */
     private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : CloudPanelListener {
@@ -90,6 +93,16 @@ internal class EditorCloudController(
         graphProvider = { undoController.currentGraph },
         providers = providers
     )
+    private val relightFlow = EditorRelightFlow(
+        scope = scope,
+        host = host,
+        executor = relightExecutor,
+        graphProvider = { undoController.currentGraph },
+        modelTargetProvider = commandFactory::modelTarget,
+        commit = { graph -> commit(graph, EditParameterKey.AI_CLOUD) },
+        preview = host::onCloudCandidatePreviewChanged,
+        frameDispatcher = frameDispatcher
+    )
 
     /** Installs the non-destructive Pass A geometry guard on [controller]. */
     fun installGeometryGuard(controller: EditorUndoController) = geometryGuard.install(controller)
@@ -120,10 +133,18 @@ internal class EditorCloudController(
             host.hideProgress()
         }
         job = null
+        relightFlow.cancel()
     }
 
     /** Cancels jobs owned by this controller. */
-    fun release() = cancel()
+    fun release() {
+        if (job?.isActive == true) {
+            job?.cancel()
+            host.hideProgress()
+        }
+        job = null
+        relightFlow.release()
+    }
 
     override fun onCloudModeSelected(mode: CloudEditMode) {
         if (!providers.isCloudEnabled()) {
@@ -140,6 +161,17 @@ internal class EditorCloudController(
 
     override fun onCloudTargetSelected(target: LayerTarget?) {
         layerTarget = target
+        refresh()
+    }
+
+    /**
+     * Records the relight opt-in for the **next** background request.
+     *
+     * It never touches an existing candidate: a flow that already started keeps its own decision
+     * sheet, so toggling mid-flight can neither commit nor drop pixels silently.
+     */
+    override fun onCloudRelightRequestedChanged(enabled: Boolean) {
+        relightFlow.setRequested(enabled && relightFlow.isAvailable())
         refresh()
     }
 
@@ -229,7 +261,9 @@ internal class EditorCloudController(
         val prompt: String,
         val featherPx: Int,
         val geometry: GeometryOps,
-        val fixedMaskRef: String
+        val fixedMaskRef: String,
+        /** Whether this background request should hold its result for the relight decision. */
+        val relightRequested: Boolean = false
     )
 
     /**
@@ -277,7 +311,10 @@ internal class EditorCloudController(
             prompt = prompt,
             featherPx = featherPx,
             geometry = graph.geometry,
-            fixedMaskRef = fixedMaskRef
+            fixedMaskRef = fixedMaskRef,
+            relightRequested = target == LayerTarget.BACKGROUND &&
+                relightFlow.isAvailable() &&
+                relightFlow.isRequested()
         )
     }
 
@@ -359,6 +396,17 @@ internal class EditorCloudController(
                     host.showToast(R.string.editor_cloud_mask_changed)
                     return
                 }
+                if (snapshot.relightRequested) {
+                    // The main request stays uncommitted while the optional relight is decided, so
+                    // accepting the relight can commit both layers as a single undo step and a
+                    // rejected or failed relight can still keep the background alone.
+                    relightFlow.beginBackgroundCandidate(
+                        background = committed,
+                        geometry = graph.geometry,
+                        fixedMaskRef = snapshot.fixedMaskRef
+                    )
+                    return
+                }
                 commit(graph.withLayerReplacing(committed), EditParameterKey.AI_CLOUD)
                 host.showToast(R.string.editor_cloud_applied)
             }
@@ -398,31 +446,17 @@ internal class EditorCloudController(
                 commandFactory.maskMode() == CloudMaskMode.SOFT,
             modelLabel = modelTarget?.let { it.modelName.ifBlank { it.displayName } },
             modelCapabilityUnknown = modelTarget != null && !modelTarget.capabilityKnown,
-            modelPickerAvailable = providers.allModelTargets().size > 1
+            modelPickerAvailable = providers.allModelTargets().size > 1,
+            relightAvailable = relightFlow.isAvailable() && layerTarget == LayerTarget.BACKGROUND,
+            relightRequested = relightFlow.isRequested()
         )
     }
 
-    private fun labelFor(stage: CloudJobStage): Int = when (stage) {
-        CloudJobStage.SUBMITTING -> R.string.editor_cloud_progress_submitting
-        CloudJobStage.QUEUED, CloudJobStage.RUNNING -> R.string.editor_cloud_progress_generating
-        CloudJobStage.DOWNLOADING -> R.string.editor_cloud_progress_downloading
-    }
+    private fun labelFor(stage: CloudJobStage): Int = cloudStageLabel(stage)
 
-    private fun percentFor(stage: CloudJobStage): Int = when (stage) {
-        CloudJobStage.SUBMITTING -> 15
-        CloudJobStage.QUEUED -> 30
-        CloudJobStage.RUNNING -> 55
-        CloudJobStage.DOWNLOADING -> 85
-    }
+    private fun percentFor(stage: CloudJobStage): Int = cloudStagePercent(stage)
 
-    private fun labelFor(issue: CloudEditInputIssue): Int = when (issue) {
-        CloudEditInputIssue.MISSING_SOURCE -> R.string.editor_cloud_source_unavailable
-        CloudEditInputIssue.MISSING_PAINTED_MASK -> R.string.editor_cloud_painted_mask_missing
-        CloudEditInputIssue.MISSING_SUBJECT_MASK -> R.string.editor_cloud_subject_mask_missing
-        CloudEditInputIssue.BLANK_PROMPT -> R.string.editor_cloud_prompt_required
-        CloudEditInputIssue.MASK_NOT_SUPPORTED -> R.string.editor_cloud_mask_unsupported
-        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY -> R.string.editor_cloud_model_capability_unknown
-    }
+    private fun labelFor(issue: CloudEditInputIssue): Int = cloudInputIssueLabel(issue)
 
     private companion object {
         /** UI bound of the local blend-mask feather, in upload pixels. */
