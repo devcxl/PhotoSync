@@ -129,6 +129,16 @@ internal class ArkSplitController(
 
     private var job: Job? = null
 
+    /**
+     * Serial of the latest split request.
+     *
+     * Consent, confirmation and failure-sheet callbacks capture the ticket they were shown for and
+     * are inert once it is no longer [activeTicket]. A sheet confirmed after [cancel] or after the
+     * editor left must neither send a second request nor write a layer.
+     */
+    private var ticketSerial: Long = 0L
+    private var activeTicket: Long? = null
+
     /** True when the entry can run right now: cloud on, Ark model with an explicit split task. */
     fun isAvailable(): Boolean {
         if (!providers.isCloudEnabled()) return false
@@ -164,15 +174,19 @@ internal class ArkSplitController(
             host.showToast(R.string.editor_cloud_mask_source_mismatch)
             return
         }
+        val ticket = beginTicket()
         if (!consent.isAccepted()) {
-            host.showConsentDialog(::requestSplit)
+            host.showConsentDialog { if (isTicketCurrent(ticket)) requestSplit() }
             return
         }
-        confirm(target, graph)
+        confirm(ticket, target, graph)
     }
 
     /** Cancels an in-flight split or fallback; committed layers are never touched. */
     fun cancel() {
+        // Invalidating first makes every split callback and completion that is already in flight
+        // ineligible before the job is torn down.
+        activeTicket = null
         job?.cancel()
         host.hideProgress()
         job = null
@@ -181,7 +195,18 @@ internal class ArkSplitController(
     /** Cancels jobs owned by this controller. */
     fun release() = cancel()
 
-    private fun confirm(target: CloudModelTarget, graph: EditGraph) {
+    /** Starts a new split ticket; only the newest one may send or commit. */
+    private fun beginTicket(): Long {
+        job?.cancel()
+        ticketSerial += 1
+        activeTicket = ticketSerial
+        return ticketSerial
+    }
+
+    private fun isTicketCurrent(ticket: Long): Boolean = activeTicket == ticket
+
+    private fun confirm(ticket: Long, target: CloudModelTarget, graph: EditGraph) {
+        if (!isTicketCurrent(ticket)) return
         val frame = host.currentFrame() ?: run {
             host.showToast(R.string.editor_cloud_source_unavailable)
             return
@@ -201,16 +226,18 @@ internal class ArkSplitController(
             sourceAspect = host.sourceFrameAspect() ?: return,
             target = target
         )
-        host.showSplitConfirmation(confirmation) { start(snapshot) }
+        host.showSplitConfirmation(confirmation) {
+            if (isTicketCurrent(ticket)) start(ticket, snapshot)
+        }
     }
 
-    private fun start(snapshot: Snapshot) {
+    private fun start(ticket: Long, snapshot: Snapshot) {
+        if (!isTicketCurrent(ticket)) return
         val changed = canvasChangeRes(snapshot)
         if (changed != null) {
             host.showToast(changed)
             return
         }
-        job?.cancel()
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             val frame = withContext(frameDispatcher) { host.currentFrame() }
@@ -243,20 +270,25 @@ internal class ArkSplitController(
             } finally {
                 host.hideProgress()
             }
-            handle(outcome, snapshot)
+            handle(ticket, outcome, snapshot)
         }
     }
 
-    private fun handle(outcome: ArkSplitOutcome, snapshot: Snapshot) {
+    private fun handle(ticket: Long, outcome: ArkSplitOutcome, snapshot: Snapshot) {
+        if (!isTicketCurrent(ticket)) {
+            Timber.i("Ignoring an Ark split produced for a cancelled ticket")
+            return
+        }
         try {
             when (outcome) {
                 is ArkSplitOutcome.Applied -> commitSplit(outcome, snapshot)
                 is ArkSplitOutcome.Failed -> host.showSplitFailure(
                     reasonRes = reasonFor(outcome.error),
                     canFallback = supportsOrdinaryMaskedEdit(snapshot.target),
-                    onFallback = { fallBack(snapshot) }
+                    onFallback = { if (isTicketCurrent(ticket)) fallBack(ticket, snapshot) }
                 )
-                ArkSplitOutcome.ConsentRequired -> host.showConsentDialog(::requestSplit)
+                ArkSplitOutcome.ConsentRequired ->
+                    host.showConsentDialog { if (isTicketCurrent(ticket)) requestSplit() }
                 ArkSplitOutcome.ProviderUnavailable -> host.showToast(R.string.editor_cloud_failed)
                 is ArkSplitOutcome.InvalidInput -> host.showToast(labelFor(outcome.issue))
             }
@@ -298,7 +330,8 @@ internal class ArkSplitController(
      *
      * One request, same endpoint and model; a failure here changes no existing layer.
      */
-    private fun fallBack(snapshot: Snapshot) {
+    private fun fallBack(ticket: Long, snapshot: Snapshot) {
+        if (!isTicketCurrent(ticket)) return
         val changed = canvasChangeRes(snapshot)
         if (changed != null) {
             host.showToast(changed)
@@ -312,7 +345,6 @@ internal class ArkSplitController(
             host.showToast(R.string.editor_cloud_subject_mask_missing)
             return
         }
-        job?.cancel()
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             val command = CloudEditCommand(
@@ -339,11 +371,15 @@ internal class ArkSplitController(
             } finally {
                 host.hideProgress()
             }
-            handleFallback(outcome, snapshot)
+            handleFallback(ticket, outcome, snapshot)
         }
     }
 
-    private fun handleFallback(outcome: CloudEditOutcome, snapshot: Snapshot) {
+    private fun handleFallback(ticket: Long, outcome: CloudEditOutcome, snapshot: Snapshot) {
+        if (!isTicketCurrent(ticket)) {
+            Timber.i("Ignoring an Ark split fallback produced for a cancelled ticket")
+            return
+        }
         try {
             when (outcome) {
                 is CloudEditOutcome.Applied -> {

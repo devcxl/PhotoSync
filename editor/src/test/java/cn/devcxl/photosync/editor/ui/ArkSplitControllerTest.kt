@@ -226,6 +226,63 @@ class ArkSplitControllerTest {
         assertEquals(false, host.failure!!.canFallback)
     }
 
+    @Test
+    fun shouldIgnoreTheSplitConfirmation_whenItArrivesAfterCancel() {
+        val split = FakeSplitExecutor()
+        val host = FakeHost(autoConfirm = false)
+        val controller = controller(source = source(SPLIT_TASKS), executor = split, host = host)
+        controller.requestSplit()
+        assertNotNull("The split sheet must be waiting for the user", host.pendingConfirm)
+
+        controller.cancel()
+        host.pendingConfirm!!.invoke()
+
+        assertEquals("A cancelled split sheet must never send", 0, split.calls)
+        assertEquals(0, undo.undoDepth)
+        assertNull(undo.currentGraph.layerForRole(LayerRole.SUBJECT))
+    }
+
+    @Test
+    fun shouldNotCommit_whenTheSplitIsCancelledInFlight() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val split = FakeSplitExecutor().apply { this.gate = gate }
+        val host = FakeHost(autoConfirm = true)
+        val controller = controller(source = source(SPLIT_TASKS), executor = split, host = host)
+        controller.requestSplit()
+        assertEquals(1, split.calls)
+
+        controller.cancel()
+        gate.complete(Unit)
+
+        assertEquals(
+            "A split completion that lands after cancel must not write layers",
+            0,
+            undo.undoDepth
+        )
+        assertNull(undo.currentGraph.layerForRole(LayerRole.SUBJECT))
+    }
+
+    @Test
+    fun shouldIgnoreTheFallback_whenItArrivesAfterCancel() {
+        val split = FakeSplitExecutor(result = ArkSplitOutcome.Failed(CloudEditError.Server(500)))
+        val fallback = FakeFallbackExecutor()
+        val host = FakeHost(autoConfirm = true)
+        val controller = controller(
+            source = source(SPLIT_TASKS),
+            executor = split,
+            host = host,
+            fallback = fallback
+        )
+        controller.requestSplit()
+        assertNotNull(host.failure)
+
+        controller.cancel()
+        host.failure!!.onFallback()
+
+        assertEquals("A cancelled failure sheet must not send a fallback", 0, fallback.calls)
+        assertEquals(0, undo.undoDepth)
+    }
+
     private fun controller(
         source: CloudProviderSource,
         executor: ArkSplitExecutor,
@@ -324,11 +381,15 @@ class ArkSplitControllerTest {
         var calls = 0
             private set
 
+        /** When set, the request stays in flight until the test completes it. */
+        var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
         override suspend fun execute(
             command: ArkSplitCommand,
             onStage: (cn.devcxl.photosync.editor.cloud.CloudJobStage) -> Unit
         ): ArkSplitOutcome {
             calls++
+            gate?.await()
             return result
         }
     }
