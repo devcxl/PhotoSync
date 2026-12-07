@@ -139,7 +139,7 @@ class ArkEditSplitProviderTest {
             )
         }
         val requested = mutableListOf<String>()
-        val provider = provider(downloadLayer = { url ->
+        val provider = provider(downloadLayer = { url, _ ->
             requested += url
             CloudEditResult.Success(imageBytes(), "image/png")
         })
@@ -333,26 +333,197 @@ class ArkEditSplitProviderTest {
     }
 
     @Test
-    fun shouldRejectTheResponse_whenTheCumulativeCompressedBytesExceedTheBudget() {
-        // Three layers of ~4 MB each stay under every per-image limit but blow the transfer budget.
-        val chunk = ByteArray(4 * 1024 * 1024) { 0x42 }
-        val oversized = encodeBase64(chunk)
-        val largeLayer = JSONObject()
-            .put("name", "big")
-            .put("b64_json", oversized)
-            .put("z_index", 1)
-            .put("bounding_box", bounds(0, 0, 8, 6))
-        val body = JSONObject()
-            .put("data", JSONArray(listOf(successBodyBase(), largeLayer, largeLayer, largeLayer)))
-            .toString()
-        startServer { jsonResponse(body) }
-        val image = uploadHandle(tempFolder.root, imageBytes(format = Bitmap.CompressFormat.JPEG))
+    fun shouldSpendRemoteBaseAndMixedLayersExactly_whenTheyExactlyFillTheBudget() {
+        startServer { jsonResponse(mixedBody()) }
+        val requests = mutableListOf<Pair<String, Long>>()
+        val provider = provider(
+            compressedBudgetBytes = 12L,
+            maxPayloadBytes = 8L,
+            downloadLayer = { url, limit ->
+                requests += url to limit
+                CloudEditResult.Success(ByteArray(4), "image/png")
+            }
+        )
 
         val result = runBlocking {
-            provider().split(ArkSplitRequest(image = image, prompt = ""))
+            provider.split(ArkSplitRequest(uploadHandle(tempFolder.root, imageBytes()), prompt = ""))
         }
 
-        assertTrue("An oversized transfer must be refused", result is ArkSplitResult.Failure)
+        assertTrue("Exactly filling the budget must succeed", result is ArkSplitResult.Success)
+        assertEquals(
+            listOf(
+                "https://cdn.example.test/base.png" to 8L,
+                "https://cdn.example.test/person.png" to 8L
+            ),
+            requests
+        )
+    }
+
+    @Test
+    fun shouldStopBeforeTheNextUrl_whenADownloadedPayloadExceedsTheRemainingBudget() {
+        startServer { jsonResponse(remoteBody(thirdRemote = true)) }
+        val requests = mutableListOf<Pair<String, Long>>()
+        val provider = provider(
+            compressedBudgetBytes = 10L,
+            maxPayloadBytes = 8L,
+            downloadLayer = { url, limit ->
+                requests += url to limit
+                // Deliberately ignores the handed limit: the provider must still refuse the bytes.
+                CloudEditResult.Success(ByteArray(6), "image/png")
+            }
+        )
+
+        val result = runBlocking {
+            provider.split(ArkSplitRequest(uploadHandle(tempFolder.root, imageBytes()), prompt = ""))
+        }
+
+        assertTrue("An over-budget transfer must fail", result is ArkSplitResult.Failure)
+        assertEquals(
+            listOf(
+                "https://cdn.example.test/base.png" to 8L,
+                "https://cdn.example.test/person.png" to 4L
+            ),
+            requests
+        )
+        assertFalse(
+            "The third URL must never be contacted once the budget is exceeded",
+            requests.any { it.first.endsWith("third.png") }
+        )
+    }
+
+    @Test
+    fun shouldStop_whenTheRemoteStreamItselfReportsTooLarge() {
+        startServer { jsonResponse(remoteBody(thirdRemote = true)) }
+        val requests = mutableListOf<String>()
+        val provider = provider(
+            compressedBudgetBytes = 10L,
+            maxPayloadBytes = 4L,
+            downloadLayer = { url, limit ->
+                requests += url
+                if (limit < 4L || url.endsWith("person.png")) {
+                    CloudEditResult.Failure(CloudEditError.TooLarge)
+                } else {
+                    CloudEditResult.Success(ByteArray(4), "image/png")
+                }
+            }
+        )
+
+        val result = runBlocking {
+            provider.split(ArkSplitRequest(uploadHandle(tempFolder.root, imageBytes()), prompt = ""))
+        }
+
+        assertTrue(result is ArkSplitResult.Failure)
+        assertEquals(
+            listOf(
+                "https://cdn.example.test/base.png",
+                "https://cdn.example.test/person.png"
+            ),
+            requests
+        )
+        assertFalse(requests.any { it.endsWith("third.png") })
+    }
+
+    @Test
+    fun shouldAcceptInlinePayloads_whenTheyExactlyFillTheBudget() {
+        startServer { jsonResponse(inlineBody(layerBytes = 4, layers = 2)) }
+        var downloads = 0
+        val provider = provider(
+            compressedBudgetBytes = 12L,
+            downloadLayer = { _, _ ->
+                downloads++
+                CloudEditResult.Success(ByteArray(0), "image/png")
+            }
+        )
+
+        val result = runBlocking {
+            provider.split(ArkSplitRequest(uploadHandle(tempFolder.root, imageBytes()), prompt = ""))
+        }
+
+        assertTrue(result is ArkSplitResult.Success)
+        assertEquals("An all-inline response needs no download", 0, downloads)
+    }
+
+    @Test
+    fun shouldRejectInlinePayloads_whenTheyExceedTheBudget_withoutDownloadingAnything() {
+        startServer { jsonResponse(inlineBody(layerBytes = 4, layers = 2)) }
+        var downloads = 0
+        val provider = provider(
+            compressedBudgetBytes = 11L,
+            downloadLayer = { _, _ ->
+                downloads++
+                CloudEditResult.Success(ByteArray(0), "image/png")
+            }
+        )
+
+        val result = runBlocking {
+            provider.split(ArkSplitRequest(uploadHandle(tempFolder.root, imageBytes()), prompt = ""))
+        }
+
+        assertTrue("One byte over must fail", result is ArkSplitResult.Failure)
+        assertEquals(0, downloads)
+    }
+
+    /**
+     * Base + one remote layer, optionally with a third remote layer that must stay untouched.
+     *
+     * The inline alternative is used by the budget boundary tests that must not perform any network
+     * fetch: base and layers are tiny base64 payloads rather than multi-megabyte images.
+     */
+    /** Remote base + remote layer + one inline layer, so the budget is filled by all three kinds. */
+    private fun mixedBody(): String = JSONObject()
+        .put(
+            "data",
+            JSONArray()
+                .put(
+                    JSONObject().put("name", "layer-0").put("z_index", 0)
+                        .put("url", "https://cdn.example.test/base.png")
+                )
+                .put(
+                    JSONObject().put("name", "person").put("z_index", 1)
+                        .put("bounding_box", bounds(0, 0, 4, 4))
+                        .put("url", "https://cdn.example.test/person.png")
+                )
+                .put(
+                    JSONObject().put("name", "inline").put("z_index", 2)
+                        .put("bounding_box", bounds(4, 4, 8, 8))
+                        .put("b64_json", encodeBase64(ByteArray(4)))
+                )
+        )
+        .toString()
+
+    private fun remoteBody(thirdRemote: Boolean = false): String {
+        val data = JSONArray()
+            .put(JSONObject().put("name", "layer-0").put("z_index", 0)
+                .put("url", "https://cdn.example.test/base.png"))
+            .put(
+                JSONObject().put("name", "person").put("z_index", 1)
+                    .put("bounding_box", bounds(0, 0, 4, 4))
+                    .put("url", "https://cdn.example.test/person.png")
+            )
+        if (thirdRemote) {
+            data.put(
+                JSONObject().put("name", "third").put("z_index", 2)
+                    .put("bounding_box", bounds(4, 4, 8, 8))
+                    .put("url", "https://cdn.example.test/third.png")
+            )
+        }
+        return JSONObject().put("data", data).toString()
+    }
+
+    private fun inlineBody(layerBytes: Int, layers: Int): String {
+        val data = JSONArray()
+            .put(
+                JSONObject().put("name", "layer-0").put("z_index", 0)
+                    .put("b64_json", encodeBase64(ByteArray(layerBytes)))
+            )
+        repeat(layers) { index ->
+            data.put(
+                JSONObject().put("name", "layer-${index + 1}").put("z_index", index + 1)
+                    .put("bounding_box", bounds(0, 0, 4, 4))
+                    .put("b64_json", encodeBase64(ByteArray(layerBytes)))
+            )
+        }
+        return JSONObject().put("data", data).toString()
     }
 
     private fun successBodyBase(): JSONObject =
@@ -372,7 +543,9 @@ class ArkEditSplitProviderTest {
     private fun provider(
         model: String = "ark-model",
         readTimeoutMs: Int = 5_000,
-        downloadLayer: (suspend (String) -> CloudEditResult)? = null
+        compressedBudgetBytes: Long = ArkSplitLimits.TOTAL_COMPRESSED_BYTES_BUDGET,
+        maxPayloadBytes: Long = ArkSplitLimits.MAX_REMOTE_PAYLOAD_BYTES,
+        downloadLayer: (suspend (String, Long) -> CloudEditResult)? = null
     ) = ArkEditSplitProvider(
         baseUrl = server!!.url(""),
         configuredModel = model,
@@ -380,6 +553,8 @@ class ArkEditSplitProviderTest {
         networkPolicy = CloudNetworkPolicy(allowLanCleartextHttp = true),
         connectTimeoutMs = 2_000,
         readTimeoutMs = readTimeoutMs,
+        compressedBudgetBytes = compressedBudgetBytes,
+        maxPayloadBytes = maxPayloadBytes,
         downloadLayer = downloadLayer
     )
 

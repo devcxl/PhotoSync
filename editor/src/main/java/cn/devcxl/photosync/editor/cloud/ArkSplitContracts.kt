@@ -136,6 +136,14 @@ object ArkSplitLimits {
     const val TOTAL_COMPRESSED_BYTES_BUDGET = 96L * 1024L * 1024L
 
     /**
+     * Per-payload ceiling applied to one remote stream read.
+     *
+     * A single layer must never consume more than this, even when the cumulative budget still has
+     * room: the read stops at `min(this limit, remaining budget)`.
+     */
+    const val MAX_REMOTE_PAYLOAD_BYTES = 32L * 1024L * 1024L
+
+    /**
      * Cumulative decoded-pixel budget for a split that targets [framePixels].
      *
      * The budget is spent by every layer the decoder admits, so a response with many large layers is
