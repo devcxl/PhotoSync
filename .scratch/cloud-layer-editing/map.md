@@ -28,6 +28,8 @@ Labels: wayfinder:map
 
 <!-- 索引：每个已关闭工单一行，足以判断相关性，然后顺着链接放大看工单保存的细节 -->
 
+- [豆包 Seedream/Seedance、OpenAI 与 Google 官方静态图编辑与分层能力边界调研](issues/01-seedream-seedance-openai-google-static-edit-capability-research.md): 三家均无「给 mask、未选层逐像素不变」的硬保证，唯二的原生透明/分层输出（火山拆图、OpenAI 透明整图）也替代不了客户端回贴合成，Seedance 已否证为纯视频模型。证据（分支 `research/cloud-layer-capabilities`）：`git show a94cd1f:docs/research/2026-12-07-cloud-layer-capabilities.md`。
+
 ## Not yet specified
 
 <!-- 在范围内但暂时还无法成工单的迷雾；随前沿推进而毕业 -->
