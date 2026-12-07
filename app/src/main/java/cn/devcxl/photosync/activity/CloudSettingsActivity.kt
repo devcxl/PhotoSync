@@ -20,6 +20,8 @@ import cn.devcxl.photosync.databinding.ActivityCloudSettingsBinding
 import cn.devcxl.photosync.editor.cloud.ByokCredential
 import cn.devcxl.photosync.editor.cloud.CloudConnectionResult
 import cn.devcxl.photosync.editor.cloud.CloudEditProviderFactory
+import cn.devcxl.photosync.editor.cloud.CloudModel
+import cn.devcxl.photosync.editor.cloud.CloudModelCatalog
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
@@ -35,8 +37,10 @@ class CloudSettingsActivity : AppCompatActivity() {
     private lateinit var store: CloudProviderConfigStore
     private lateinit var form: CloudSettingsFormBinder
     private lateinit var profileListRenderer: CloudProfileListRenderer
+    private lateinit var modelBinder: CloudModelSettingsBinder
     private var profiles: List<CloudProviderProfile> = emptyList()
     private var selectedProfileId: String? = null
+    private var selectedProfile: CloudProviderProfile? = null
     private var existingCredential: ByokCredential? = null
     private var importedWorkflowName: String? = null
     private var busy = false
@@ -53,6 +57,11 @@ class CloudSettingsActivity : AppCompatActivity() {
         store = CloudProviderConfigStore(this)
         form = CloudSettingsFormBinder(binding)
         profileListRenderer = CloudProfileListRenderer(binding)
+        modelBinder = CloudModelSettingsBinder(
+            this,
+            binding.cloudModelList,
+            binding.cloudModelsEmptyText
+        )
         form.setupKindSpinner()
         wireActions()
         refreshFromStore()
@@ -70,6 +79,7 @@ class CloudSettingsActivity : AppCompatActivity() {
         binding.cloudTestButton.setOnClickListener { testConnection() }
         binding.cloudSaveButton.setOnClickListener { saveProfile() }
         binding.cloudDeleteButton.setOnClickListener { confirmDelete() }
+        binding.cloudModelAddButton.setOnClickListener { addModel() }
     }
 
     private fun onMasterSwitchChanged(checked: Boolean) {
@@ -121,12 +131,14 @@ class CloudSettingsActivity : AppCompatActivity() {
         status: String? = null
     ) {
         selectedProfileId = profile.profileId
+        selectedProfile = profile
         binding.cloudDeleteButton.isEnabled = !busy
         importedWorkflowName = null
         if (setActive) {
             store.setActiveProfile(profile.profileId)
             renderProfileList(profiles, profile.profileId)
         }
+        renderModels(profile)
         lifecycleScope.launch {
             val credential = withContext(Dispatchers.IO) {
                 store.loadCredential(profile.profileId)
@@ -140,11 +152,26 @@ class CloudSettingsActivity : AppCompatActivity() {
 
     private fun startNewProfile(status: String? = null) {
         selectedProfileId = null
+        selectedProfile = null
         existingCredential = null
         importedWorkflowName = null
         binding.cloudDeleteButton.isEnabled = false
         form.render(null, null, null)
         form.showStatus(status ?: getString(R.string.cloud_status_idle), false)
+        renderModels(null)
+    }
+
+    /** Renders the model list; a draft profile must be saved before it can own models. */
+    private fun renderModels(profile: CloudProviderProfile?) {
+        binding.cloudModelAddButton.isEnabled = profile != null && !busy
+        modelBinder.render(
+            profile = profile,
+            models = profile?.let(CloudModelCatalog::modelsOf).orEmpty(),
+            activeModelId = profile?.let { CloudModelCatalog.defaultModel(it)?.modelId },
+            onActivate = ::activateModel,
+            onEdit = ::editModel,
+            onDelete = ::confirmDeleteModel
+        )
     }
 
     private fun importWorkflow(uri: Uri) {
@@ -277,6 +304,94 @@ class CloudSettingsActivity : AppCompatActivity() {
         this.busy = busy
         form.setBusy(busy)
         binding.cloudDeleteButton.isEnabled = !busy && selectedProfileId != null
+        binding.cloudModelAddButton.isEnabled = !busy && selectedProfile != null
+    }
+
+    private fun addModel() {
+        val profile = selectedProfile ?: run {
+            form.showStatus(getString(R.string.cloud_model_draft_hint), true)
+            return
+        }
+        CloudModelEditorDialog(this, profile.kind, ::saveModel).show(
+            values = CloudModelForm.valuesOf(null).copy(modelId = UUID.randomUUID().toString()),
+            isNew = true
+        )
+    }
+
+    private fun editModel(model: CloudModel) {
+        val profile = selectedProfile ?: return
+        CloudModelEditorDialog(this, profile.kind, ::saveModel).show(
+            values = CloudModelForm.valuesOf(model),
+            isNew = false
+        )
+    }
+
+    private fun saveModel(model: CloudModel) {
+        val profileId = selectedProfileId ?: return
+        if (busy) return
+        setBusy(true)
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) { store.saveModel(profileId, model) }
+            setBusy(false)
+            val failure = saved.exceptionOrNull()
+            if (failure != null) {
+                form.showStatus(
+                    getString(R.string.cloud_status_save_failed, failure.message.orEmpty()),
+                    true
+                )
+                return@launch
+            }
+            refreshFromStore(profileId, getString(R.string.cloud_model_saved))
+        }
+    }
+
+    private fun activateModel(modelId: String) {
+        val profileId = selectedProfileId ?: return
+        if (busy) return
+        setBusy(true)
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) { store.setActiveModel(profileId, modelId) }
+            setBusy(false)
+            val failure = saved.exceptionOrNull()
+            if (failure != null) {
+                form.showStatus(
+                    getString(R.string.cloud_status_save_failed, failure.message.orEmpty()),
+                    true
+                )
+                return@launch
+            }
+            refreshFromStore(profileId)
+        }
+    }
+
+    private fun confirmDeleteModel(model: CloudModel) {
+        val profileId = selectedProfileId ?: return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.cloud_model_delete_title)
+            .setMessage(getString(R.string.cloud_model_delete_message, model.displayName))
+            .setPositiveButton(R.string.cloud_model_delete) { _, _ -> deleteModel(profileId, model) }
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .show()
+    }
+
+    private fun deleteModel(profileId: String, model: CloudModel) {
+        if (busy) return
+        setBusy(true)
+        lifecycleScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                store.deleteModel(profileId, model.modelId)
+            }
+            setBusy(false)
+            val failure = deleted.exceptionOrNull()
+            if (failure != null) {
+                form.showStatus(
+                    getString(R.string.cloud_status_save_failed, failure.message.orEmpty()),
+                    true
+                )
+                return@launch
+            }
+            refreshFromStore(profileId, getString(R.string.cloud_model_deleted))
+        }
     }
 
     private fun kindLabel(kind: CloudProviderKind): String = getString(
