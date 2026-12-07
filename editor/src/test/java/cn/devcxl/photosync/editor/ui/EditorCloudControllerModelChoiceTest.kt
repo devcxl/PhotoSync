@@ -31,6 +31,7 @@ import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudEditProvider
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
@@ -228,6 +229,164 @@ class EditorCloudControllerModelChoiceTest {
         assertEquals("legacy-model", stores.second.selectedModelTarget()?.modelName)
     }
 
+    @Test
+    fun shouldDisableAndLabelModelsThatCannotRunTheCurrentTask() {
+        source.targets = listOf(
+            target(modelId = "m-whole", displayName = "Whole", modelName = "model-whole"),
+            target(
+                modelId = "m-painted",
+                displayName = "Painted only",
+                modelName = "model-painted",
+                capability = capabilityOf(setOf(CloudModelTask.PAINTED_MASK_EDIT))
+            )
+        )
+        val controller = controller()
+        controller.refresh()
+
+        controller.onCloudModelPickerRequested()
+
+        val whole = host.pickerOptions.first { it.target.modelId == "m-whole" }
+        val painted = host.pickerOptions.first { it.target.modelId == "m-painted" }
+        assertTrue("A task candidate is recommended", whole.enabled && whole.recommended)
+        assertFalse("A model that declares another task is not selectable", painted.enabled)
+        assertEquals(
+            R.string.editor_cloud_model_task_unsupported_hint,
+            painted.statusRes
+        )
+    }
+
+    @Test
+    fun shouldBlockTheSend_whenTheSelectedModelOnlySupportsAnotherTask() {
+        source.targets = listOf(
+            target(
+                modelId = "m-painted",
+                displayName = "Painted only",
+                modelName = "model-painted",
+                capability = capabilityOf(setOf(CloudModelTask.PAINTED_MASK_EDIT))
+            )
+        )
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        assertTrue("A known-but-wrong-task model must not upload", executor.commands.isEmpty())
+        assertTrue(host.confirmations.isEmpty())
+        assertTrue(host.toasts.contains(R.string.editor_cloud_model_task_unsupported))
+        assertEquals(
+            R.string.editor_cloud_model_task_unsupported_hint,
+            state().modelBlockedHintRes
+        )
+    }
+
+    @Test
+    fun shouldBlockTheSend_whenTheUploadExceedsTheDeclaredLimit() {
+        source.targets = listOf(
+            target(
+                modelId = "m-small",
+                capability = capabilityOf(
+                    setOf(CloudModelTask.WHOLE_IMAGE_EDIT),
+                    maxLongEdgePx = 1024
+                )
+            )
+        )
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        assertTrue(executor.commands.isEmpty())
+        assertTrue(host.toasts.contains(R.string.editor_cloud_model_limit_exceeded))
+    }
+
+    @Test
+    fun shouldReturnToTheStoredDefault_whenTheGenerationFinishes() {
+        source.targets = listOf(
+            target(modelId = "m-fast", displayName = "Fast model", modelName = "model-fast"),
+            target(modelId = "m-hq", displayName = "HQ model", modelName = "model-hq")
+        )
+        val controller = controller()
+        controller.refresh()
+        pickSecondModel(controller)
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(1, executor.commands.size)
+        assertNull("A manual pick must not outlive the request", source.sessionPick)
+        assertEquals("model-fast", state().modelLabel)
+    }
+
+    @Test
+    fun shouldReturnToTheStoredDefault_whenTheGenerationFails() {
+        source.targets = listOf(
+            target(modelId = "m-fast", displayName = "Fast model", modelName = "model-fast"),
+            target(modelId = "m-hq", displayName = "HQ model", modelName = "model-hq")
+        )
+        executor.outcome = CloudEditOutcome.Failed(CloudEditError.Server(500))
+        val controller = controller()
+        controller.refresh()
+        pickSecondModel(controller)
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        assertNull(source.sessionPick)
+        assertEquals("model-fast", state().modelLabel)
+    }
+
+    @Test
+    fun shouldReturnToTheStoredDefault_whenTheGenerationIsCancelled() {
+        source.targets = listOf(
+            target(modelId = "m-fast", displayName = "Fast model", modelName = "model-fast"),
+            target(modelId = "m-hq", displayName = "HQ model", modelName = "model-hq")
+        )
+        val controller = controller()
+        controller.refresh()
+        pickSecondModel(controller)
+
+        controller.cancel()
+
+        assertNull(source.sessionPick)
+    }
+
+    @Test
+    fun shouldShowAnEndpointWithoutCredentialsInTheConfirmation() {
+        source.targets = listOf(
+            target(
+                modelId = "m-fast",
+                baseUrl = "https://gateway-key:gateway-secret@gateway.example.test/v1?token=abc"
+            )
+        )
+        val controller = controller()
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        val confirmation = host.confirmations.single()
+        assertEquals("https://gateway.example.test/v1", confirmation.endpoint)
+        assertEquals("openai-default", confirmation.profileId)
+        assertFalse(confirmation.endpoint.contains("gateway-secret"))
+        assertFalse(confirmation.endpoint.contains("token"))
+    }
+
+    private fun pickSecondModel(controller: EditorCloudController) {
+        controller.onCloudModelPickerRequested()
+        host.modelPickCallbacks.single().invoke(source.targets[1])
+        assertEquals("model-hq", state().modelLabel)
+    }
+
+    private fun capabilityOf(
+        tasks: Set<CloudModelTask>,
+        maxLongEdgePx: Int? = null
+    ) = CloudModelCapability(
+        tasks = tasks,
+        maskMode = CloudMaskMode.HARD,
+        maxLongEdgePx = maxLongEdgePx
+    )
+
     private fun state(): CloudPanelState = checkNotNull(panel.state) {
         "the cloud panel was never rendered"
     }
@@ -305,12 +464,13 @@ class EditorCloudControllerModelChoiceTest {
         modelId: String,
         displayName: String = "Fast model",
         modelName: String = "model-fast",
-        capability: CloudModelCapability? = declaredCapability()
+        capability: CloudModelCapability? = declaredCapability(),
+        baseUrl: String = "https://gateway.example.test"
     ) = CloudModelTarget(
         profileId = profileId,
         profileName = "Loopback gateway",
         kind = CloudProviderKind.OPENAI_COMPATIBLE,
-        baseUrl = "https://gateway.example.test",
+        baseUrl = baseUrl,
         model = CloudModel(modelId, displayName, modelName, capability)
     )
 
@@ -342,7 +502,7 @@ class EditorCloudControllerModelChoiceTest {
         val confirmCallbacks = mutableListOf<() -> Unit>()
         val modelPickCallbacks = mutableListOf<(CloudModelTarget) -> Unit>()
 
-        var pickerOptions: List<CloudModelTarget> = emptyList()
+        var pickerOptions: List<CloudModelPickerOption> = emptyList()
             private set
 
         /** Tests that assert the "nothing before confirmation" rule set this to `false`. */
@@ -376,7 +536,7 @@ class EditorCloudControllerModelChoiceTest {
         }
 
         override fun showCloudModelPicker(
-            options: List<CloudModelTarget>,
+            options: List<CloudModelPickerOption>,
             current: CloudModelTarget?,
             onPick: (CloudModelTarget) -> Unit
         ) {
@@ -397,12 +557,14 @@ class EditorCloudControllerModelChoiceTest {
     private class FakeExecutor : CloudEditExecutor {
         val commands = mutableListOf<CloudEditCommand>()
 
+        var outcome: CloudEditOutcome? = null
+
         override suspend fun execute(
             command: CloudEditCommand,
             onStage: (CloudJobStage) -> Unit
         ): CloudEditOutcome {
             commands += command
-            return CloudEditOutcome.Applied(
+            return outcome ?: CloudEditOutcome.Applied(
                 CloudEditLayerRef(
                     imageRelPath = "edits/1/cloud_layer_${"a".repeat(64)}.png",
                     sha256 = "a".repeat(64),
@@ -457,10 +619,17 @@ class EditorCloudControllerModelChoiceTest {
 
         override fun allModelTargets(): List<CloudModelTarget> = targets
 
+        override fun modelCandidates(task: CloudModelTask): List<CloudModelTarget> =
+            targets.filter { it.capability?.supports(task) == true }
+
         override fun selectModelForSession(profileId: String, modelId: String) {
             sessionPick = targets.firstOrNull {
                 it.profileId == profileId && it.modelId == modelId
             }
+        }
+
+        override fun clearSessionModelSelection() {
+            sessionPick = null
         }
 
         override fun createProviderFor(profileId: String?): Result<CloudEditProvider> =

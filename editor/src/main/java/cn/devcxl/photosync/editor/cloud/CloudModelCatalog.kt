@@ -232,29 +232,32 @@ object CloudModelCatalog {
     /**
      * Capability of a profile saved before models existed.
      *
-     * Derived from the provider family and, for ComfyUI, from whether a mask node is configured,
-     * which is exactly the contract the editor applied before this catalogue existed.
+     * Only what the provider **protocol** proves is claimed: an OpenAI-compatible edit request
+     * carries a real `mask` part, so masked tasks are provable; the Gemini Interactions protocol has
+     * no mask channel, so a legacy Gemini profile may only run the whole-image task (claiming masked
+     * tasks there would silently rewrite the whole frame); ComfyUI proves mask support only through
+     * the configured mask node. A legacy entry therefore never becomes "the whole brand".
      */
     private fun legacyCapability(profile: CloudProviderProfile): CloudModelCapability {
-        val allTasks = setOf(
-            CloudModelTask.WHOLE_IMAGE_EDIT,
+        val maskTasks = setOf(
             CloudModelTask.PAINTED_MASK_EDIT,
             CloudModelTask.BACKGROUND_REPLACE
         )
+        val wholeImageOnly = setOf(CloudModelTask.WHOLE_IMAGE_EDIT)
         return when (profile.kind) {
             CloudProviderKind.OPENAI_COMPATIBLE -> CloudModelCapability(
-                tasks = allTasks,
+                tasks = wholeImageOnly + maskTasks,
                 maskMode = CloudMaskMode.HARD
             )
             CloudProviderKind.GEMINI -> CloudModelCapability(
-                tasks = allTasks,
+                tasks = wholeImageOnly,
                 maskMode = CloudMaskMode.SOFT
             )
             CloudProviderKind.COMFY_UI -> CloudModelCapability(
                 tasks = if (profile.maskNodeId.isNotBlank()) {
-                    allTasks
+                    wholeImageOnly + maskTasks
                 } else {
-                    setOf(CloudModelTask.WHOLE_IMAGE_EDIT)
+                    wholeImageOnly
                 },
                 maskMode = if (profile.maskNodeId.isNotBlank()) {
                     CloudMaskMode.HARD

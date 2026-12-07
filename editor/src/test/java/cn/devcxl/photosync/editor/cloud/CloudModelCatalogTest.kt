@@ -45,6 +45,35 @@ class CloudModelCatalogTest {
     }
 
     @Test
+    fun shouldNotClaimMaskTasks_whenTheLegacyProviderHasNoMaskProtocol() {
+        val gemini = profile(kind = CloudProviderKind.GEMINI, model = "legacy-gemini-model")
+
+        val tasks = CloudModelCatalog.modelsOf(gemini).single().capability?.tasks.orEmpty()
+
+        assertEquals(
+            "A legacy Gemini profile may only claim what its protocol proves",
+            setOf(CloudModelTask.WHOLE_IMAGE_EDIT),
+            tasks
+        )
+    }
+
+    @Test
+    fun shouldKeepProtocolProvenMaskTasks_whenTheLegacyProviderSendsAMaskPart() {
+        val openAi = profile(kind = CloudProviderKind.OPENAI_COMPATIBLE, model = "legacy-model")
+
+        val tasks = CloudModelCatalog.modelsOf(openAi).single().capability?.tasks.orEmpty()
+
+        assertEquals(
+            setOf(
+                CloudModelTask.WHOLE_IMAGE_EDIT,
+                CloudModelTask.PAINTED_MASK_EDIT,
+                CloudModelTask.BACKGROUND_REPLACE
+            ),
+            tasks
+        )
+    }
+
+    @Test
     fun shouldTreatStoredModelsAsAuthoritative_whenTheLegacyModelFieldIsAlsoSet() {
         val profile = profile(
             model = "legacy-name",

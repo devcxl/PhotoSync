@@ -25,7 +25,17 @@
     <string name="editor_cloud_model_pick_item">%1$s · %2$s</string>
     <string name="editor_cloud_model_pick_unknown">%1$s (capability unknown)</string>
     <string name="editor_cloud_model_pick_current">%1$s ✓</string>
+    <string name="editor_cloud_model_pick_recommended">%1$s (fits this task)</string>
+    <string name="editor_cloud_model_pick_status">%1$s (%2$s)</string>
     <string name="editor_cloud_model_none">No model is configured yet</string>
+    <string name="editor_cloud_model_unknown_hint">Capability not declared, cannot send</string>
+    <string name="editor_cloud_model_task_unsupported">This model does not declare that task, so it cannot be sent; pick a model that does</string>
+    <string name="editor_cloud_model_task_unsupported_hint">Task not declared, cannot send</string>
+    <string name="editor_cloud_model_limit_exceeded">This upload exceeds the model\'s declared size limit, so it cannot be sent</string>
+    <string name="editor_cloud_model_limit_exceeded_hint">Above this model\'s upload limit</string>
+    <string name="editor_cloud_model_format_unsupported">The model\'s declared input/output shapes are incompatible with this app</string>
+    <string name="editor_cloud_model_format_unsupported_hint">Shapes incompatible</string>
+    <string name="editor_cloud_provider_config_changed">The configuration changed or was deleted, so this request was cancelled; confirm the endpoint and model again</string>
 
     <!-- Pre-send confirmation -->
     <string name="editor_cloud_confirm_title">Confirm before sending</string>

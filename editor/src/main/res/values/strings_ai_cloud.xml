@@ -25,7 +25,17 @@
     <string name="editor_cloud_model_pick_item">%1$s · %2$s</string>
     <string name="editor_cloud_model_pick_unknown">%1$s（能力未知）</string>
     <string name="editor_cloud_model_pick_current">%1$s ✓</string>
+    <string name="editor_cloud_model_pick_recommended">%1$s（适配当前任务）</string>
+    <string name="editor_cloud_model_pick_status">%1$s（%2$s）</string>
     <string name="editor_cloud_model_none">尚未配置任何模型</string>
+    <string name="editor_cloud_model_unknown_hint">能力未声明，无法发送</string>
+    <string name="editor_cloud_model_task_unsupported">当前模型未声明该任务，无法发送；请换用支持该任务的模型</string>
+    <string name="editor_cloud_model_task_unsupported_hint">未声明该任务，无法发送</string>
+    <string name="editor_cloud_model_limit_exceeded">本次上传超该模型声明的尺寸或大小上限，无法发送</string>
+    <string name="editor_cloud_model_limit_exceeded_hint">超出该模型上传上限，无法发送</string>
+    <string name="editor_cloud_model_format_unsupported">该模型声明的输入输出形态与本机不兼容，无法发送</string>
+    <string name="editor_cloud_model_format_unsupported_hint">输入输出形态不兼容</string>
+    <string name="editor_cloud_provider_config_changed">配置已变更或已删除，本次请求已取消；请重新确认端点与模型</string>
 
     <!-- Pre-send confirmation -->
     <string name="editor_cloud_confirm_title">发送前确认</string>

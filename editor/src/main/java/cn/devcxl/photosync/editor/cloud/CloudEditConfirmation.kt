@@ -8,8 +8,10 @@ import kotlin.math.roundToInt
  * Built from the already-staged command description and the resolved [CloudModelTarget], so the
  * sheet can never show a different endpoint or model than the request that follows it.
  *
+ * @property profileId Provider profile the approved request is bound to. A send must fail closed
+ *   when this profile was deleted or its endpoint/kind changed after the sheet was shown.
  * @property providerName Provider profile name shown next to the endpoint.
- * @property endpoint Base URL that receives the upload.
+ * @property endpoint Credential-free, query-free form of the base URL that receives the upload.
  * @property modelName Provider-side model identifier, or the model display name when blank.
  * @property capabilityKnown False when the selected model has no declared capability.
  * @property mode Request shape that will be sent.
@@ -21,6 +23,7 @@ import kotlin.math.roundToInt
  * @property extraCostNotice True when the provider may bill the request separately.
  */
 data class CloudEditConfirmation(
+    val profileId: String,
     val providerName: String,
     val endpoint: String,
     val modelName: String,
@@ -55,8 +58,9 @@ object CloudEditConfirmations {
         val (width, height) = uploadSize(command.source.width, command.source.height)
         val sendsMask = command.mode != CloudEditMode.WHOLE_IMAGE
         return CloudEditConfirmation(
+            profileId = target?.profileId.orEmpty(),
             providerName = target?.profileName.orEmpty(),
-            endpoint = target?.baseUrl.orEmpty(),
+            endpoint = CloudEndpointDisplay.of(target?.baseUrl.orEmpty()),
             modelName = target?.let { selectedName(it) }.orEmpty(),
             capabilityKnown = target?.capabilityKnown ?: true,
             mode = command.mode,

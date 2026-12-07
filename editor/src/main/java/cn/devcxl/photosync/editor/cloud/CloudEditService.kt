@@ -72,24 +72,26 @@ class CloudEditService internal constructor(
         if (!consent.isAccepted()) return@withContext CloudEditOutcome.ConsentRequired
         validate(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
         val target = command.modelTarget ?: providers.selectedModelTarget()
-        if (target != null && !target.capabilityKnown) {
-            return@withContext CloudEditOutcome.InvalidInput(
-                CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY
-            )
+        val liveTarget = when (val checked = checkTarget(target)) {
+            is TargetCheck.Rejected -> return@withContext CloudEditOutcome.InvalidInput(checked.issue)
+            is TargetCheck.Ok -> checked.target
         }
-        val provider = providers.createProviderFor(target?.profileId).getOrElse { error ->
+        preflightIssue(command, liveTarget)?.let {
+            return@withContext CloudEditOutcome.InvalidInput(it)
+        }
+        val provider = providers.createProviderFor(liveTarget?.profileId).getOrElse { error ->
             Timber.i("Cloud edit unavailable: %s", error.javaClass.simpleName)
             return@withContext CloudEditOutcome.ProviderUnavailable
         }
         if (command.mode != CloudEditMode.WHOLE_IMAGE &&
             (
                 provider.capabilities.maskMode == CloudMaskMode.NONE ||
-                    target?.capability?.maskMode == CloudMaskMode.NONE
+                    liveTarget?.capability?.maskMode == CloudMaskMode.NONE
                 )
         ) {
             return@withContext CloudEditOutcome.InvalidInput(CloudEditInputIssue.MASK_NOT_SUPPORTED)
         }
-        val staged = when (val staging = stage(command, target)) {
+        val staged = when (val staging = stage(command, liveTarget)) {
             is Staging.Rejected -> return@withContext staging.outcome
             is Staging.Ready -> staging.edit
         }
@@ -107,6 +109,55 @@ class CloudEditService internal constructor(
             }
             is CloudEditResult.Failure -> CloudEditOutcome.Failed(result.error)
         }
+    }
+
+    /**
+     * Re-resolves the confirmed target against the **live** configuration.
+     *
+     * A profile that was deleted, renamed to another endpoint, switched to another provider family,
+     * or whose model was removed/renamed between the confirmation sheet and the send must fail
+     * closed: the request is never re-routed to whatever profile happens to be active now.
+     */
+    private fun checkTarget(confirmed: CloudModelTarget?): TargetCheck {
+        if (confirmed == null) return TargetCheck.Ok(null)
+        val profile = providers.profile(confirmed.profileId)
+            ?: return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
+        if (profile.kind != confirmed.kind || profile.baseUrl != confirmed.baseUrl) {
+            return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
+        }
+        val live = CloudModelCatalog.target(profile, confirmed.modelId)
+            ?: return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
+        if (live.modelName != confirmed.modelName) {
+            return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
+        }
+        return TargetCheck.Ok(live)
+    }
+
+    /**
+     * Size- and task-based pre-flight, run before staging so an unusable model produces no file I/O.
+     *
+     * @param target Live target, or `null` when the source has no model catalogue at all.
+     */
+    private fun preflightIssue(
+        command: CloudEditCommand,
+        target: CloudModelTarget?
+    ): CloudEditInputIssue? {
+        if (target == null) {
+            // A source without a model catalogue keeps the pre-model contract; it has nothing to
+            // check against and must not be reported as "capability unknown".
+            return null
+        }
+        val (width, height) = CloudEditConfirmations.uploadSize(
+            command.source.width,
+            command.source.height
+        )
+        return CloudModelPreflight.issueFor(
+            CloudModelPreflight.blockersOf(
+                capability = target.capability,
+                mode = command.mode,
+                uploadLongEdgePx = maxOf(width, height)
+            )
+        )
     }
 
     private fun validate(command: CloudEditCommand): CloudEditInputIssue? {
@@ -138,6 +189,22 @@ class CloudEditService internal constructor(
             return Staging.Rejected(
                 CloudEditOutcome.Failed(CloudEditError.Invalid(CloudEditIssue.GENERIC))
             )
+        }
+        // The staged file is what the provider would receive: re-check the declared limits against
+        // its real dimensions and byte count before anything is sent.
+        val stagedIssue = target?.let { live ->
+            CloudModelPreflight.issueFor(
+                CloudModelPreflight.blockersOf(
+                    capability = live.capability,
+                    mode = command.mode,
+                    uploadLongEdgePx = maxOf(image.width, image.height),
+                    uploadBytes = image.file.length()
+                )
+            )
+        }
+        if (stagedIssue != null) {
+            image.close()
+            return Staging.Rejected(CloudEditOutcome.InvalidInput(stagedIssue))
         }
         var mask: CloudUploadHandle? = null
         try {
@@ -272,6 +339,15 @@ class CloudEditService internal constructor(
         CloudProviderKind.OPENAI_COMPATIBLE -> "openai"
         CloudProviderKind.GEMINI -> "gemini"
         CloudProviderKind.COMFY_UI -> "comfyui"
+    }
+
+    /** Outcome of re-resolving the model the user approved against the live configuration. */
+    private sealed interface TargetCheck {
+        /** [target] is the live entry; `null` when the source has no model catalogue. */
+        class Ok(val target: CloudModelTarget?) : TargetCheck
+
+        /** The approved profile or model no longer matches what is stored. */
+        class Rejected(val issue: CloudEditInputIssue) : TargetCheck
     }
 
     private sealed interface Staging {

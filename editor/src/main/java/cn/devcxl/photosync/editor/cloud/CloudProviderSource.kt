@@ -38,6 +38,14 @@ interface CloudProviderSource {
     /** Every stored model, so a manual pick can cross provider boundaries. */
     fun allModelTargets(): List<CloudModelTarget> = emptyList()
 
+    /**
+     * Models that may run [task] by their own declaration and a same-provider preference.
+     *
+     * The picker uses this to mark recommendations; it never replaces the explicit per-model
+     * usability check, because candidates say nothing about the current frame size.
+     */
+    fun modelCandidates(task: CloudModelTask): List<CloudModelTarget> = emptyList()
+
     /** Records a manual pick for this session only. The default does nothing. */
     fun selectModelForSession(profileId: String, modelId: String) = Unit
 
@@ -47,6 +55,18 @@ interface CloudProviderSource {
      * Needed for a cross-provider session pick, which must not change the stored active profile.
      */
     fun createProviderFor(profileId: String?): Result<CloudEditProvider> = createProvider()
+
+    /**
+     * Reads one profile by id, so a request can re-check the configuration the user approved.
+     *
+     * The default only resolves the active profile; sources without a catalogue therefore keep the
+     * pre-model behaviour instead of reporting a false "configuration changed".
+     */
+    fun profile(profileId: String): CloudProviderProfile? =
+        activeProfile()?.takeIf { it.profileId == profileId }
+
+    /** Drops the session-only model pick, returning to the stored default. */
+    fun clearSessionModelSelection() = Unit
 }
 
 /** Adapts the persisted BYOK store to the editor-side [CloudProviderSource]. */
@@ -64,9 +84,16 @@ class ConfigStoreCloudProviderSource(
 
     override fun allModelTargets(): List<CloudModelTarget> = store.allModelTargets()
 
+    override fun modelCandidates(task: CloudModelTask): List<CloudModelTarget> =
+        store.modelCandidates(task)
+
     override fun selectModelForSession(profileId: String, modelId: String) =
         store.selectModelForSession(profileId, modelId)
 
     override fun createProviderFor(profileId: String?): Result<CloudEditProvider> =
         store.createProvider(profileId)
+
+    override fun profile(profileId: String): CloudProviderProfile? = store.findProfile(profileId)
+
+    override fun clearSessionModelSelection() = store.clearSessionModelSelection()
 }

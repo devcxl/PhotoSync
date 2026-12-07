@@ -137,6 +137,134 @@ class CloudEditServiceModelTest {
         assertEquals(0, server!!.requestCount())
     }
 
+    @Test
+    fun shouldNotSendAnything_whenTheModelOnlyDeclaresAnotherTask() = runBlocking {
+        startServer { jsonResponse(successBody(imageBytes())) }
+        val store = enabledStore(
+            "painted-only",
+            capability = CloudModelCapability(
+                tasks = setOf(CloudModelTask.PAINTED_MASK_EDIT),
+                maskMode = CloudMaskMode.HARD
+            )
+        )
+        val target = store.selectedModelTarget()
+
+        val outcome = service(store).execute(command(target)) {}
+
+        assertEquals(
+            "A declared capability is not a licence to upload any task",
+            CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED,
+            (outcome as? CloudEditOutcome.InvalidInput)?.issue
+        )
+        assertEquals(0, server!!.requestCount())
+    }
+
+    @Test
+    fun shouldNotSendAnything_whenTheUploadExceedsTheDeclaredLongEdge() = runBlocking {
+        startServer { jsonResponse(successBody(imageBytes())) }
+        val store = enabledStore(
+            "tiny-model",
+            capability = CloudModelCapability(
+                tasks = setOf(CloudModelTask.WHOLE_IMAGE_EDIT),
+                maskMode = CloudMaskMode.HARD,
+                maxLongEdgePx = 32
+            )
+        )
+        val target = store.selectedModelTarget()
+
+        val outcome = service(store).execute(command(target)) {}
+
+        assertEquals(
+            CloudEditInputIssue.UPLOAD_LIMIT_EXCEEDED,
+            (outcome as? CloudEditOutcome.InvalidInput)?.issue
+        )
+        assertEquals(0, server!!.requestCount())
+    }
+
+    @Test
+    fun shouldFailClosed_whenTheProfileWasDeletedAfterConfirmation() = runBlocking {
+        startServer { jsonResponse(successBody(imageBytes())) }
+        val store = enabledStore("model-fast", capability = declaredCapability())
+        val approved = store.selectedModelTarget()
+        check(store.deleteProfile(PROFILE_ID).isSuccess)
+
+        val outcome = service(store).execute(command(approved)) {}
+
+        assertEquals(
+            "A deleted profile must never fall back to whatever is active now",
+            CloudEditInputIssue.PROVIDER_CONFIG_CHANGED,
+            (outcome as? CloudEditOutcome.InvalidInput)?.issue
+        )
+        assertEquals(0, server!!.requestCount())
+    }
+
+    @Test
+    fun shouldFailClosed_whenTheEndpointChangedAfterConfirmation() = runBlocking {
+        startServer { jsonResponse(successBody(imageBytes())) }
+        val store = enabledStore("model-fast", capability = declaredCapability())
+        val approved = store.selectedModelTarget()
+        val profile = checkNotNull(store.findProfile(PROFILE_ID))
+        check(
+            store.saveProfile(profile.copy(baseUrl = "https://moved.example.test")).isSuccess
+        )
+
+        val outcome = service(store).execute(command(approved)) {}
+
+        assertEquals(
+            CloudEditInputIssue.PROVIDER_CONFIG_CHANGED,
+            (outcome as? CloudEditOutcome.InvalidInput)?.issue
+        )
+        assertEquals(0, server!!.requestCount())
+    }
+
+    @Test
+    fun shouldRefuseMaskedModes_whenALegacyGeminiProfileHasNoMaskProtocol() = runBlocking {
+        startServer { jsonResponse(successBody(imageBytes())) }
+        val store = enabledStore(
+            "legacy-gemini-model",
+            capability = null,
+            kind = CloudProviderKind.GEMINI,
+            legacy = true
+        )
+        val target = store.selectedModelTarget()
+
+        val outcome = service(store).execute(
+            CloudEditCommand(
+                mode = CloudEditMode.PAINTED_MASK,
+                prompt = "repaint",
+                geometry = GeometryOps(),
+                source = bitmap(),
+                paintedMask = bitmap(),
+                modelTarget = target
+            )
+        ) {}
+
+        assertEquals(
+            "A legacy Gemini entry must not claim a mask task it cannot prove",
+            CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED,
+            (outcome as? CloudEditOutcome.InvalidInput)?.issue
+        )
+        assertEquals(0, server!!.requestCount())
+    }
+
+    @Test
+    fun shouldSendTwoIndependentRequests_whenTheUserSubmitsTwice() = runBlocking {
+        startServer { jsonResponse(successBody(imageBytes())) }
+        val store = enabledStore("model-fast", capability = declaredCapability())
+        val target = store.selectedModelTarget()
+        val service = service(store)
+
+        val first = service.execute(command(target)) {}
+        val second = service.execute(command(target)) {}
+
+        assertTrue(first is CloudEditOutcome.Applied)
+        assertTrue(second is CloudEditOutcome.Applied)
+        assertEquals(2, server!!.requestCount())
+        server!!.requests.forEach { request ->
+            assertEquals("model-fast", parseMultipart(request).text("model"))
+        }
+    }
+
     private fun service(store: CloudProviderConfigStore): CloudEditService = CloudEditService(
         photoId = PHOTO_ID,
         providers = ConfigStoreCloudProviderSource(store),
@@ -150,10 +278,14 @@ class CloudEditServiceModelTest {
      * Builds an enabled store whose single model ([modelName]) is the stored default.
      *
      * [capability] `null` keeps the model undeclared, which is the state the editor must refuse.
+     * [legacy] stores no model list at all, exercising the synthesized legacy entry.
      */
     private fun enabledStore(
         modelName: String,
-        capability: CloudModelCapability?
+        capability: CloudModelCapability?,
+        kind: CloudProviderKind = CloudProviderKind.OPENAI_COMPATIBLE,
+        legacy: Boolean = false,
+        baseUrl: String = server!!.url("")
     ): CloudProviderConfigStore {
         val store = CloudProviderConfigStore(
             context.getSharedPreferences("cloud-model-${UUID.randomUUID()}", Context.MODE_PRIVATE),
@@ -162,19 +294,23 @@ class CloudEditServiceModelTest {
         val profile = CloudProviderProfile(
             profileId = PROFILE_ID,
             displayName = "Loopback gateway",
-            kind = CloudProviderKind.OPENAI_COMPATIBLE,
-            baseUrl = server!!.url(""),
-            model = "legacy-profile-model",
+            kind = kind,
+            baseUrl = baseUrl,
+            model = if (legacy) modelName else "legacy-profile-model",
             allowLanCleartextHttp = true,
-            models = listOf(
-                CloudModel(
-                    modelId = "m-selected",
-                    displayName = modelName,
-                    modelName = modelName,
-                    capability = capability
+            models = if (legacy) {
+                emptyList()
+            } else {
+                listOf(
+                    CloudModel(
+                        modelId = "m-selected",
+                        displayName = modelName,
+                        modelName = modelName,
+                        capability = capability
+                    )
                 )
-            ),
-            activeModelId = "m-selected"
+            },
+            activeModelId = if (legacy) "" else "m-selected"
         )
         check(store.saveProfile(profile, ByokCredential(PROFILE_ID, apiKey = "sk-loopback")).isSuccess)
         store.setCloudEnabled(true)

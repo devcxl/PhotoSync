@@ -206,6 +206,8 @@ class CloudProviderConfigStoreModelTest {
             "openai-default",
             newStore().activeProfileId()
         )
+        assertEquals("sk-legacy", store.loadCredential("openai-default")?.apiKey)
+        assertEquals("gem-key", store.loadCredential("gemini-home")?.apiKey)
     }
 
     @Test

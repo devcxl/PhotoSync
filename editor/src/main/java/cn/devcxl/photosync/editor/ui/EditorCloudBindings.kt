@@ -101,7 +101,7 @@ internal class EditorCloudHostBridge(
     }
 
     override fun showCloudModelPicker(
-        options: List<CloudModelTarget>,
+        options: List<CloudModelPickerOption>,
         current: CloudModelTarget?,
         onPick: (CloudModelTarget) -> Unit
     ) {

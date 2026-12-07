@@ -408,7 +408,7 @@ class EditorCloudControllerTest {
         /** Tests that assert the "nothing before confirmation" rule set this to `false`. */
         var autoConfirm = true
 
-        var pickerOptions: List<CloudModelTarget> = emptyList()
+        var pickerOptions: List<CloudModelPickerOption> = emptyList()
             private set
 
         var pickerCurrent: CloudModelTarget? = null
@@ -453,7 +453,7 @@ class EditorCloudControllerTest {
         }
 
         override fun showCloudModelPicker(
-            options: List<CloudModelTarget>,
+            options: List<CloudModelPickerOption>,
             current: CloudModelTarget?,
             onPick: (CloudModelTarget) -> Unit
         ) {
