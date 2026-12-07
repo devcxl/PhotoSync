@@ -107,6 +107,16 @@
             android:singleLine="true" />
 
         <EditText
+            android:id="@+id/cloudModelMaxLayersInput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:hint="@string/cloud_model_field_max_layers"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:singleLine="true" />
+
+        <EditText
             android:id="@+id/cloudModelInputFormatsInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

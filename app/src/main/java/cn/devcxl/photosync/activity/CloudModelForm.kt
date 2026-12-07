@@ -25,6 +25,7 @@ internal data class CloudModelFormValues(
     val maskMode: CloudMaskMode,
     val maxLongEdgePx: String,
     val maxUploadBytes: String,
+    val maxLayerImages: String,
     val inputFormats: String,
     val outputFormats: String,
     val supportsTransparentOutput: Boolean,
@@ -38,7 +39,8 @@ internal enum class CloudModelFormError {
     MODEL_ID_REQUIRED,
     TASKS_REQUIRED,
     LONG_EDGE_INVALID,
-    UPLOAD_BYTES_INVALID
+    UPLOAD_BYTES_INVALID,
+    MAX_LAYERS_INVALID
 }
 
 /**
@@ -67,6 +69,7 @@ internal object CloudModelForm {
         maskMode = model?.capability?.maskMode ?: defaultMaskMode(kind),
         maxLongEdgePx = model?.capability?.maxLongEdgePx?.toString().orEmpty(),
         maxUploadBytes = model?.capability?.maxUploadBytes?.toString().orEmpty(),
+        maxLayerImages = model?.capability?.maxLayerImages?.toString().orEmpty(),
         inputFormats = model?.capability?.inputFormats.orEmpty().sorted().joinToString(", "),
         outputFormats = model?.capability?.outputFormats.orEmpty().sorted().joinToString(", "),
         supportsTransparentOutput = model?.capability?.supportsTransparentOutput ?: false,
@@ -91,6 +94,12 @@ internal object CloudModelForm {
                 maskMode = values.maskMode,
                 maxLongEdgePx = values.maxLongEdgePx.trim().toIntOrNull(),
                 maxUploadBytes = values.maxUploadBytes.trim().toLongOrNull(),
+                // A layer cap only describes the native decomposition request; without that task it
+                // would be a number no request ever reads.
+                maxLayerImages = values.maxLayerImages
+                    .takeIf { values.supportsLayerSplit }
+                    ?.trim()
+                    ?.toIntOrNull(),
                 inputFormats = formatsOf(values.inputFormats),
                 outputFormats = formatsOf(values.outputFormats),
                 supportsTransparentOutput = values.supportsTransparentOutput,
@@ -117,6 +126,12 @@ internal object CloudModelForm {
             values.maxUploadBytes.isNotBlank() &&
                 values.maxUploadBytes.trim().toLongOrNull() == null ->
                 CloudModelFormError.UPLOAD_BYTES_INVALID
+            // Only a declared split request reads this field, so a leftover value on a model without
+            // the split task is dropped instead of blocking the save.
+            !values.capabilityUnknown && values.supportsLayerSplit &&
+                values.maxLayerImages.isNotBlank() &&
+                (values.maxLayerImages.trim().toIntOrNull() ?: 0) <= 0 ->
+                CloudModelFormError.MAX_LAYERS_INVALID
             else -> null
         }
 

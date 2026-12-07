@@ -94,6 +94,7 @@
     <string name="cloud_model_field_mask">Mask semantics</string>
     <string name="cloud_model_field_max_edge">Max input long edge (px, optional)</string>
     <string name="cloud_model_field_max_bytes">Max input bytes (optional)</string>
+    <string name="cloud_model_field_max_layers">Max split layers (blank = provider default)</string>
     <string name="cloud_model_field_input_formats">Input shapes (comma-separated MIME)</string>
     <string name="cloud_model_field_output_formats">Output shapes (comma-separated MIME)</string>
     <string name="cloud_model_field_transparent">Output may carry transparency</string>
@@ -105,6 +106,7 @@
     <string name="cloud_model_validation_tasks">Pick at least one task for a declared capability</string>
     <string name="cloud_model_validation_max_edge">The long-edge limit must be a positive pixel count</string>
     <string name="cloud_model_validation_max_bytes">The size limit must be a whole number of bytes</string>
+    <string name="cloud_model_validation_max_layers">The layer limit must be a positive whole number</string>
     <string name="cloud_model_saved">Model saved</string>
     <string name="cloud_model_deleted">Model deleted</string>
     <string name="cloud_model_delete_title">Delete model</string>

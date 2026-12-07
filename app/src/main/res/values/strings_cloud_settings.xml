@@ -94,6 +94,7 @@
     <string name="cloud_model_field_mask">掩码语义</string>
     <string name="cloud_model_field_max_edge">输入长边上限（px，可留空）</string>
     <string name="cloud_model_field_max_bytes">输入大小上限（字节，可留空）</string>
+    <string name="cloud_model_field_max_layers">最大拆分图层数（留空则由服务商默认）</string>
     <string name="cloud_model_field_input_formats">输入形态（逗号分隔 MIME）</string>
     <string name="cloud_model_field_output_formats">输出形态（逗号分隔 MIME）</string>
     <string name="cloud_model_field_transparent">输出可带透明通道</string>
@@ -105,6 +106,7 @@
     <string name="cloud_model_validation_tasks">已声明能力时至少选择一个任务</string>
     <string name="cloud_model_validation_max_edge">长边上限必须是正整数像素</string>
     <string name="cloud_model_validation_max_bytes">大小上限必须是整数字节数</string>
+    <string name="cloud_model_validation_max_layers">最大拆分图层数必须是正整数</string>
     <string name="cloud_model_saved">模型已保存</string>
     <string name="cloud_model_deleted">模型已删除</string>
     <string name="cloud_model_delete_title">删除模型</string>

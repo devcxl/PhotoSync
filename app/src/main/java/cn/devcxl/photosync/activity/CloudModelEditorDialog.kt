@@ -79,6 +79,7 @@ internal class CloudModelEditorDialog(
         private val maskSpinner: Spinner = root.findViewById(R.id.cloudModelMaskSpinner)
         private val maxEdge: EditText = root.findViewById(R.id.cloudModelMaxEdgeInput)
         private val maxBytes: EditText = root.findViewById(R.id.cloudModelMaxBytesInput)
+        private val maxLayers: EditText = root.findViewById(R.id.cloudModelMaxLayersInput)
         private val inputFormats: EditText = root.findViewById(R.id.cloudModelInputFormatsInput)
         private val outputFormats: EditText = root.findViewById(R.id.cloudModelOutputFormatsInput)
         private val transparent: CheckBox = root.findViewById(R.id.cloudModelTransparentCheck)
@@ -106,6 +107,7 @@ internal class CloudModelEditorDialog(
             maskSpinner.setSelection(values.maskMode.ordinal.coerceIn(0, CloudMaskMode.entries.size - 1))
             maxEdge.setText(values.maxLongEdgePx)
             maxBytes.setText(values.maxUploadBytes)
+            maxLayers.setText(values.maxLayerImages)
             inputFormats.setText(values.inputFormats)
             outputFormats.setText(values.outputFormats)
             transparent.isChecked = values.supportsTransparentOutput
@@ -117,12 +119,16 @@ internal class CloudModelEditorDialog(
         /** An undeclared capability has no fields to fill, so they are visibly disabled. */
         fun bindCapabilityEnablement() {
             val editable = !unknown.isChecked
-            listOf(whole, painted, background, split, maskSpinner, maxEdge, maxBytes, inputFormats,
+            listOf(whole, painted, background, split, maskSpinner, maxEdge, maxBytes, maxLayers, inputFormats,
                 outputFormats, transparent, safety, workflow).forEach { view ->
                 view.isEnabled = editable
                 view.alpha = if (editable) 1.0f else 0.4f
             }
+            // The layer cap only exists for a model that may decompose: showing it otherwise invites
+            // the user to declare a number no split request would ever send.
+            maxLayers.isVisible = editable && split.isChecked
             unknown.setOnCheckedChangeListener { _, _ -> bindCapabilityEnablement() }
+            split.setOnCheckedChangeListener { _, _ -> bindCapabilityEnablement() }
         }
 
         fun read(): CloudModelFormValues = CloudModelFormValues(
@@ -139,6 +145,7 @@ internal class CloudModelEditorDialog(
             ],
             maxLongEdgePx = maxEdge.text.toString(),
             maxUploadBytes = maxBytes.text.toString(),
+            maxLayerImages = maxLayers.text.toString(),
             inputFormats = inputFormats.text.toString(),
             outputFormats = outputFormats.text.toString(),
             supportsTransparentOutput = transparent.isChecked,
@@ -155,6 +162,8 @@ internal class CloudModelEditorDialog(
                     CloudModelFormError.LONG_EDGE_INVALID -> R.string.cloud_model_validation_max_edge
                     CloudModelFormError.UPLOAD_BYTES_INVALID ->
                         R.string.cloud_model_validation_max_bytes
+                    CloudModelFormError.MAX_LAYERS_INVALID ->
+                        R.string.cloud_model_validation_max_layers
                 }
             )
             error.isVisible = true

@@ -96,6 +96,81 @@ class CloudModelSettingsTest {
     }
 
     @Test
+    fun shouldStoreTheDeclaredLayerLimit_whenTheSplitTaskIsChecked() {
+        val values = CloudModelForm.valuesOf(null).copy(
+            displayName = "Split model",
+            modelName = "model-split",
+            supportsLayerSplit = true,
+            maxLayerImages = "4"
+        )
+
+        val model = CloudModelForm.toModel(values)
+
+        assertEquals(4, model.capability?.maxLayerImages)
+    }
+
+    @Test
+    fun shouldLeaveTheLayerLimitUnset_whenTheFieldIsBlank() {
+        val values = CloudModelForm.valuesOf(null).copy(
+            displayName = "Split model",
+            modelName = "model-split",
+            supportsLayerSplit = true,
+            maxLayerImages = "   "
+        )
+
+        val model = CloudModelForm.toModel(values)
+
+        assertNull(
+            "A blank limit means the provider default, not zero layers",
+            model.capability?.maxLayerImages
+        )
+    }
+
+    @Test
+    fun shouldRejectTheLayerLimit_whenItIsNotAPositiveWholeNumber() {
+        val values = CloudModelForm.valuesOf(null).copy(
+            displayName = "Split model",
+            modelName = "model-split",
+            supportsLayerSplit = true,
+            maxLayerImages = "many"
+        )
+
+        assertEquals(
+            CloudModelFormError.MAX_LAYERS_INVALID,
+            CloudModelForm.validate(values, CloudProviderKind.OPENAI_COMPATIBLE)
+        )
+        assertEquals(
+            CloudModelFormError.MAX_LAYERS_INVALID,
+            CloudModelForm.validate(
+                values.copy(maxLayerImages = "0"),
+                CloudProviderKind.OPENAI_COMPATIBLE
+            )
+        )
+    }
+
+    @Test
+    fun shouldDropTheLayerLimit_whenTheSplitTaskIsNotChecked() {
+        val values = CloudModelForm.valuesOf(null).copy(
+            displayName = "Whole-image model",
+            modelName = "model-whole",
+            supportsWholeImage = true,
+            supportsLayerSplit = false,
+            maxLayerImages = "4"
+        )
+
+        val model = CloudModelForm.toModel(values)
+
+        assertNull(
+            "Without the split task no request would ever read the layer cap",
+            model.capability?.maxLayerImages
+        )
+        assertNull(
+            "A dropped value must not block the save either",
+            CloudModelForm.validate(values, CloudProviderKind.OPENAI_COMPATIBLE)
+        )
+    }
+
+    @Test
     fun shouldNotDeclareLayerDecomposition_whenANewModelIsCreated() {
         val values = CloudModelForm.valuesOf(null).copy(
             displayName = "New model",
