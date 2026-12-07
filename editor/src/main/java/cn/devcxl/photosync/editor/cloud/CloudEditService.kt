@@ -17,7 +17,6 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
-import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
@@ -54,6 +53,9 @@ class CloudEditService internal constructor(
     private val codec: CloudLayerCodec = CloudLayerCodec()
 ) : CloudEditExecutor {
 
+    /** Shared with the relight path so both requests run the same safety gate. */
+    private val preflight = CloudRequestPreflight(providers)
+
     /** Creates a service backed by the app cache and `filesDir/edits`. */
     constructor(
         context: Context,
@@ -75,14 +77,24 @@ class CloudEditService internal constructor(
         if (!providers.isCloudEnabled()) return@withContext CloudEditOutcome.ProviderUnavailable
         if (!consent.isAccepted()) return@withContext CloudEditOutcome.ConsentRequired
         validate(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
-        aspectIssue(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
-        val target = command.modelTarget ?: providers.selectedModelTarget()
-        val liveTarget = when (val checked = checkTarget(target)) {
-            is TargetCheck.Rejected -> return@withContext CloudEditOutcome.InvalidInput(checked.issue)
-            is TargetCheck.Ok -> checked.target
-        }
-        preflightIssue(command, liveTarget)?.let {
+        preflight.aspectIssueFor(command.mode, command.subjectMask, command.sourceAspect)?.let {
             return@withContext CloudEditOutcome.InvalidInput(it)
+        }
+        val target = command.modelTarget ?: providers.selectedModelTarget()
+        val liveTarget = when (val checked = preflight.checkTarget(target)) {
+            is CloudTargetCheck.Rejected ->
+                return@withContext CloudEditOutcome.InvalidInput(checked.issue)
+            is CloudTargetCheck.Ok -> checked.target
+        }
+        if (liveTarget != null) {
+            // A source without a model catalogue keeps the pre-model contract; it has nothing to
+            // check against and must not be reported as "capability unknown".
+            preflight.issueFor(
+                capability = liveTarget.capability,
+                mode = command.mode,
+                frameWidth = command.source.width,
+                frameHeight = command.source.height
+            )?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
         }
         val provider = providers.createProviderFor(liveTarget?.profileId).getOrElse { error ->
             Timber.i("Cloud edit unavailable: %s", error.javaClass.simpleName)
@@ -114,55 +126,6 @@ class CloudEditService internal constructor(
             }
             is CloudEditResult.Failure -> CloudEditOutcome.Failed(result.error)
         }
-    }
-
-    /**
-     * Re-resolves the confirmed target against the **live** configuration.
-     *
-     * A profile that was deleted, renamed to another endpoint, switched to another provider family,
-     * or whose model was removed/renamed between the confirmation sheet and the send must fail
-     * closed: the request is never re-routed to whatever profile happens to be active now.
-     */
-    private fun checkTarget(confirmed: CloudModelTarget?): TargetCheck {
-        if (confirmed == null) return TargetCheck.Ok(null)
-        val profile = providers.profile(confirmed.profileId)
-            ?: return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
-        if (profile.kind != confirmed.kind || profile.baseUrl != confirmed.baseUrl) {
-            return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
-        }
-        val live = CloudModelCatalog.target(profile, confirmed.modelId)
-            ?: return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
-        if (live.modelName != confirmed.modelName) {
-            return TargetCheck.Rejected(CloudEditInputIssue.PROVIDER_CONFIG_CHANGED)
-        }
-        return TargetCheck.Ok(live)
-    }
-
-    /**
-     * Size- and task-based pre-flight, run before staging so an unusable model produces no file I/O.
-     *
-     * @param target Live target, or `null` when the source has no model catalogue at all.
-     */
-    private fun preflightIssue(
-        command: CloudEditCommand,
-        target: CloudModelTarget?
-    ): CloudEditInputIssue? {
-        if (target == null) {
-            // A source without a model catalogue keeps the pre-model contract; it has nothing to
-            // check against and must not be reported as "capability unknown".
-            return null
-        }
-        val (width, height) = CloudEditConfirmations.uploadSize(
-            command.source.width,
-            command.source.height
-        )
-        return CloudModelPreflight.issueFor(
-            CloudModelPreflight.blockersOf(
-                capability = target.capability,
-                mode = command.mode,
-                uploadLongEdgePx = maxOf(width, height)
-            )
-        )
     }
 
     private fun validate(command: CloudEditCommand): CloudEditInputIssue? {
@@ -216,13 +179,10 @@ class CloudEditService internal constructor(
         // The staged file is what the provider would receive: re-check the declared limits against
         // its real dimensions and byte count before anything is sent.
         val stagedIssue = target?.let { live ->
-            CloudModelPreflight.issueFor(
-                CloudModelPreflight.blockersOf(
-                    capability = live.capability,
-                    mode = command.mode,
-                    uploadLongEdgePx = maxOf(image.width, image.height),
-                    uploadBytes = image.file.length()
-                )
+            preflight.stagedIssueFor(
+                capability = live.capability,
+                mode = command.mode,
+                upload = image
             )
         }
         if (stagedIssue != null) {
@@ -232,11 +192,11 @@ class CloudEditService internal constructor(
         // The fixed subject mask lives in pre-crop source space; map it through the same Pass A
         // inverse the frame used so the uploaded provider mask lines up with the upload. The aspect
         // is the verified upright source aspect the command carries, never the mask's own aspect.
-        val maskInverse = command.subjectMask?.let { subject ->
-            command.sourceAspect?.let { aspect ->
-                GeometryMath.buildPassAInverseMatrix(command.geometry, aspect)
-            }
-        }
+        val maskInverse = preflight.maskInverseFor(
+            geometry = command.geometry,
+            subjectMask = command.subjectMask,
+            sourceAspect = command.sourceAspect
+        )
         var mask: CloudUploadHandle? = null
         try {
             val featherPx = if (command.mode == CloudEditMode.WHOLE_IMAGE) {
@@ -379,7 +339,7 @@ class CloudEditService internal constructor(
                     opacity = DEFAULT_OPACITY,
                     featherPx = staged.featherPx,
                     geometryDigest = CloudGeometryDigest.digest(command.geometry),
-                    providerTag = providerTag(kind)
+                    providerTag = kind.tag
                 )
             )
         } finally {
@@ -387,12 +347,6 @@ class CloudEditService internal constructor(
         }
     }
 
-    private fun providerTag(kind: CloudProviderKind): String = when (kind) {
-        CloudProviderKind.OPENAI_COMPATIBLE -> "openai"
-        CloudProviderKind.GEMINI -> "gemini"
-        CloudProviderKind.COMFY_UI -> "comfyui"
-        CloudProviderKind.ARK -> "ark"
-    }
 
     /** True when the returned frame keeps the request's aspect within [MAX_ASPECT_DRIFT]. */
     private fun aspectsMatch(source: Bitmap, result: Bitmap): Boolean {
@@ -401,15 +355,6 @@ class CloudEditService internal constructor(
         if (!sourceAspect.isFinite() || !resultAspect.isFinite()) return false
         if (sourceAspect <= 0.0f || resultAspect <= 0.0f) return false
         return abs(sourceAspect - resultAspect) / sourceAspect <= MAX_ASPECT_DRIFT
-    }
-
-    /** Outcome of re-resolving the model the user approved against the live configuration. */
-    private sealed interface TargetCheck {
-        /** [target] is the live entry; `null` when the source has no model catalogue. */
-        class Ok(val target: CloudModelTarget?) : TargetCheck
-
-        /** The approved profile or model no longer matches what is stored. */
-        class Rejected(val issue: CloudEditInputIssue) : TargetCheck
     }
 
     private sealed interface Staging {

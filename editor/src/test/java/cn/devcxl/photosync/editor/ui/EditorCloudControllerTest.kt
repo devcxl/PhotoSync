@@ -738,6 +738,22 @@ class EditorCloudControllerTest {
             conflictCancels += onCancel
         }
 
+        override fun showBackgroundCandidateDecision(
+            onAcceptBackground: () -> Unit,
+            onPreviewRelight: () -> Unit,
+            onDiscard: () -> Unit
+        ) = Unit
+
+        override fun showRelightConfirmation(
+            confirmation: CloudEditConfirmation,
+            onConfirm: () -> Unit,
+            onDecline: () -> Unit
+        ) = Unit
+
+        override fun showRelightPreviewDecision(onAccept: () -> Unit, onReject: () -> Unit) = Unit
+
+        override fun onCloudCandidatePreviewChanged(graph: EditGraph?) = Unit
+
         val discardedGraphs = mutableListOf<EditGraph>()
 
         override fun onGraphCommitted(graph: EditGraph) {

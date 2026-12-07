@@ -11,6 +11,7 @@ import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
 import cn.devcxl.photosync.editor.cloud.CloudEditService
 import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
+import cn.devcxl.photosync.editor.cloud.CloudRelightService
 import cn.devcxl.photosync.editor.cloud.ConfigStoreCloudProviderSource
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.AiAssetStore
@@ -70,7 +71,8 @@ internal class EditorCloudHostBridge(
     private val sourceAspectProvider: () -> Float?,
     private val onConsentAccepted: () -> Unit,
     private val onGraphChanged: (EditGraph) -> Unit,
-    private val onCloudLayerPreview: (CloudEditLayerRef?) -> Unit
+    private val onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
+    private val onCandidatePreview: (EditGraph?) -> Unit
 ) : EditorCloudHost {
 
     override fun currentPostPassABitmap(): Bitmap? = postPassAProvider()
@@ -122,6 +124,38 @@ internal class EditorCloudHostBridge(
         CloudDialogs.showGeometryConflict(context, onRemoveLayer = onRemoveLayer, onCancel = onCancel)
     }
 
+    override fun showBackgroundCandidateDecision(
+        onAcceptBackground: () -> Unit,
+        onPreviewRelight: () -> Unit,
+        onDiscard: () -> Unit
+    ) {
+        CloudDialogs.showBackgroundCandidateDecision(
+            context,
+            onAcceptBackground = onAcceptBackground,
+            onPreviewRelight = onPreviewRelight,
+            onDiscard = onDiscard
+        )
+    }
+
+    override fun showRelightConfirmation(
+        confirmation: CloudEditConfirmation,
+        onConfirm: () -> Unit,
+        onDecline: () -> Unit
+    ) {
+        CloudDialogs.showRelightConfirmation(
+            context,
+            confirmation = confirmation,
+            onConfirm = onConfirm,
+            onDecline = onDecline
+        )
+    }
+
+    override fun showRelightPreviewDecision(onAccept: () -> Unit, onReject: () -> Unit) {
+        CloudDialogs.showRelightPreviewDecision(context, onAccept = onAccept, onReject = onReject)
+    }
+
+    override fun onCloudCandidatePreviewChanged(graph: EditGraph?) = onCandidatePreview(graph)
+
     override fun onGraphCommitted(graph: EditGraph) = onGraphChanged(graph)
 
     override fun onGeometryChangeDiscarded(graph: EditGraph) = onGraphChanged(graph)
@@ -151,7 +185,8 @@ internal object EditorCloudBindings {
         subjectMaskProvider: () -> SubjectMask?,
         sourceAspectProvider: () -> Float?,
         onGraphCommitted: (EditGraph) -> Unit,
-        onCloudLayerPreview: (CloudEditLayerRef?) -> Unit
+        onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
+        onCloudCandidatePreview: (EditGraph?) -> Unit
     ): EditorCloudController {
         val providers = ConfigStoreCloudProviderSource(CloudProviderConfigStore(context))
         val consent = CloudConsentStore(context)
@@ -166,13 +201,15 @@ internal object EditorCloudBindings {
                 sourceAspectProvider = sourceAspectProvider,
                 onConsentAccepted = consent::accept,
                 onGraphChanged = onGraphCommitted,
-                onCloudLayerPreview = onCloudLayerPreview
+                onCloudLayerPreview = onCloudLayerPreview,
+                onCandidatePreview = onCloudCandidatePreview
             ),
             panel = CloudPanelAdapter(binding.cloudPanelView, panelProvider),
             undoController = undoController,
             providers = providers,
             executor = CloudEditService(context, photoId, providers),
             consent = consent,
+            relightExecutor = CloudRelightService(context, photoId, providers),
             problemInspector = { graph ->
                 when (CloudLayerSetResolver(AiAssetStore(context.filesDir)).inspect(graph)) {
                     CloudLayerSetStatus.NO_FIXED_MASK -> CloudLayerProblem.FIXED_MASK_MISSING
