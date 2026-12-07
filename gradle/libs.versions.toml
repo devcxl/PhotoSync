@@ -20,7 +20,7 @@ viewpager2 = "1.1.0"
 photoview = "2.3.0"
 subsampling = "3.10.0"
 mediapipe = "1.2.3"
-onnxruntime = "1.22.0"
+onnxruntime = "1.32.0"
 
 [libraries]
 androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "activity" }
