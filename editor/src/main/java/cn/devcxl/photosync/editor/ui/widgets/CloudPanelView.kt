@@ -53,6 +53,9 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
  * @property modelBlockedHintRes Localized reason the selected model cannot run the current request;
  *   `null` when it can.
  * @property problem Visible, non-destructive degradation of the layer set; `null` when healthy.
+ * @property relightAvailable True when an optional relight can accompany a background request.
+ * @property relightRequested True when the next background request holds its result for the
+ *   relight decision.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -67,7 +70,9 @@ internal data class CloudPanelState(
     val modelCapabilityUnknown: Boolean = false,
     val modelPickerAvailable: Boolean = false,
     val modelBlockedHintRes: Int? = null,
-    val problem: CloudLayerProblem? = null
+    val problem: CloudLayerProblem? = null,
+    val relightAvailable: Boolean = false,
+    val relightRequested: Boolean = false
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -99,6 +104,9 @@ internal interface CloudPanelListener {
 
     /** The user asked to change the model for this session. */
     fun onCloudModelPickerRequested()
+
+    /** The user opted in or out of the optional relight preview of the next background request. */
+    fun onCloudRelightRequestedChanged(enabled: Boolean)
 }
 
 /**
@@ -138,6 +146,8 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val modelValue: TextView
     private val modelUnknownBadge: TextView
     private val modelBlockedHint: TextView
+    private val relightRow: LinearLayout
+    private val relightToggle: TextView
     private var binding = false
 
     init {
@@ -162,6 +172,8 @@ internal class CloudPanelView @JvmOverloads constructor(
         modelValue = findViewById(R.id.cloudModelValue)
         modelUnknownBadge = findViewById(R.id.cloudModelUnknownBadge)
         modelBlockedHint = findViewById(R.id.cloudModelBlockedHint)
+        relightRow = findViewById(R.id.cloudRelightRow)
+        relightToggle = findViewById(R.id.cloudRelightToggle)
         buildModeChips()
         buildTargetChips()
         bindActions()
@@ -210,6 +222,10 @@ internal class CloudPanelView @JvmOverloads constructor(
         // user reach a failure after confirmation.
         generateButton.isEnabled = blockedHint == null
         generateButton.alpha = if (blockedHint == null) 1.0f else 0.5f
+        relightRow.visibility = if (state.relightAvailable) View.VISIBLE else View.GONE
+        PanelChipFactory.applySelection(context, relightToggle, state.relightRequested)
+        relightToggle.isSelected = state.relightRequested
+        relightToggle.alpha = if (state.relightRequested) 1.0f else 0.75f
         binding = false
     }
 
@@ -268,6 +284,11 @@ internal class CloudPanelView @JvmOverloads constructor(
         generateButton.setOnClickListener { listener?.onCloudGenerateClicked() }
         removeLayerButton.setOnClickListener { listener?.onCloudRemoveLayerClicked() }
         modelRow.setOnClickListener { listener?.onCloudModelPickerRequested() }
+        relightToggle.setOnClickListener {
+            // The chip is rebuilt from controller state on every render, so the click uses the
+            // selection that was last rendered instead of a second local copy of the flag.
+            listener?.onCloudRelightRequestedChanged(!relightToggle.isSelected)
+        }
         opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser || binding) return

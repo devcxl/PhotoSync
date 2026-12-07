@@ -25,6 +25,7 @@ import cn.devcxl.photosync.editor.cloud.CloudModelBlocker
 import cn.devcxl.photosync.editor.cloud.CloudModelPreflight
 import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
+import cn.devcxl.photosync.editor.cloud.CloudRelightExecutor
 import cn.devcxl.photosync.editor.cloud.modelTask
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -65,6 +66,8 @@ internal class EditorCloudController(
     private val providers: CloudProviderSource,
     private val executor: CloudEditExecutor,
     private val consent: CloudConsentStore,
+    /** Extra relight executor of this session; `null` keeps the relight entry closed. */
+    private val relightExecutor: CloudRelightExecutor? = null,
     /** Dispatcher that renders the Post-Pass A upload frame; overridable in unit tests. */
     private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** Non-destructive inspection of the role set for the visible degradation hint. */
@@ -103,6 +106,15 @@ internal class EditorCloudController(
         graphProvider = { undoController.currentGraph },
         providers = providers
     )
+    private val relightFlow = EditorRelightFlow(
+        scope = scope,
+        host = host,
+        executor = relightExecutor,
+        graphProvider = { undoController.currentGraph },
+        commit = { graph -> commit(graph, EditParameterKey.AI_CLOUD) },
+        preview = host::onCloudCandidatePreviewChanged,
+        frameDispatcher = frameDispatcher
+    )
 
     /** Installs the non-destructive Pass A geometry guard on [controller]. */
     fun installGeometryGuard(controller: EditorUndoController) = geometryGuard.install(controller)
@@ -137,6 +149,7 @@ internal class EditorCloudController(
         job = null
         // A manual model pick lasts exactly one request: cancelling it returns to the stored default.
         providers.clearSessionModelSelection()
+        relightFlow.cancel()
     }
 
     /** Cancels jobs owned by this controller. */
@@ -144,6 +157,7 @@ internal class EditorCloudController(
         cancel()
         problemJob?.cancel()
         problemJob = null
+        relightFlow.release()
     }
 
     override fun onCloudModeSelected(mode: CloudEditMode) {
@@ -162,6 +176,17 @@ internal class EditorCloudController(
     override fun onCloudTargetSelected(target: LayerTarget?) {
         layerTarget = target
         layerTargetStore.write(target)
+        refresh()
+    }
+
+    /**
+     * Records the relight opt-in for the **next** background request.
+     *
+     * It never touches an existing candidate: a flow that already started keeps its own decision
+     * sheet, so toggling mid-flight can neither commit nor drop pixels silently.
+     */
+    override fun onCloudRelightRequestedChanged(enabled: Boolean) {
+        relightFlow.setRequested(enabled && relightFlow.isAvailable())
         refresh()
     }
 
@@ -259,7 +284,11 @@ internal class EditorCloudController(
         val prompt: String,
         val featherPx: Int,
         val geometry: GeometryOps,
-        val fixedMaskRef: String
+        val fixedMaskRef: String,
+        /** Model the main request was built for, reused by the relight of that candidate. */
+        val modelTarget: CloudModelTarget? = null,
+        /** Whether this background request should hold its result for the relight decision. */
+        val relightRequested: Boolean = false
     )
 
     /**
@@ -284,7 +313,8 @@ internal class EditorCloudController(
                 prompt = prompt,
                 featherPx = featherPx,
                 geometry = graph.geometry,
-                fixedMaskRef = ""
+                fixedMaskRef = "",
+                modelTarget = commandFactory.modelTarget()
             )
         }
         if (fixedMaskRef.isEmpty() || SubjectMaskCodec.digestFromRef(fixedMaskRef) == null) {
@@ -304,7 +334,11 @@ internal class EditorCloudController(
             prompt = prompt,
             featherPx = featherPx,
             geometry = graph.geometry,
-            fixedMaskRef = fixedMaskRef
+            fixedMaskRef = fixedMaskRef,
+            modelTarget = commandFactory.modelTarget(),
+            relightRequested = target == LayerTarget.BACKGROUND &&
+                relightFlow.isAvailable() &&
+                relightFlow.isRequested()
         )
     }
 
@@ -402,6 +436,18 @@ internal class EditorCloudController(
                         host.showToast(R.string.editor_cloud_mask_changed)
                         return
                     }
+                    if (snapshot.relightRequested &&
+                        relightFlow.beginBackgroundCandidate(
+                            committed,
+                            graph.geometry,
+                            snapshot.modelTarget
+                        )
+                    ) {
+                        // The main request stays uncommitted while the optional relight is decided,
+                        // so accepting the relight can commit both layers as a single undo step and
+                        // a rejected or failed relight can still keep the background alone.
+                        return
+                    }
                     commit(graph.withLayerReplacing(committed), EditParameterKey.AI_CLOUD)
                     host.showToast(R.string.editor_cloud_applied)
                 }
@@ -468,7 +514,12 @@ internal class EditorCloudController(
             modelCapabilityUnknown = modelTarget != null && !modelTarget.capabilityKnown,
             modelPickerAvailable = providers.allModelTargets().size > 1,
             modelBlockedHintRes = blockedIssue?.let(::shortLabelFor),
-            problem = lastProblem
+            problem = lastProblem,
+            relightAvailable = relightFlow.isAvailableFor(
+                layerTarget,
+                modelTarget?.capability
+            ),
+            relightRequested = relightFlow.isRequested()
         )
     }
 
@@ -526,18 +577,10 @@ internal class EditorCloudController(
 
     private fun keyOf(target: CloudModelTarget): String = "${target.profileId}/${target.modelId}"
 
-    private fun labelFor(stage: CloudJobStage): Int = when (stage) {
-        CloudJobStage.SUBMITTING -> R.string.editor_cloud_progress_submitting
-        CloudJobStage.QUEUED, CloudJobStage.RUNNING -> R.string.editor_cloud_progress_generating
-        CloudJobStage.DOWNLOADING -> R.string.editor_cloud_progress_downloading
-    }
 
-    private fun percentFor(stage: CloudJobStage): Int = when (stage) {
-        CloudJobStage.SUBMITTING -> 15
-        CloudJobStage.QUEUED -> 30
-        CloudJobStage.RUNNING -> 55
-        CloudJobStage.DOWNLOADING -> 85
-    }
+    private fun labelFor(stage: CloudJobStage): Int = cloudStageLabel(stage)
+
+    private fun percentFor(stage: CloudJobStage): Int = cloudStagePercent(stage)
 
     private fun labelFor(issue: CloudEditInputIssue): Int = when (issue) {
         CloudEditInputIssue.MISSING_SOURCE -> R.string.editor_cloud_source_unavailable

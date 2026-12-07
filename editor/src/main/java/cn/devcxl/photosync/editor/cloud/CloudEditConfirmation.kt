@@ -73,6 +73,33 @@ object CloudEditConfirmations {
         )
     }
 
+    /**
+     * Describes the **extra** relight request of a background replacement.
+     *
+     * It is a separate confirmation with its own request count and cost notice, so the user can
+     * refuse the relight without losing the background result they already confirmed.
+     *
+     * @param command Relight command whose frame and mask are about to be uploaded.
+     * @param target Resolved model, or `null` when the source has no model catalogue.
+     */
+    fun ofRelight(command: CloudRelightCommand, target: CloudModelTarget?): CloudEditConfirmation {
+        val (width, height) = uploadSize(command.source.width, command.source.height)
+        return CloudEditConfirmation(
+            profileId = target?.profileId.orEmpty(),
+            providerName = target?.profileName.orEmpty(),
+            endpoint = CloudEndpointDisplay.of(target?.baseUrl.orEmpty()),
+            modelName = target?.let { selectedName(it) }.orEmpty(),
+            capabilityKnown = target?.capabilityKnown ?: true,
+            mode = CloudEditMode.PAINTED_MASK,
+            uploadLongEdgePx = maxOf(width, height),
+            uploadShortEdgePx = minOf(width, height),
+            maskWidthPx = width,
+            maskHeightPx = height,
+            requestCount = REQUESTS_PER_CONFIRMATION,
+            extraCostNotice = true
+        )
+    }
+
     /** Upright upload size after sanitization, matching [CloudUploadSanitizer]'s scaling. */
     fun uploadSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
         val maxEdge = CloudUploadSanitizer.DEFAULT_MAX_LONG_EDGE_PX

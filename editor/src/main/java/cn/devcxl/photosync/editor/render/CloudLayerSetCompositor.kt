@@ -10,9 +10,7 @@ import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
-import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.LayerRole
-import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
 
 /** Why the subject/background layer set was or was not fused into one Post-Pass A layer. */
@@ -162,6 +160,7 @@ object CloudLayerSetCompositor {
 class CloudLayerSetResolver(private val assets: AiAssetStore) {
 
     private val blender = CloudLayerBlender(assets)
+    private val maskLoader = CloudFixedMaskLoader(assets)
 
     /**
      * @param sourceAspect Width/height ratio of the upright **pre-crop** source, or `null` when the
@@ -193,7 +192,7 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         if (present.any { it.fixedMaskRef?.trim() != maskRef }) {
             return CloudLayerSetComposite(CloudLayerSetStatus.MASK_CHANGED)
         }
-        val mask = loadFixedMask(graph, maskRef, width, height, sourceAspect)
+        val mask = maskLoader.coverage(maskRef, graph.geometry, width, height, sourceAspect)
             ?: return CloudLayerSetComposite(CloudLayerSetStatus.NO_FIXED_MASK)
 
         val subjectLoad = load(subjectLayer, graph, width, height)
@@ -288,51 +287,4 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
     }
 
     private class PreparedRole(val pixels: CloudLayerPixels?, val status: CloudBlendStatus?)
-
-    /**
-     * Reads the content-addressed `SubjectMask` and maps it into the output frame.
-     *
-     * For a non-identity Pass A framing the mask is sampled through the same inverse homography the
-     * frame was resampled with, so a crop or rotation does not stretch the pre-crop silhouette.
-     *
-     * @return The shared coverage, or `null` when the reference is absent, escaping, tampered with,
-     *   not a decodable mask, or cannot be mapped because [sourceAspect] is unknown.
-     */
-    private fun loadFixedMask(
-        graph: EditGraph,
-        maskRef: String,
-        width: Int,
-        height: Int,
-        sourceAspect: Float?
-    ): FloatArray? {
-        val digest = SubjectMaskCodec.digestFromRef(maskRef) ?: return null
-        val payload = assets.read(maskRef, digest) ?: return null
-        val subjectMask = SubjectMaskCodec.decode(payload) ?: return null
-        if (graph.geometry.isIdentity()) return resample(subjectMask, width, height)
-        val aspect = sourceAspect?.takeIf { it.isFinite() && it > 0.0f } ?: return null
-        val inverse = GeometryMath.buildPassAInverseMatrix(graph.geometry, aspect)
-        val coverage = FloatArray(width * height)
-        for (row in 0 until height) {
-            val v = (row + 0.5f) / height
-            for (column in 0 until width) {
-                val u = (column + 0.5f) / width
-                val source = inverse.map(u, v)
-                coverage[row * width + column] = subjectMask.sample(source.u, source.v)
-            }
-        }
-        return coverage
-    }
-
-    private fun resample(mask: SubjectMask, width: Int, height: Int): FloatArray {
-        if (mask.width == width && mask.height == height) return mask.alpha.copyOf()
-        val coverage = FloatArray(width * height)
-        for (row in 0 until height) {
-            val v = (row + 0.5f) / height
-            for (column in 0 until width) {
-                val u = (column + 0.5f) / width
-                coverage[row * width + column] = mask.sample(u, v)
-            }
-        }
-        return coverage
-    }
 }

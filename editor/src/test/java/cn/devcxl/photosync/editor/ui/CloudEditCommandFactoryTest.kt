@@ -209,6 +209,22 @@ class CloudEditCommandFactoryTest {
 
         override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) = Unit
 
+        override fun showBackgroundCandidateDecision(
+            onAcceptBackground: () -> Unit,
+            onPreviewRelight: () -> Unit,
+            onDiscard: () -> Unit
+        ) = Unit
+
+        override fun showRelightConfirmation(
+            confirmation: CloudEditConfirmation,
+            onConfirm: () -> Unit,
+            onDecline: () -> Unit
+        ) = Unit
+
+        override fun showRelightPreviewDecision(onAccept: () -> Unit, onReject: () -> Unit) = Unit
+
+        override fun onCloudCandidatePreviewChanged(graph: EditGraph?) = Unit
+
         override fun onGraphCommitted(graph: EditGraph) = Unit
 
         override fun onCloudLayerPreviewChanged(layer: CloudEditLayerRef?) = Unit

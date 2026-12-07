@@ -91,6 +91,31 @@ object CloudModelPreflight {
     }
 
     /**
+     * Additional gate for the **extra relight** request.
+     *
+     * Relight needs a subject-local masked edit to produce a comparable light answer. A model that
+     * only declares whole-image work, has no mask channel or returns no decodable format cannot be
+     * asked for it, even when the background request that preceded it was allowed. Size, byte and
+     * input-format limits are still enforced by the staged pre-flight.
+     */
+    fun relightIssueFor(capability: CloudModelCapability?): CloudEditInputIssue? {
+        if (capability == null) return CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY
+        if (!capability.supports(CloudModelTask.PAINTED_MASK_EDIT)) {
+            return CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED
+        }
+        if (capability.maskMode == CloudMaskMode.NONE) {
+            return CloudEditInputIssue.MASK_NOT_SUPPORTED
+        }
+        if (capability.outputFormats.intersect(DECODABLE_OUTPUT_FORMATS).isEmpty()) {
+            return CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED
+        }
+        if (capability.inputFormats.isNotEmpty() && SANITIZED_UPLOAD_MIME !in capability.inputFormats) {
+            return CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED
+        }
+        return null
+    }
+
+    /**
      * Maps the first blocker to the typed reason the editor localizes.
      *
      * The order is the order [blockersOf] returns, so the message always names the most fundamental
