@@ -29,6 +29,7 @@ import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudEditProvider
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
@@ -41,8 +42,12 @@ import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
+import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.GeometryOps
+import cn.devcxl.photosync.editor.domain.LayerRole
+import cn.devcxl.photosync.editor.domain.LayerTarget
+import cn.devcxl.photosync.editor.domain.SubjectOps
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.vision.SubjectMask
@@ -55,6 +60,10 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class EditorCloudControllerTest {
+
+    private companion object {
+        val FIXED_MASK_REF = "edits/1/subject_mask_${"a".repeat(64)}.png"
+    }
 
     private lateinit var application: Application
     private lateinit var scope: CoroutineScope
@@ -121,7 +130,7 @@ class EditorCloudControllerTest {
         host.consentCallbacks.single().invoke()
 
         assertEquals(1, executor.commands.size)
-        assertNotNull(undoController.currentGraph.cloudLayer)
+        assertTrue(undoController.currentGraph.cloudLayers.isNotEmpty())
         assertEquals(1, undoController.undoDepth)
         assertEquals(R.string.editor_cloud_applied, host.toasts.last())
     }
@@ -147,7 +156,7 @@ class EditorCloudControllerTest {
 
         controller.onCloudGenerateClicked()
 
-        assertNull(undoController.currentGraph.cloudLayer)
+        assertTrue(undoController.currentGraph.cloudLayers.isEmpty())
         assertTrue(host.toasts.contains(R.string.editor_cloud_failed))
     }
 
@@ -194,7 +203,7 @@ class EditorCloudControllerTest {
     fun shouldVetoTheGeometryChange_whenTheCloudDigestNoLongerMatches() {
         val oldGeometry = GeometryOps()
         val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
-        undoController.resetTo(EditGraph(cloudLayer = layer(oldGeometry)))
+        undoController.resetTo(EditGraph(cloudLayers = listOf(layer(oldGeometry))))
         val controller = installedController()
 
         val applied = undoController.onParameterDrag(
@@ -204,7 +213,7 @@ class EditorCloudControllerTest {
 
         assertEquals(oldGeometry, applied.geometry)
         assertEquals(1, host.conflictCallbacks.size)
-        assertNotNull("The layer must survive until the user decides", undoController.currentGraph.cloudLayer)
+        assertTrue("The layer must survive until the user decides", undoController.currentGraph.cloudLayers.isNotEmpty())
         assertTrue(controller.isEnabled())
     }
 
@@ -212,7 +221,7 @@ class EditorCloudControllerTest {
     fun shouldRemoveTheLayerAndApplyGeometry_whenTheConflictIsConfirmed() {
         val oldGeometry = GeometryOps()
         val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
-        undoController.resetTo(EditGraph(cloudLayer = layer(oldGeometry)))
+        undoController.resetTo(EditGraph(cloudLayers = listOf(layer(oldGeometry))))
         installedController()
         undoController.onParameterDrag(
             undoController.currentGraph.copy(geometry = newGeometry),
@@ -222,7 +231,7 @@ class EditorCloudControllerTest {
         host.conflictCallbacks.single().invoke()
 
         assertEquals(newGeometry, undoController.currentGraph.geometry)
-        assertNull(undoController.currentGraph.cloudLayer)
+        assertTrue(undoController.currentGraph.cloudLayers.isEmpty())
         assertEquals(1, undoController.undoDepth)
         assertEquals(1, host.committedGraphs.size)
         assertTrue(host.toasts.contains(R.string.editor_cloud_geometry_removed))
@@ -233,7 +242,7 @@ class EditorCloudControllerTest {
         val oldGeometry = GeometryOps()
         val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
         val layer = layer(oldGeometry)
-        undoController.resetTo(EditGraph(cloudLayer = layer))
+        undoController.resetTo(EditGraph(cloudLayers = listOf(layer)))
         installedController()
         undoController.onParameterDrag(
             undoController.currentGraph.copy(geometry = newGeometry),
@@ -243,7 +252,7 @@ class EditorCloudControllerTest {
         host.conflictCancels.single().invoke()
 
         assertEquals(oldGeometry, undoController.currentGraph.geometry)
-        assertEquals(layer, undoController.currentGraph.cloudLayer)
+        assertEquals(layer, undoController.currentGraph.cloudLayers.firstOrNull())
         assertEquals(0, undoController.undoDepth)
         assertTrue(host.committedGraphs.isEmpty())
         assertEquals(1, host.discardedGraphs.size)
@@ -260,7 +269,7 @@ class EditorCloudControllerTest {
     fun shouldApplyGeometryWithoutADialog_whenTheDigestMatches() {
         val newGeometry = GeometryOps(rotate90 = 1)
         val layer = layer(newGeometry)
-        undoController.resetTo(EditGraph(geometry = GeometryOps(), cloudLayer = layer))
+        undoController.resetTo(EditGraph(geometry = GeometryOps(), cloudLayers = listOf(layer)))
         installedController()
 
         val applied = undoController.onParameterDrag(
@@ -270,7 +279,7 @@ class EditorCloudControllerTest {
 
         assertEquals(newGeometry, applied.geometry)
         assertTrue(host.conflictCallbacks.isEmpty())
-        assertEquals(layer, undoController.currentGraph.cloudLayer)
+        assertEquals(layer, undoController.currentGraph.cloudLayers.firstOrNull())
     }
 
     @Test
@@ -286,12 +295,12 @@ class EditorCloudControllerTest {
 
     @Test
     fun shouldCommitOpacityAsOneUndoStep_whenTheSliderIsReleased() {
-        undoController.resetTo(EditGraph(cloudLayer = layer(GeometryOps()).copy(opacity = 100)))
+        undoController.resetTo(EditGraph(cloudLayers = listOf(layer(GeometryOps()).copy(opacity = 100))))
         val controller = controller()
 
         controller.onCloudOpacityCommitted(40)
 
-        assertEquals(40, undoController.currentGraph.cloudLayer?.opacity)
+        assertEquals(40, undoController.currentGraph.cloudLayers.firstOrNull()?.opacity)
         assertEquals(1, undoController.undoDepth)
     }
 
@@ -313,26 +322,243 @@ class EditorCloudControllerTest {
 
     @Test
     fun shouldRemoveTheLayer_whenTheRemoveButtonIsTapped() {
-        undoController.resetTo(EditGraph(cloudLayer = layer(GeometryOps())))
+        undoController.resetTo(EditGraph(cloudLayers = listOf(layer(GeometryOps()))))
         val controller = controller()
 
         controller.onCloudRemoveLayerClicked()
 
-        assertNull(undoController.currentGraph.cloudLayer)
+        assertTrue(undoController.currentGraph.cloudLayers.isEmpty())
         assertEquals(1, undoController.undoDepth)
         assertTrue(host.toasts.contains(R.string.editor_cloud_layer_removed))
     }
 
     @Test
     fun shouldPreviewOpacityWithoutAnUndoStep_whenTheSliderMoves() {
-        undoController.resetTo(EditGraph(cloudLayer = layer(GeometryOps())))
+        undoController.resetTo(EditGraph(cloudLayers = listOf(layer(GeometryOps()))))
         val controller = controller()
 
         controller.onCloudOpacityChanged(70)
 
-        assertEquals(100, undoController.currentGraph.cloudLayer?.opacity)
+        assertEquals(100, undoController.currentGraph.cloudLayers.firstOrNull()?.opacity)
         assertEquals(70, host.previewLayer?.opacity)
         assertEquals(0, undoController.undoDepth)
+    }
+
+    @Test
+    fun shouldKeepBothLayersAndGeometry_whenThePerLayerConflictIsCancelled() {
+        val oldGeometry = GeometryOps()
+        val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
+        val subject = roleLayer(oldGeometry, LayerRole.SUBJECT, "fg")
+        val background = roleLayer(oldGeometry, LayerRole.BACKGROUND, "bg")
+        undoController.resetTo(EditGraph(cloudLayers = listOf(subject, background)))
+        installedController()
+        undoController.onParameterDrag(
+            undoController.currentGraph.copy(geometry = newGeometry),
+            EditParameterKey.GEOMETRY_CROP
+        )
+
+        host.conflictCancels.single().invoke()
+
+        assertEquals(oldGeometry, undoController.currentGraph.geometry)
+        assertEquals(listOf(subject, background), undoController.currentGraph.cloudLayers)
+        assertEquals(0, undoController.undoDepth)
+        assertTrue(host.committedGraphs.isEmpty())
+    }
+
+    @Test
+    fun shouldRemoveOnlyTheMismatchedLayer_whenTheConflictIsConfirmed() {
+        val oldGeometry = GeometryOps()
+        val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
+        val staleSubject = roleLayer(oldGeometry, LayerRole.SUBJECT, "fg")
+        val matchingBackground = roleLayer(newGeometry, LayerRole.BACKGROUND, "bg")
+        undoController.resetTo(EditGraph(cloudLayers = listOf(staleSubject, matchingBackground)))
+        installedController()
+        undoController.onParameterDrag(
+            undoController.currentGraph.copy(geometry = newGeometry),
+            EditParameterKey.GEOMETRY_CROP
+        )
+
+        host.conflictCallbacks.single().invoke()
+
+        assertEquals(newGeometry, undoController.currentGraph.geometry)
+        assertEquals(
+            "only the mismatched subject layer may be removed",
+            listOf(matchingBackground),
+            undoController.currentGraph.cloudLayers
+        )
+        assertEquals(1, undoController.undoDepth)
+    }
+
+    @Test
+    fun shouldWriteTheSelectedRoleAndKeepTheOtherLayer_whenGenerating() {
+        consent.accept()
+        val currentGeometry = GeometryOps()
+        val existingSubject = roleLayer(currentGeometry, LayerRole.SUBJECT, "fg")
+        undoController.resetTo(
+            EditGraph(
+                subject = SubjectOps(maskRef = FIXED_MASK_REF),
+                cloudLayers = listOf(existingSubject)
+            )
+        )
+        val controller = controller()
+        controller.onCloudTargetSelected(LayerTarget.BACKGROUND)
+        controller.onCloudPromptChanged("replace the sky")
+
+        controller.onCloudGenerateClicked()
+
+        val layers = undoController.currentGraph.cloudLayers
+        assertEquals(2, layers.size)
+        assertEquals(existingSubject, undoController.currentGraph.layerForRole(LayerRole.SUBJECT))
+        val background = undoController.currentGraph.layerForRole(LayerRole.BACKGROUND)
+        assertEquals(LayerRole.BACKGROUND, background?.role)
+        assertEquals(
+            "the result must bind to the generation-time fixed mask",
+            FIXED_MASK_REF,
+            background?.maskRelPath
+        )
+        assertEquals(1, undoController.undoDepth)
+    }
+
+    @Test
+    fun shouldSendLegacyWholeImageWithoutARole_whenNoTargetIsSelected() {
+        consent.accept()
+        val controller = controller()
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(1, executor.commands.size)
+        assertEquals(CloudEditMode.WHOLE_IMAGE, executor.commands.single().mode)
+        val layer = undoController.currentGraph.cloudLayers.single()
+        assertEquals(
+            "a whole-image request must not be stamped with a role",
+            LayerRole.UNSPECIFIED,
+            layer.role
+        )
+        assertEquals(R.string.editor_cloud_applied, host.toasts.last())
+    }
+
+    @Test
+    fun shouldNotSendAndShouldNotReportSuccess_whenALayeredTaskHasNoFixedMask() {
+        consent.accept()
+        val controller = controller()
+        controller.onCloudTargetSelected(LayerTarget.BACKGROUND)
+        controller.onCloudPromptChanged("replace the sky")
+
+        controller.onCloudGenerateClicked()
+
+        assertTrue(
+            "a layered task without a fixed mask must not spend a request",
+            executor.commands.isEmpty()
+        )
+        assertTrue(undoController.currentGraph.cloudLayers.isEmpty())
+        assertEquals(0, undoController.undoDepth)
+        assertTrue(host.toasts.contains(R.string.editor_cloud_subject_mask_missing))
+        assertFalse(host.toasts.contains(R.string.editor_cloud_applied))
+    }
+
+    @Test
+    fun shouldCommitToTheSnapshotTarget_whenTheTargetIsSwitchedMidRequest() {
+        consent.accept()
+        val existingBackground = roleLayer(GeometryOps(), LayerRole.BACKGROUND, "bg")
+        undoController.resetTo(
+            EditGraph(
+                subject = SubjectOps(maskRef = FIXED_MASK_REF),
+                cloudLayers = listOf(existingBackground)
+            )
+        )
+        val controller = controller()
+        controller.onCloudTargetSelected(LayerTarget.SUBJECT)
+        controller.onCloudPromptChanged("fix the face")
+
+        controller.onCloudGenerateClicked()
+        controller.onCloudTargetSelected(LayerTarget.BACKGROUND)
+
+        val subject = undoController.currentGraph.layerForRole(LayerRole.SUBJECT)
+        assertNotNull("the result belongs to the generation-time subject target", subject)
+        assertEquals(FIXED_MASK_REF, subject?.maskRelPath)
+        assertEquals(existingBackground, undoController.currentGraph.layerForRole(LayerRole.BACKGROUND))
+    }
+
+    @Test
+    fun shouldLeaveExistingLayersUntouched_whenTheRequestFails() {
+        consent.accept()
+        val subject = roleLayer(GeometryOps(), LayerRole.SUBJECT, "fg")
+        val background = roleLayer(GeometryOps(), LayerRole.BACKGROUND, "bg")
+        undoController.resetTo(
+            EditGraph(
+                subject = SubjectOps(maskRef = FIXED_MASK_REF),
+                cloudLayers = listOf(subject, background)
+            )
+        )
+        executor = FakeExecutor(CloudEditOutcome.Failed(CloudEditError.Unknown(null)))
+        val controller = controller()
+        controller.onCloudTargetSelected(LayerTarget.SUBJECT)
+        controller.onCloudPromptChanged("repaint the jacket")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(listOf(subject, background), undoController.currentGraph.cloudLayers)
+        assertEquals(0, undoController.undoDepth)
+        assertTrue(host.toasts.contains(R.string.editor_cloud_failed))
+    }
+
+    @Test
+    fun shouldKeepLayers_whenTheRequestIsCancelled() {
+        consent.accept()
+        val subject = roleLayer(GeometryOps(), LayerRole.SUBJECT, "fg")
+        undoController.resetTo(
+            EditGraph(
+                subject = SubjectOps(maskRef = FIXED_MASK_REF),
+                cloudLayers = listOf(subject)
+            )
+        )
+        executor = FakeExecutor(CloudEditOutcome.Failed(CloudEditError.Cancelled))
+        val controller = controller()
+        controller.onCloudTargetSelected(LayerTarget.SUBJECT)
+        controller.onCloudPromptChanged("repaint the jacket")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(listOf(subject), undoController.currentGraph.cloudLayers)
+        assertEquals(0, undoController.undoDepth)
+        assertTrue(host.toasts.contains(R.string.editor_cloud_cancelled))
+    }
+
+    @Test
+    fun shouldPersistBothRolesAcrossReopen_whenTwoLayeredGenerationsSucceed() {
+        consent.accept()
+        undoController.resetTo(EditGraph(subject = SubjectOps(maskRef = FIXED_MASK_REF)))
+        val controller = controller()
+
+        controller.onCloudTargetSelected(LayerTarget.BACKGROUND)
+        controller.onCloudPromptChanged("replace the sky")
+        controller.onCloudGenerateClicked()
+
+        controller.onCloudTargetSelected(LayerTarget.SUBJECT)
+        controller.onCloudPromptChanged("fix the face")
+        controller.onCloudGenerateClicked()
+
+        val reopened = checkNotNull(
+            EditGraphJsonCodec.decode(EditGraphJsonCodec.encode(undoController.currentGraph))
+        )
+        assertEquals(LayerRole.SUBJECT, reopened.layerForRole(LayerRole.SUBJECT)?.role)
+        assertEquals(LayerRole.BACKGROUND, reopened.layerForRole(LayerRole.BACKGROUND)?.role)
+        assertEquals(FIXED_MASK_REF, reopened.layerForRole(LayerRole.SUBJECT)?.maskRelPath)
+        assertEquals(FIXED_MASK_REF, reopened.layerForRole(LayerRole.BACKGROUND)?.maskRelPath)
+        assertTrue(reopened.hasRoleLayers())
+    }
+
+    @Test
+    fun shouldExposeTheSelectedTarget_whenThePanelIsRendered() {
+        val controller = controller()
+        controller.refresh()
+
+        assertNull("the default remains the legacy single layer", state().target)
+
+        controller.onCloudTargetSelected(LayerTarget.BACKGROUND)
+
+        assertEquals(LayerTarget.BACKGROUND, state().target)
     }
 
     private fun state(): CloudPanelState = checkNotNull(panel.state) {
@@ -361,6 +587,18 @@ class EditorCloudControllerTest {
         sha256 = "a".repeat(64),
         opacity = 100,
         geometryDigest = CloudGeometryDigest.digest(geometry)
+    )
+
+    private fun roleLayer(
+        geometry: GeometryOps,
+        role: LayerRole,
+        name: String
+    ): CloudEditLayerRef = CloudEditLayerRef(
+        imageRelPath = "edits/1/cloud_layer_${name}_${"a".repeat(64)}.png",
+        sha256 = "a".repeat(64),
+        opacity = 100,
+        geometryDigest = CloudGeometryDigest.digest(geometry),
+        role = role
     )
 
     private fun profile(

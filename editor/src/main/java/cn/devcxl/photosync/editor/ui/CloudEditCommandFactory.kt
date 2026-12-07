@@ -6,6 +6,7 @@ import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudMaskMode
+import cn.devcxl.photosync.editor.cloud.CloudMaskPngEncoder
 import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
@@ -29,14 +30,24 @@ internal class CloudEditCommandFactory(
      * Builds the request for [mode], or `null` after showing the reason it cannot be sent.
      *
      * @param featherPx Blend-mask feather of the next local request, in upload pixels.
+     * @param subjectMaskAsPainted When true, a [CloudEditMode.PAINTED_MASK] request uses the fixed
+     *   subject mask as its editable region, which is the subject-role request semantics.
+     * @param geometryOverride Framing snapshotted when the request started; keeps a mid-request
+     *   geometry change from being baked into the result.
      */
-    fun build(mode: CloudEditMode, prompt: String, featherPx: Float): CloudEditCommand? {
+    fun build(
+        mode: CloudEditMode,
+        prompt: String,
+        featherPx: Float,
+        subjectMaskAsPainted: Boolean = false,
+        geometryOverride: GeometryOps? = null
+    ): CloudEditCommand? {
         val source = host.currentPostPassABitmap()?.takeIf { !it.isRecycled }
         if (source == null || source.width <= 0 || source.height <= 0) {
             host.showToast(R.string.editor_cloud_source_unavailable)
             return null
         }
-        val geometry = graphProvider().geometry
+        val geometry = geometryOverride ?: graphProvider().geometry
         val target = modelTarget()
         return when (mode) {
             CloudEditMode.WHOLE_IMAGE -> CloudEditCommand(
@@ -47,7 +58,15 @@ internal class CloudEditCommandFactory(
                 modelTarget = target
             )
             CloudEditMode.PAINTED_MASK ->
-                paintedMaskCommand(mode, prompt, geometry, source, featherPx, target)
+                paintedMaskCommand(
+                    mode,
+                    prompt,
+                    geometry,
+                    source,
+                    featherPx,
+                    subjectMaskAsPainted,
+                    target
+                )
             CloudEditMode.SUBJECT_BACKGROUND ->
                 subjectBackgroundCommand(mode, prompt, geometry, source, featherPx, target)
         }
@@ -62,13 +81,23 @@ internal class CloudEditCommandFactory(
         geometry: GeometryOps,
         source: Bitmap,
         featherPx: Float,
+        subjectMaskAsPainted: Boolean,
         target: CloudModelTarget?
     ): CloudEditCommand? {
         if (maskMode() == CloudMaskMode.NONE) {
             host.showToast(R.string.editor_cloud_mask_unsupported)
             return null
         }
-        val mask = host.paintedMaskBitmap()?.takeIf { !it.isRecycled }
+        val mask = if (subjectMaskAsPainted) {
+            val subject = host.subjectMask()
+            if (subject == null) {
+                host.showToast(R.string.editor_cloud_subject_mask_missing)
+                return null
+            }
+            CloudMaskPngEncoder.createSubjectPaintedBitmap(subject, subject.width, subject.height)
+        } else {
+            host.paintedMaskBitmap()?.takeIf { !it.isRecycled }
+        }
         if (mask == null) {
             host.showToast(R.string.editor_cloud_painted_mask_missing)
             return null

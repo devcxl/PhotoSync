@@ -22,11 +22,16 @@ import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.cloud.CloudJobStage
 import cn.devcxl.photosync.editor.cloud.CloudMaskMode
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
+import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.GeometryOps
+import cn.devcxl.photosync.editor.domain.LayerRole
+import cn.devcxl.photosync.editor.domain.LayerTarget
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
+import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
 
 /**
  * Owns the `AI -> 云端` workflow from the panel tap to the committed `EditGraph`.
@@ -64,6 +69,16 @@ internal class EditorCloudController(
     private var mode = CloudEditMode.WHOLE_IMAGE
     private var prompt = ""
     private var featherPx = CloudEditCommand.DEFAULT_FEATHER_PX.toInt()
+
+    /**
+     * Current subject/background target.
+     *
+     * `null` keeps the legacy single-layer behaviour: [CloudEditMode.WHOLE_IMAGE] and
+     * [CloudEditMode.PAINTED_MASK] send and commit exactly as before, with
+     * [LayerRole.UNSPECIFIED]. Non-null marks an **explicit layered task**: the fixed subject mask is
+     * required before sending and the result is bound to that generation-time mask.
+     */
+    private var layerTarget: LayerTarget? = null
     private var job: Job? = null
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
@@ -123,6 +138,11 @@ internal class EditorCloudController(
         refresh()
     }
 
+    override fun onCloudTargetSelected(target: LayerTarget?) {
+        layerTarget = target
+        refresh()
+    }
+
     override fun onCloudPromptChanged(text: String) {
         prompt = text
     }
@@ -171,33 +191,111 @@ internal class EditorCloudController(
     }
 
     override fun onCloudOpacityChanged(opacity: Int) {
-        val layer = undoController.currentGraph.cloudLayer ?: return
+        val layer = selectedLayer(undoController.currentGraph) ?: return
         host.onCloudLayerPreviewChanged(layer.copy(opacity = opacity.coerceIn(0, 100)))
     }
 
     override fun onCloudOpacityCommitted(opacity: Int) {
         val graph = undoController.currentGraph
-        val layer = graph.cloudLayer ?: return
+        val layer = selectedLayer(graph) ?: return
         val updated = opacity.coerceIn(0, 100)
         if (layer.opacity == updated) return
-        commit(graph.copy(cloudLayer = layer.copy(opacity = updated)), EditParameterKey.AI_CLOUD)
+        commit(graph.withLayerReplacing(layer.copy(opacity = updated)), EditParameterKey.AI_CLOUD)
     }
 
     override fun onCloudRemoveLayerClicked() {
         val graph = undoController.currentGraph
-        if (graph.cloudLayer == null) return
-        commit(graph.copy(cloudLayer = null), EditParameterKey.AI_CLOUD)
+        val layer = selectedLayer(graph) ?: return
+        val cleared = graph.withoutRole(layer.role)
+        commit(cleared, EditParameterKey.AI_CLOUD)
         host.showToast(R.string.editor_cloud_layer_removed)
     }
 
+    /** The layer the controls act on: the selected role, or the only legacy layer. */
+    private fun selectedLayer(graph: EditGraph): CloudEditLayerRef? {
+        val target = layerTarget ?: return graph.layerForRole(LayerRole.UNSPECIFIED)
+        return graph.layerForRole(target.role)
+    }
+
+    /**
+     * Immutable inputs of one in-flight request.
+     *
+     * Snapshotting here is what keeps a panel change mid-request from writing the result into the
+     * wrong role or through a different fixed mask than the one the request was built for.
+     */
+    private data class GenerationSnapshot(
+        val mode: CloudEditMode,
+        val target: LayerTarget?,
+        val prompt: String,
+        val featherPx: Int,
+        val geometry: GeometryOps,
+        val fixedMaskRef: String
+    )
+
+    /**
+     * Validates a layered task before any bytes leave the device and returns its request snapshot.
+     *
+     * @return The snapshot, or `null` after showing why it cannot be sent.
+     */
+    private fun prepareGeneration(): GenerationSnapshot? {
+        val graph = undoController.currentGraph
+        val target = layerTarget
+        val fixedMaskRef = graph.subject.maskRef.trim()
+        if (target == null) {
+            // Legacy whole-image / painted mode stays available only while no explicit split layer
+            // exists; otherwise the single-layer slot is ambiguous and must not be written blindly.
+            if (graph.hasRoleLayers()) {
+                host.showToast(R.string.editor_cloud_layer_target_required)
+                return null
+            }
+            return GenerationSnapshot(
+                mode = mode,
+                target = null,
+                prompt = prompt,
+                featherPx = featherPx,
+                geometry = graph.geometry,
+                fixedMaskRef = ""
+            )
+        }
+        if (fixedMaskRef.isEmpty() || SubjectMaskCodec.digestFromRef(fixedMaskRef) == null) {
+            host.showToast(R.string.editor_cloud_subject_mask_missing)
+            return null
+        }
+        if (commandFactory.maskMode() == CloudMaskMode.NONE) {
+            host.showToast(R.string.editor_cloud_mask_unsupported)
+            return null
+        }
+        // The request shape must match the selected role: background sends the background-editable
+        // mask, subject sends the subject-editable mask (through the painted-mask provider shape).
+        val requestMode = when (target) {
+            LayerTarget.BACKGROUND -> CloudEditMode.SUBJECT_BACKGROUND
+            LayerTarget.SUBJECT -> CloudEditMode.PAINTED_MASK
+        }
+        return GenerationSnapshot(
+            mode = requestMode,
+            target = target,
+            prompt = prompt,
+            featherPx = featherPx,
+            geometry = graph.geometry,
+            fixedMaskRef = fixedMaskRef
+        )
+    }
+
     private fun startGeneration() {
+        val snapshot = prepareGeneration() ?: return
         job?.cancel()
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building the
             // command must never block the drawer and stages no upload yet.
             val command = withContext(frameDispatcher) {
-                commandFactory.build(mode, prompt, featherPx.toFloat())
+                commandFactory.build(
+                    mode = snapshot.mode,
+                    prompt = snapshot.prompt,
+                    featherPx = snapshot.featherPx.toFloat(),
+                    subjectMaskAsPainted = snapshot.target == LayerTarget.SUBJECT,
+                    geometryOverride = snapshot.geometry
+                )
             }
             host.hideProgress()
             if (command == null) {
@@ -208,12 +306,12 @@ internal class EditorCloudController(
             host.showCloudSendConfirmation(
                 CloudEditConfirmations.of(command, command.modelTarget)
             ) {
-                execute(command)
+                execute(command, snapshot)
             }
         }
     }
 
-    private fun execute(command: CloudEditCommand) {
+    private fun execute(command: CloudEditCommand, snapshot: GenerationSnapshot) {
         job?.cancel()
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
@@ -231,22 +329,37 @@ internal class EditorCloudController(
             } finally {
                 host.hideProgress()
             }
-            handleOutcome(outcome)
+            handleOutcome(outcome, snapshot)
         }
     }
 
-    private fun handleOutcome(outcome: CloudEditOutcome) {
+    private fun handleOutcome(outcome: CloudEditOutcome, snapshot: GenerationSnapshot) {
         when (outcome) {
             is CloudEditOutcome.Applied -> {
                 val graph = undoController.currentGraph
-                if (!CloudGeometryDigest.matches(outcome.layer, graph.geometry)) {
+                val target = snapshot.target
+                val committed = if (target == null) {
+                    // Legacy path: never infer a role from a whole-image or painted request.
+                    outcome.layer
+                } else {
+                    // Re-paste both layers through the generation-time fixed mask, not the provider
+                    // blend mask the service persisted.
+                    outcome.layer.copy(role = target.role, maskRelPath = snapshot.fixedMaskRef)
+                }
+                if (!CloudGeometryDigest.matches(committed, graph.geometry)) {
                     // The user changed framing while the request was in flight; the result no longer
                     // belongs to the current canvas and must not be committed as if it did.
                     Timber.w("Discarding a cloud result produced for a different geometry")
                     host.showToast(R.string.editor_cloud_failed)
                     return
                 }
-                commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
+                if (target != null && graph.subject.maskRef.trim() != snapshot.fixedMaskRef) {
+                    // The fixed mask changed mid-flight; the result was generated for the old mask.
+                    Timber.w("Discarding a cloud result produced for a different fixed mask")
+                    host.showToast(R.string.editor_cloud_mask_changed)
+                    return
+                }
+                commit(graph.withLayerReplacing(committed), EditParameterKey.AI_CLOUD)
                 host.showToast(R.string.editor_cloud_applied)
             }
             is CloudEditOutcome.Failed -> host.showToast(
@@ -270,11 +383,12 @@ internal class EditorCloudController(
     }
 
     private fun currentState(): CloudPanelState {
-        val layer = undoController.currentGraph.cloudLayer
-        val target = commandFactory.modelTarget()
+        val layer = selectedLayer(undoController.currentGraph)
+        val modelTarget = commandFactory.modelTarget()
         return CloudPanelState(
             mode = mode,
             prompt = prompt,
+            target = layerTarget,
             hasLayer = layer != null,
             opacity = layer?.opacity ?: 100,
             featherPx = featherPx,
@@ -282,8 +396,8 @@ internal class EditorCloudController(
                 commandFactory.maskMode() != CloudMaskMode.NONE,
             softMaskWarning = mode != CloudEditMode.WHOLE_IMAGE &&
                 commandFactory.maskMode() == CloudMaskMode.SOFT,
-            modelLabel = target?.let { it.modelName.ifBlank { it.displayName } },
-            modelCapabilityUnknown = target != null && !target.capabilityKnown,
+            modelLabel = modelTarget?.let { it.modelName.ifBlank { it.displayName } },
+            modelCapabilityUnknown = modelTarget != null && !modelTarget.capabilityKnown,
             modelPickerAvailable = providers.allModelTargets().size > 1
         )
     }

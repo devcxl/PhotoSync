@@ -7,6 +7,9 @@
     <string name="editor_cloud_mode_whole">Whole image</string>
     <string name="editor_cloud_mode_painted">Painted repaint</string>
     <string name="editor_cloud_mode_background">Invert subject background</string>
+    <string name="editor_cloud_target_subject">Subject layer</string>
+    <string name="editor_cloud_target_background">Background layer</string>
+    <string name="editor_cloud_target_legacy">Single layer</string>
     <string name="editor_cloud_prompt_hint">e.g. turn the jacket into a deep blue trench coat, keep the light</string>
     <string name="editor_cloud_generate">Generate</string>
     <string name="editor_cloud_soft_mask_warning">The Gemini engine does not guarantee strict pixel boundaries</string>
@@ -48,7 +51,7 @@
 
     <!-- Geometry conflict guard -->
     <string name="editor_cloud_geometry_title">Geometry change affects the cloud layer</string>
-    <string name="editor_cloud_geometry_message">This photo contains a CloudEditLayer bound to the current crop. Changing crop, rotation, perspective or liquify requires removing that layer first.</string>
+    <string name="editor_cloud_geometry_message">This photo contains cloud layers (subject / background) bound to the current crop. Changing crop, rotation, perspective or liquify checks each layer and removes only those that no longer match, or you can cancel the geometry change.</string>
     <string name="editor_cloud_geometry_remove">Remove layer and apply geometry</string>
     <string name="editor_cloud_geometry_cancel">Cancel geometry change</string>
 
@@ -56,6 +59,8 @@
     <string name="editor_cloud_prompt_required">Enter a prompt first</string>
     <string name="editor_cloud_painted_mask_missing">Paint the area to repaint first</string>
     <string name="editor_cloud_subject_mask_missing">Generate a subject mask first</string>
+    <string name="editor_cloud_layer_target_required">This photo already has split layers; choose Subject or Background before sending</string>
+    <string name="editor_cloud_mask_changed">The subject mask changed, so this result was not applied; send again</string>
     <string name="editor_cloud_mask_unsupported">This endpoint has no mask node configured; only whole-image edits are available</string>
     <string name="editor_cloud_source_unavailable">The frame is not ready yet, please retry</string>
     <string name="editor_cloud_applied">Cloud layer applied (colour grading stays available)</string>

@@ -13,6 +13,7 @@ object EditValidator {
     private const val MAX_GEOMETRY_DIGEST_LENGTH = 128
     private const val MAX_PROVIDER_TAG_LENGTH = 64
     private const val MAX_CLOUD_FEATHER_PX = 128.0f
+    private const val MAX_CLOUD_LAYERS = 2
 
     /**
      * Returns [graph] with every externally reachable value clamped or dropped into its legal
@@ -30,12 +31,12 @@ object EditValidator {
         val subject = sanitizeSubject(graph.subject)
         val inpaint = sanitizeInpaint(graph.inpaint)
         val sky = sanitizeSky(graph.sky)
-        val cloudLayer = sanitizeCloudLayer(graph.cloudLayer)
+        val cloudLayers = sanitizeCloudLayers(graph.cloudLayers)
         val rawDenoise = sanitizeRawDenoise(graph.rawDenoise)
         val carriesAiOps = graph.subject != SubjectOps() ||
             graph.inpaint.isNotEmpty() ||
             graph.sky != SkyOps() ||
-            graph.cloudLayer != null ||
+            graph.cloudLayers.isNotEmpty() ||
             rawDenoise.enabled
         return EditGraph(
             schema = if (carriesAiOps) {
@@ -53,7 +54,7 @@ object EditValidator {
             subject = subject,
             inpaint = inpaint,
             sky = sky,
-            cloudLayer = cloudLayer,
+            cloudLayers = cloudLayers,
             rawDenoise = rawDenoise
         )
     }
@@ -272,8 +273,32 @@ object EditValidator {
             opacity = layer.opacity.clampUnsigned100(),
             featherPx = sanitizeFloat(layer.featherPx, 0.0f, 0.0f, MAX_CLOUD_FEATHER_PX),
             geometryDigest = layer.geometryDigest.trim().take(MAX_GEOMETRY_DIGEST_LENGTH),
-            providerTag = layer.providerTag.trim().take(MAX_PROVIDER_TAG_LENGTH)
+            providerTag = layer.providerTag.trim().take(MAX_PROVIDER_TAG_LENGTH),
+            role = layer.role
         )
+    }
+
+    /**
+     * Sanitizes the layer set, keeping at most one layer per role.
+     *
+     * Explicit subject/background roles win over a legacy [LayerRole.UNSPECIFIED] entry so a
+     * corrupt row can never push a real role out of the two-layer budget. Duplicate roles collapse
+     * to their first surviving entry.
+     */
+    private fun sanitizeCloudLayers(layers: List<CloudEditLayerRef>): List<CloudEditLayerRef> {
+        val seen = HashSet<LayerRole>(LayerRole.entries.size)
+        return layers.asSequence()
+            .mapNotNull(::sanitizeCloudLayer)
+            .sortedBy {
+                when (it.role) {
+                    LayerRole.SUBJECT -> 0
+                    LayerRole.BACKGROUND -> 1
+                    LayerRole.UNSPECIFIED -> 2
+                }
+            }
+            .filter { seen.add(it.role) }
+            .take(MAX_CLOUD_LAYERS)
+            .toList()
     }
 
     /**

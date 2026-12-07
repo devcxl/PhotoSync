@@ -161,7 +161,13 @@ internal class EditorAiToolHost(
             subjectMaskProvider = { subjectController.currentMask() },
             onGraphCommitted = { onGraphChanged() },
             onCloudLayerPreview = { layer ->
-                onPreviewGraph(undoController.currentGraph.copy(cloudLayer = layer))
+                onPreviewGraph(
+                    if (layer == null) {
+                        undoController.currentGraph
+                    } else {
+                        undoController.currentGraph.withLayerReplacing(layer)
+                    }
+                )
             }
         )
         cloud.installGeometryGuard(undoController)

@@ -22,29 +22,51 @@ internal object CloudPreviewBlend {
 
     /** True when [graph] has a layer that was generated for its current Pass A framing. */
     fun isBound(graph: EditGraph): Boolean {
-        val layer = graph.cloudLayer ?: return false
+        if (graph.hasRoleLayers()) {
+            val maskRef = graph.subject.maskRef.trim()
+            if (maskRef.isEmpty()) return false
+            return graph.cloudLayers
+                .filter { it.role != cn.devcxl.photosync.editor.domain.LayerRole.UNSPECIFIED }
+                .all { it.maskRelPath?.trim() == maskRef && CloudGeometryDigest.matches(it, graph.geometry) }
+        }
+        val layer = graph.cloudLayers.firstOrNull() ?: return false
         return CloudGeometryDigest.matches(layer, graph.geometry)
     }
 
     /**
      * Decodes and resamples the layer for a `width x height` frame.
      *
+     * Explicit subject/background layers are fused through the shared fixed mask by
+     * [CloudLayerSetResolver]; a legacy single layer keeps its own mask and opacity.
+     *
      * @param assets Asset store of the photo directory, or `null` to skip the layer entirely.
+     * @param sourceAspect Width/height of the upright pre-crop source, used to map the fixed mask
+     *   through the same Pass A inverse as the frame. `null` refuses a non-identity framing rather
+     *   than stretching the mask.
      */
     fun prepare(
         assets: AiAssetStore?,
         graph: EditGraph,
         width: Int,
-        height: Int
+        height: Int,
+        sourceAspect: Float? = null
     ): CloudLayerPixels? {
-        val layer = graph.cloudLayer ?: return null
-        if (assets == null) return null
+        val store = assets ?: return null
         if (width <= 0 || height <= 0) return null
+        if (graph.hasRoleLayers()) {
+            val composite = CloudLayerSetResolver(store).resolve(graph, width, height, sourceAspect)
+            if (!composite.isComposed) {
+                Timber.w("Preview skips the cloud layer set: %s", composite.status)
+                return null
+            }
+            return composite.pixels
+        }
+        val layer = graph.cloudLayers.firstOrNull() ?: return null
         if (!CloudGeometryDigest.matches(layer, graph.geometry)) {
             Timber.w("Preview skips the cloud layer: geometry digest mismatch")
             return null
         }
-        val blender = CloudLayerBlender(assets)
+        val blender = CloudLayerBlender(store)
         return when (val loaded = blender.prepare(layer, graph.geometry, width, height)) {
             is CloudLayerLoad.Ready -> loaded.pixels
             is CloudLayerLoad.NotApplied -> {
@@ -59,8 +81,9 @@ internal object CloudPreviewBlend {
         assets: AiAssetStore?,
         graph: EditGraph,
         width: Int,
-        height: Int
-    ): LinearCloudLayer? = prepare(assets, graph, width, height)?.toLinear()
+        height: Int,
+        sourceAspect: Float? = null
+    ): LinearCloudLayer? = prepare(assets, graph, width, height, sourceAspect)?.toLinear()
 
     /**
      * Blends the layer into a display-referred ARGB frame, in place.
@@ -72,10 +95,11 @@ internal object CloudPreviewBlend {
         graph: EditGraph,
         pixels: IntArray,
         width: Int,
-        height: Int
+        height: Int,
+        sourceAspect: Float? = null
     ): Boolean {
         val store = assets ?: return false
-        val prepared = prepare(store, graph, width, height) ?: return false
+        val prepared = prepare(store, graph, width, height, sourceAspect) ?: return false
         return CloudLayerBlender(store).blendPrepared(pixels, width, height, prepared).isApplied
     }
 }

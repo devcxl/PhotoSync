@@ -83,6 +83,30 @@ internal object CloudMaskPngEncoder {
     }
 
     /**
+     * Converts a subject [mask] into a painted-overlay bitmap: white where the subject is, black
+     * elsewhere, opaque.
+     *
+     * Passing this through [createEditableMaskBitmap] turns the **subject** region into the editable
+     * provider mask (transparent) and preserves the background, which is the subject-role request
+     * semantics. [CloudBlendMask.paintedCoverage] on the same bitmap yields the subject coverage, so
+     * the provider mask and the persisted blend coverage describe the same region.
+     *
+     * @return A new `ARGB_8888` bitmap owned by the caller.
+     */
+    fun createSubjectPaintedBitmap(subject: SubjectMask, width: Int, height: Int): Bitmap {
+        require(width > 0 && height > 0) { "Mask dimensions must be positive" }
+        val resampled = subject.resampled(width, height)
+        val pixels = IntArray(width * height) { index ->
+            val level = (resampled.alpha[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
+                .coerceIn(0, BYTE_MAX)
+            Color.argb(BYTE_MAX, level, level, level)
+        }
+        val painted = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        painted.setPixels(pixels, 0, width, 0, 0, width, height)
+        return painted
+    }
+
+    /**
      * Writes [mask] as a PNG without reinterpreting its alpha channel.
      *
      * Used by the inverted-subject mask, whose alpha is already the provider convention

@@ -13,6 +13,7 @@ import android.widget.TextView
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.domain.LayerTarget
 import cn.devcxl.photosync.editor.ui.CloudPanelPort
 import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 
@@ -21,7 +22,9 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  *
  * @property mode Selected request shape.
  * @property prompt Current prompt text, restored when the panel is rebound.
- * @property hasLayer True when the graph already contains a `CloudEditLayer`.
+ * @property target The subject/background layer a new edit is applied to; `null` keeps the legacy
+ *   single-layer behaviour.
+ * @property hasLayer True when the selected layer already exists.
  * @property opacity Current layer opacity in `0..100`.
  * @property featherPx Blend-mask feather in `0..32` upload pixels for the next local request.
  * @property supportsMask True when the selected request shape carries a local mask.
@@ -33,6 +36,7 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 internal data class CloudPanelState(
     val mode: CloudEditMode,
     val prompt: String,
+    val target: LayerTarget?,
     val hasLayer: Boolean,
     val opacity: Int,
     val featherPx: Int,
@@ -48,6 +52,9 @@ internal interface CloudPanelListener {
 
     /** The user switched the request shape. */
     fun onCloudModeSelected(mode: CloudEditMode)
+
+    /** The user switched the subject/background layer a new edit targets. */
+    fun onCloudTargetSelected(target: LayerTarget?)
 
     /** The prompt text changed. */
     fun onCloudPromptChanged(text: String)
@@ -89,8 +96,10 @@ internal class CloudPanelView @JvmOverloads constructor(
     var listener: CloudPanelListener? = null
 
     private val modeChips = linkedMapOf<CloudEditMode, TextView>()
+    private val targetChips = linkedMapOf<LayerTarget?, TextView>()
     private val promptInput: EditText
     private val modeRow: LinearLayout
+    private val targetRow: LinearLayout
     private val softMaskWarning: TextView
     private val providerHint: TextView
     private val generateButton: TextView
@@ -112,6 +121,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         LayoutInflater.from(context).inflate(R.layout.editor_cloud_panel, this, true)
         promptInput = findViewById(R.id.cloudPromptInput)
         modeRow = findViewById(R.id.cloudModeRow)
+        targetRow = findViewById(R.id.cloudTargetRow)
         softMaskWarning = findViewById(R.id.cloudSoftMaskWarning)
         providerHint = findViewById(R.id.cloudProviderHint)
         generateButton = findViewById(R.id.cloudGenerateButton)
@@ -126,6 +136,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         modelValue = findViewById(R.id.cloudModelValue)
         modelUnknownBadge = findViewById(R.id.cloudModelUnknownBadge)
         buildModeChips()
+        buildTargetChips()
         bindActions()
     }
 
@@ -142,6 +153,10 @@ internal class CloudPanelView @JvmOverloads constructor(
         modeChips.forEach { (mode, chip) ->
             PanelChipFactory.applySelection(context, chip, mode == state.mode)
             chip.alpha = if (mode == state.mode) 1.0f else 0.75f
+        }
+        targetChips.forEach { (target, chip) ->
+            PanelChipFactory.applySelection(context, chip, target == state.target)
+            chip.alpha = if (target == state.target) 1.0f else 0.75f
         }
         if (promptInput.text.toString() != state.prompt) promptInput.setText(state.prompt)
         softMaskWarning.visibility = if (state.softMaskWarning) View.VISIBLE else View.GONE
@@ -180,6 +195,27 @@ internal class CloudPanelView @JvmOverloads constructor(
             chip.setOnClickListener { listener?.onCloudModeSelected(mode) }
             modeChips[mode] = chip
             modeRow.addView(chip)
+        }
+    }
+
+    private fun buildTargetChips() {
+        val labels = listOf(
+            (null as LayerTarget?) to R.string.editor_cloud_target_legacy,
+            LayerTarget.SUBJECT to R.string.editor_cloud_target_subject,
+            LayerTarget.BACKGROUND to R.string.editor_cloud_target_background
+        )
+        val density = resources.displayMetrics.density
+        labels.forEach { (target, labelRes) ->
+            val chip = PanelChipFactory.create(
+                context = context,
+                labelRes = labelRes,
+                heightPx = (28 * density).toInt(),
+                textSizeSp = 11.0f,
+                paddingPx = (10 * density).toInt()
+            )
+            chip.setOnClickListener { listener?.onCloudTargetSelected(target) }
+            targetChips[target] = chip
+            targetRow.addView(chip)
         }
     }
 
