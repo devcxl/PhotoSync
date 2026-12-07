@@ -56,6 +56,8 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
  * @property relightAvailable True when an optional relight can accompany a background request.
  * @property relightRequested True when the next background request holds its result for the
  *   relight decision.
+ * @property splitAvailable True when the selected model declares Ark layer decomposition, the
+ *   experimental gate is on, and the entry may be shown.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -72,7 +74,8 @@ internal data class CloudPanelState(
     val modelBlockedHintRes: Int? = null,
     val problem: CloudLayerProblem? = null,
     val relightAvailable: Boolean = false,
-    val relightRequested: Boolean = false
+    val relightRequested: Boolean = false,
+    val splitAvailable: Boolean = false
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -107,6 +110,9 @@ internal interface CloudPanelListener {
 
     /** The user opted in or out of the optional relight preview of the next background request. */
     fun onCloudRelightRequestedChanged(enabled: Boolean)
+
+    /** The user asked for an Ark native layer decomposition. */
+    fun onCloudSplitRequested()
 }
 
 /**
@@ -148,6 +154,7 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val modelBlockedHint: TextView
     private val relightRow: LinearLayout
     private val relightToggle: TextView
+    private val splitButton: TextView
     private var binding = false
 
     init {
@@ -174,6 +181,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         modelBlockedHint = findViewById(R.id.cloudModelBlockedHint)
         relightRow = findViewById(R.id.cloudRelightRow)
         relightToggle = findViewById(R.id.cloudRelightToggle)
+        splitButton = findViewById(R.id.cloudSplitButton)
         buildModeChips()
         buildTargetChips()
         bindActions()
@@ -218,6 +226,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         val blockedHint = state.modelBlockedHintRes
         modelBlockedHint.isVisible = blockedHint != null
         modelBlockedHint.text = blockedHint?.let(context::getString).orEmpty()
+        splitButton.visibility = if (state.splitAvailable) View.VISIBLE else View.GONE
         // A model that cannot serve the current request disables the button instead of letting the
         // user reach a failure after confirmation.
         generateButton.isEnabled = blockedHint == null
@@ -289,6 +298,7 @@ internal class CloudPanelView @JvmOverloads constructor(
             // selection that was last rendered instead of a second local copy of the flag.
             listener?.onCloudRelightRequestedChanged(!relightToggle.isSelected)
         }
+        splitButton.setOnClickListener { listener?.onCloudSplitRequested() }
         opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser || binding) return

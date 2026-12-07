@@ -188,8 +188,23 @@ internal object EditorCloudBindings {
         onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
         onCloudCandidatePreview: (EditGraph?) -> Unit
     ): EditorCloudController {
-        val providers = ConfigStoreCloudProviderSource(CloudProviderConfigStore(context))
+        val store = CloudProviderConfigStore(context)
+        val providers = ConfigStoreCloudProviderSource(store)
         val consent = CloudConsentStore(context)
+        val splitController = ArkSplitBindings.create(
+            context = context,
+            photoId = photoId,
+            store = store,
+            providers = providers,
+            consent = consent,
+            undoController = undoController,
+            scope = scope,
+            inferenceBar = inferenceBar,
+            frameProvider = postPassAProvider,
+            subjectMaskProvider = subjectMaskProvider,
+            sourceAspectProvider = sourceAspectProvider,
+            onGraphCommitted = onGraphCommitted
+        )
         return EditorCloudController(
             scope = scope,
             host = EditorCloudHostBridge(
@@ -219,7 +234,8 @@ internal object EditorCloudBindings {
                     CloudLayerSetStatus.COMPOSED, CloudLayerSetStatus.NO_LAYER -> null
                 }
             },
-            layerTargetStore = PreferencesCloudLayerTargetStore(SettingsStorage.open(context), photoId)
+            layerTargetStore = PreferencesCloudLayerTargetStore(SettingsStorage.open(context), photoId),
+            splitController = splitController
         )
     }
 }

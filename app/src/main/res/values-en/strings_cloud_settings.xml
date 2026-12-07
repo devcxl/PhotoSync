@@ -77,6 +77,7 @@
     <string name="cloud_model_task_whole">whole image</string>
     <string name="cloud_model_task_painted">painted</string>
     <string name="cloud_model_task_background">background</string>
+    <string name="cloud_model_task_split">Layer decomposition</string>
     <string name="cloud_model_task_none">not declared</string>
     <string name="cloud_model_join">, </string>
     <string name="cloud_model_mask_hard">hard mask</string>

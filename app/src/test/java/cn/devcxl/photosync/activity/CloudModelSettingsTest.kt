@@ -76,6 +76,41 @@ class CloudModelSettingsTest {
     }
 
     @Test
+    fun shouldRoundTripTheSplitTask_whenTheUserDeclaresLayerDecomposition() {
+        val model = CloudModel(
+            modelId = "m-split",
+            displayName = "Ark split",
+            modelName = "ark-split-model",
+            capability = CloudModelCapability(
+                tasks = setOf(
+                    CloudModelTask.LAYER_DECOMPOSITION,
+                    CloudModelTask.BACKGROUND_REPLACE
+                ),
+                maskMode = CloudMaskMode.SOFT
+            )
+        )
+
+        val reopened = CloudModelForm.toModel(CloudModelForm.valuesOf(model))
+
+        assertTrue(reopened.capability?.supports(CloudModelTask.LAYER_DECOMPOSITION) ?: false)
+    }
+
+    @Test
+    fun shouldNotDeclareLayerDecomposition_whenANewModelIsCreated() {
+        val values = CloudModelForm.valuesOf(null).copy(
+            displayName = "New model",
+            modelName = "model-new"
+        )
+
+        val model = CloudModelForm.toModel(values)
+
+        assertFalse(
+            "Layer decomposition is an explicit gate and must never be assumed",
+            model.capability?.supports(CloudModelTask.LAYER_DECOMPOSITION) ?: false
+        )
+    }
+
+    @Test
     fun shouldStoreNoCapability_whenTheUserMarksTheModelAsUnknown() {
         val values = CloudModelForm.valuesOf(null).copy(
             displayName = "New model",

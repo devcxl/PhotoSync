@@ -15,7 +15,16 @@ enum class CloudModelTask {
     PAINTED_MASK_EDIT,
 
     /** Replace everything outside the local subject mask. */
-    BACKGROUND_REPLACE
+    BACKGROUND_REPLACE,
+
+    /**
+     * Ask the endpoint to decompose one image into a base frame plus stacked layers.
+     *
+     * This is a routing gate, not a user-visible object list: the result is mapped back onto the
+     * fixed subject/background roles. A model must declare it explicitly; it is never derived from
+     * the provider brand.
+     */
+    LAYER_DECOMPOSITION
 }
 
 /** Maps the editor's request shape onto the capability task it needs. */

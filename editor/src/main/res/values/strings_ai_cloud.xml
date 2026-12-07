@@ -108,4 +108,34 @@
     <string name="editor_cloud_progress_submitting">正在发送至 BYOK 端点…</string>
     <string name="editor_cloud_progress_generating">云端生成中…</string>
     <string name="editor_cloud_progress_downloading">正在下载生成结果…</string>
+    <!-- Ark native layer decomposition (subject / background two-layer edit) -->
+    <string name="editor_ark_split_entry">方舟拆图</string>
+    <string name="editor_ark_split_requires_ark">拆图仅支持火山方舟服务配置</string>
+    <string name="editor_ark_split_model_unsupported">当前模型未声明拆图能力：请在设置中为该方舟模型勾选「图层拆分」</string>
+    <string name="editor_ark_split_confirm_title">确认拆图请求</string>
+    <string name="editor_ark_split_confirm_provider">提供商：%1$s</string>
+    <string name="editor_ark_split_confirm_endpoint">端点：%1$s</string>
+    <string name="editor_ark_split_confirm_model">模型：%1$s</string>
+    <string name="editor_ark_split_confirm_upload">将上传：%1$d × %2$d px</string>
+    <string name="editor_ark_split_confirm_layers">本次最多请求 %1$d 个原生图层，最终只保留主体与背景两层</string>
+    <string name="editor_ark_split_confirm_mask">固定主体蒙版用于本地回贴：主体保护区不会被底图重绘覆盖</string>
+    <string name="editor_ark_split_confirm_requests">本次请求次数：%1$d</string>
+    <string name="editor_ark_split_confirm_cost">拆图是单独计费的生成请求；失败或超时不会自动重试，也不会换端点重发。</string>
+    <string name="editor_ark_split_confirm_send">确认发送</string>
+    <string name="editor_ark_split_confirm_cancel">取消</string>
+    <string name="editor_ark_split_applied">已拆分为主体与背景两层（受固定蒙版保护）</string>
+    <string name="editor_ark_split_failure_title">拆图失败</string>
+    <string name="editor_ark_split_failure_message">拆图失败：%1$s。本次请求未产生新图层，也不会自动重试。</string>
+    <string name="editor_ark_split_failure_fallback">改用普通改图（将再次发送一次请求，可能再次计费）</string>
+    <string name="editor_ark_split_failure_dismiss">知道了</string>
+    <string name="editor_ark_split_fallback_applied">已改用普通背景改图（仅背景层）</string>
+    <string name="editor_ark_split_fallback_failed">普通改图也失败了，已有图层未改动</string>
+    <string name="editor_ark_split_reason_auth">认证失败，请检查 API Key</string>
+    <string name="editor_ark_split_reason_timeout">请求超时</string>
+    <string name="editor_ark_split_reason_rate_limited">请求过于频繁或额度不足</string>
+    <string name="editor_ark_split_reason_server">服务端错误</string>
+    <string name="editor_ark_split_reason_malformed">返回内容不符合拆图协议</string>
+    <string name="editor_ark_split_reason_rejected">请求被端点拒绝</string>
+    <string name="editor_ark_split_reason_network">网络不可达</string>
+    <string name="editor_ark_split_reason_unknown">未知错误</string>
 </resources>

@@ -230,6 +230,36 @@ class CloudProviderConfigStore internal constructor(
     }
 
     /**
+     * Creates the Ark **layer-decomposition** transport for [profileId], gated like
+     * [createProvider].
+     *
+     * Kept apart from [CloudEditProvider]: decomposition is a different request/response contract
+     * and must never be reachable through an OpenAI-compatible or Gemini profile.
+     */
+    fun createSplitProvider(profileId: String? = activeProfileId()): Result<ArkSplitProvider> {
+        if (!isCloudEnabled()) {
+            return Result.failure(IllegalStateException("Cloud generative edits are disabled"))
+        }
+        val id = profileId ?: return Result.failure(
+            IllegalStateException("No cloud provider profile is selected")
+        )
+        val profile = findProfile(id) ?: return Result.failure(
+            IllegalStateException("The selected cloud provider profile no longer exists")
+        )
+        if (profile.kind != CloudProviderKind.ARK) {
+            return Result.failure(IllegalArgumentException("Layer decomposition is Ark-only"))
+        }
+        if (profile.model.isBlank()) {
+            return Result.failure(IllegalArgumentException("A model name is required"))
+        }
+        val credential = loadCredential(id) ?: ByokCredential(id)
+        val policy = CloudNetworkPolicy(allowLanCleartextHttp = profile.allowLanCleartextHttp)
+        return Result.success(
+            ArkEditSplitProvider(profile.baseUrl, profile.model, credential, policy)
+        )
+    }
+
+    /**
      * Returns the stored credential for [profileId].
      *
      * `null` also covers an unreadable store; the settings page then asks the user to re-enter the

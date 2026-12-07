@@ -173,6 +173,23 @@
             android:textSize="11sp" />
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/cloudSplitButton"
+        android:layout_width="wrap_content"
+        android:layout_height="28dp"
+        android:layout_marginTop="6dp"
+        android:background="@color/editor_surface_elevated"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:text="@string/editor_ark_split_entry"
+        android:textColor="@color/editor_text_primary"
+        android:textSize="11sp"
+        android:visibility="gone"
+        tools:visibility="visible" />
+
     <LinearLayout
         android:id="@+id/cloudFeatherRow"
         android:layout_width="match_parent"

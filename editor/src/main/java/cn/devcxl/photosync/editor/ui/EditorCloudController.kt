@@ -73,7 +73,14 @@ internal class EditorCloudController(
     /** Non-destructive inspection of the role set for the visible degradation hint. */
     private val problemInspector: (EditGraph) -> CloudLayerProblem? = { null },
     /** Persists the last selected layer target across editor sessions. */
-    private val layerTargetStore: CloudLayerTargetStore = InMemoryCloudLayerTargetStore()
+    private val layerTargetStore: CloudLayerTargetStore = InMemoryCloudLayerTargetStore(),
+    /**
+     * Ark native decomposition entry, or `null` when the host did not wire one.
+     *
+     * Kept as a separate collaborator so the two-layer split flow (and its fallback confirmation)
+     * does not grow this controller's already shared state machine.
+     */
+    private val splitController: ArkSplitController? = null
 ) : CloudPanelListener {
 
     init {
@@ -221,6 +228,10 @@ internal class EditorCloudController(
             return
         }
         startGeneration()
+    }
+
+    override fun onCloudSplitRequested() {
+        splitController?.requestSplit()
     }
 
     override fun onCloudModelPickerRequested() {
@@ -519,7 +530,8 @@ internal class EditorCloudController(
                 layerTarget,
                 modelTarget?.capability
             ),
-            relightRequested = relightFlow.isRequested()
+            relightRequested = relightFlow.isRequested(),
+            splitAvailable = splitController?.isAvailable() == true
         )
     }
 

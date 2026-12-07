@@ -75,6 +75,7 @@ internal class CloudModelEditorDialog(
         private val whole: CheckBox = root.findViewById(R.id.cloudModelTaskWholeCheck)
         private val painted: CheckBox = root.findViewById(R.id.cloudModelTaskPaintedCheck)
         private val background: CheckBox = root.findViewById(R.id.cloudModelTaskBackgroundCheck)
+        private val split: CheckBox = root.findViewById(R.id.cloudModelTaskSplitCheck)
         private val maskSpinner: Spinner = root.findViewById(R.id.cloudModelMaskSpinner)
         private val maxEdge: EditText = root.findViewById(R.id.cloudModelMaxEdgeInput)
         private val maxBytes: EditText = root.findViewById(R.id.cloudModelMaxBytesInput)
@@ -94,6 +95,7 @@ internal class CloudModelEditorDialog(
             whole.isChecked = values.supportsWholeImage
             painted.isChecked = values.supportsPaintedMask
             background.isChecked = values.supportsBackgroundReplace
+            split.isChecked = values.supportsLayerSplit
             val adapter = ArrayAdapter.createFromResource(
                 root.context,
                 R.array.cloud_model_mask_modes,
@@ -115,7 +117,7 @@ internal class CloudModelEditorDialog(
         /** An undeclared capability has no fields to fill, so they are visibly disabled. */
         fun bindCapabilityEnablement() {
             val editable = !unknown.isChecked
-            listOf(whole, painted, background, maskSpinner, maxEdge, maxBytes, inputFormats,
+            listOf(whole, painted, background, split, maskSpinner, maxEdge, maxBytes, inputFormats,
                 outputFormats, transparent, safety, workflow).forEach { view ->
                 view.isEnabled = editable
                 view.alpha = if (editable) 1.0f else 0.4f
@@ -131,6 +133,7 @@ internal class CloudModelEditorDialog(
             supportsWholeImage = whole.isChecked,
             supportsPaintedMask = painted.isChecked,
             supportsBackgroundReplace = background.isChecked,
+            supportsLayerSplit = split.isChecked,
             maskMode = CloudMaskMode.entries[
                 maskSpinner.selectedItemPosition.coerceIn(0, CloudMaskMode.entries.size - 1)
             ],

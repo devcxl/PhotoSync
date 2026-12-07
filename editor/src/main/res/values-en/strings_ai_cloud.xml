@@ -108,4 +108,34 @@
     <string name="editor_cloud_progress_submitting">Sending to the BYOK endpoint…</string>
     <string name="editor_cloud_progress_generating">Generating in the cloud…</string>
     <string name="editor_cloud_progress_downloading">Downloading the result…</string>
+    <!-- Ark native layer decomposition (subject / background two-layer edit) -->
+    <string name="editor_ark_split_entry">Ark split</string>
+    <string name="editor_ark_split_requires_ark">Layer decomposition only works with a Volcengine Ark profile</string>
+    <string name="editor_ark_split_model_unsupported">This model does not declare layer decomposition. Enable "layer decomposition" for the Ark model in Settings.</string>
+    <string name="editor_ark_split_confirm_title">Confirm the split request</string>
+    <string name="editor_ark_split_confirm_provider">Provider: %1$s</string>
+    <string name="editor_ark_split_confirm_endpoint">Endpoint: %1$s</string>
+    <string name="editor_ark_split_confirm_model">Model: %1$s</string>
+    <string name="editor_ark_split_confirm_upload">Will upload: %1$d × %2$d px</string>
+    <string name="editor_ark_split_confirm_layers">Up to %1$d native layers are requested; only the subject and background roles are kept</string>
+    <string name="editor_ark_split_confirm_mask">The fixed subject mask is re-applied locally, so the regenerated base can never overwrite the protected subject pixels</string>
+    <string name="editor_ark_split_confirm_requests">Requests this time: %1$d</string>
+    <string name="editor_ark_split_confirm_cost">A split is a separately billed generation request. Failures and timeouts are never retried and never re-sent to another endpoint.</string>
+    <string name="editor_ark_split_confirm_send">Send</string>
+    <string name="editor_ark_split_confirm_cancel">Cancel</string>
+    <string name="editor_ark_split_applied">Split into subject and background layers (protected by the fixed mask)</string>
+    <string name="editor_ark_split_failure_title">Split failed</string>
+    <string name="editor_ark_split_failure_message">Split failed: %1$s. No layer was produced and the request is not retried automatically.</string>
+    <string name="editor_ark_split_failure_fallback">Use an ordinary edit instead (sends one more request, may be billed again)</string>
+    <string name="editor_ark_split_failure_dismiss">OK</string>
+    <string name="editor_ark_split_fallback_applied">Fell back to an ordinary background edit (background role only)</string>
+    <string name="editor_ark_split_fallback_failed">The ordinary edit failed too; existing layers were not changed</string>
+    <string name="editor_ark_split_reason_auth">authentication failed, check the API key</string>
+    <string name="editor_ark_split_reason_timeout">the request timed out</string>
+    <string name="editor_ark_split_reason_rate_limited">rate limited or out of quota</string>
+    <string name="editor_ark_split_reason_server">server error</string>
+    <string name="editor_ark_split_reason_malformed">the response did not match the split contract</string>
+    <string name="editor_ark_split_reason_rejected">the endpoint rejected the request</string>
+    <string name="editor_ark_split_reason_network">the network is unreachable</string>
+    <string name="editor_ark_split_reason_unknown">an unknown error</string>
 </resources>

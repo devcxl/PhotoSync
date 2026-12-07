@@ -118,6 +118,7 @@ internal class CloudModelSettingsBinder(
                     CloudModelTask.WHOLE_IMAGE_EDIT -> R.string.cloud_model_task_whole
                     CloudModelTask.PAINTED_MASK_EDIT -> R.string.cloud_model_task_painted
                     CloudModelTask.BACKGROUND_REPLACE -> R.string.cloud_model_task_background
+                    CloudModelTask.LAYER_DECOMPOSITION -> R.string.cloud_model_task_split
                 }
             )
         }
