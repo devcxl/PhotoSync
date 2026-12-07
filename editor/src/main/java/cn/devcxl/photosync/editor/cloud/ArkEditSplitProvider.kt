@@ -30,8 +30,12 @@ internal class ArkEditSplitProvider(
     private val networkPolicy: CloudNetworkPolicy,
     private val connectTimeoutMs: Int = CloudNetworkPolicy.DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    /** Cumulative compressed-byte budget of base plus all layers; overridable in tests. */
+    private val compressedBudgetBytes: Long = ArkSplitLimits.TOTAL_COMPRESSED_BYTES_BUDGET,
+    /** Per-payload ceiling for one remote stream read; overridable in tests. */
+    private val maxPayloadBytes: Long = ArkSplitLimits.MAX_REMOTE_PAYLOAD_BYTES,
     /** Test seam; production uses the shared HTTPS-only result downloader. */
-    private val downloadLayer: (suspend (String) -> CloudEditResult)? = null
+    private val downloadLayer: (suspend (String, Long) -> CloudEditResult)? = null
 ) : ArkSplitProvider {
 
     private val downloader = CloudImageResultDownloader(
@@ -135,54 +139,70 @@ internal class ArkEditSplitProvider(
         val needsDownload = parsed.layers.any { it.payload is ArkSplitPayload.Remote } ||
             parsed.base.payload is ArkSplitPayload.Remote
         if (needsDownload) onStage(CloudJobStage.DOWNLOADING)
-        // The budget covers every payload, inline or fetched: an all-inline response can carry the
-        // same cumulative volume as one that spreads it over several URLs.
-        var compressedBytes = 0L
-        fun spend(payload: ArkSplitPayload): ArkSplitDefect? {
-            val size = when (payload) {
-                is ArkSplitPayload.Inline -> payload.bytes.size.toLong()
-                is ArkSplitPayload.Remote -> 0L
+        // Every payload — inline base, inline layer, downloaded base, downloaded layer — is counted
+        // exactly once, when its real bytes are in hand. Remote streams are read with
+        // min(per-payload limit, remaining budget), so the first overshoot stops the whole transfer.
+        var remaining = compressedBudgetBytes
+
+        suspend fun admit(descriptor: ArkSplitLayerDescriptor): Resolved {
+            val payload = descriptor.payload
+            val bytes = when (payload) {
+                is ArkSplitPayload.Inline -> payload.bytes
+                is ArkSplitPayload.Remote -> {
+                    if (remaining <= 0L) return Resolved.Budget
+                    val limit = minOf(maxPayloadBytes, remaining)
+                    if (limit <= 0L) return Resolved.Budget
+                    val downloaded = downloadLayer?.invoke(payload.url, limit)
+                        ?: downloader.downloadHttps(payload.url, limit.toIntLimit())
+                    when (downloaded) {
+                        is CloudEditResult.Failure -> return if (downloaded.error is CloudEditError.TooLarge) {
+                            Resolved.Budget
+                        } else {
+                            Resolved.Failed(downloaded.error)
+                        }
+                        is CloudEditResult.Success -> downloaded.imageBytes
+                    }
+                }
             }
-            compressedBytes += size
-            return if (compressedBytes > ArkSplitLimits.TOTAL_COMPRESSED_BYTES_BUDGET) {
-                ArkSplitDefect.COMPRESSED_BUDGET_EXCEEDED
-            } else {
-                null
-            }
+            if (bytes.size.toLong() > remaining) return Resolved.Budget
+            remaining -= bytes.size.toLong()
+            return Resolved.Ok(descriptor.copy(payload = ArkSplitPayload.Inline(bytes)))
         }
-        spend(parsed.base.payload)?.let { defect ->
-            return ArkSplitResult.Failure(budgetError(defect))
-        }
-        val base = when (val resolved = resolvePayload(parsed.base)) {
+
+        val base = when (val resolved = admit(parsed.base)) {
+            is Resolved.Budget -> return budgetFailure()
             is Resolved.Failed -> return ArkSplitResult.Failure(resolved.error)
             is Resolved.Ok -> resolved.layer
         }
         val layers = mutableListOf<ArkSplitLayerDescriptor>()
         for (layer in parsed.layers) {
-            when (val resolved = resolvePayload(layer)) {
+            when (val resolved = admit(layer)) {
+                // Returning here is what keeps every later URL uncontacted once the budget is spent.
+                is Resolved.Budget -> return budgetFailure()
                 is Resolved.Failed -> return ArkSplitResult.Failure(resolved.error)
-                is Resolved.Ok -> {
-                    spend(resolved.layer.payload)?.let { defect ->
-                        return ArkSplitResult.Failure(budgetError(defect))
-                    }
-                    layers += resolved.layer
-                }
+                is Resolved.Ok -> layers += resolved.layer
             }
         }
         return ArkSplitResult.Success(ArkSplitParse.Ok(base, layers))
     }
 
-    private fun budgetError(defect: ArkSplitDefect): CloudEditError =
-        CloudEditError.MalformedResponse("The split response exceeded its transfer budget ($defect)")
+    private fun budgetFailure(): ArkSplitResult = ArkSplitResult.Failure(
+        CloudEditError.MalformedResponse(
+            "The split response exceeded its transfer budget " +
+                "(${ArkSplitDefect.COMPRESSED_BUDGET_EXCEEDED})"
+        )
+    )
 
-    private suspend fun resolvePayload(layer: ArkSplitLayerDescriptor): Resolved {
-        val remote = layer.payload as? ArkSplitPayload.Remote ?: return Resolved.Ok(layer)
-        val downloaded = downloadLayer?.invoke(remote.url) ?: downloader.downloadHttps(remote.url)
-        val bytes = when (downloaded) {
-            is CloudEditResult.Failure -> return Resolved.Failed(downloaded.error)
-            is CloudEditResult.Success -> downloaded.imageBytes
-        }
-        return Resolved.Ok(layer.copy(payload = ArkSplitPayload.Inline(bytes)))
+    /** The network policy takes an `Int`; the per-read limit is already capped at 32 MiB. */
+    private fun Long.toIntLimit(): Int = coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+    private sealed interface Resolved {
+        class Ok(val layer: ArkSplitLayerDescriptor) : Resolved
+
+        class Failed(val error: CloudEditError) : Resolved
+
+        /** The payload was not admitted; no further URL may be contacted. */
+        data object Budget : Resolved
     }
 
     private fun defectError(parsed: ArkSplitParse.Failed): CloudEditError =
@@ -228,12 +248,6 @@ internal class ArkEditSplitProvider(
         }
         headers["Accept"] = "application/json"
         return headers
-    }
-
-    private sealed interface Resolved {
-        class Ok(val layer: ArkSplitLayerDescriptor) : Resolved
-
-        class Failed(val error: CloudEditError) : Resolved
     }
 
     private companion object {
