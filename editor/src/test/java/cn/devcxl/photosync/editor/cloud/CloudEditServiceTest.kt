@@ -74,7 +74,7 @@ class CloudEditServiceTest {
     fun shouldSendSanitizedWholeFrameAndPersistLayer_whenModeIsWholeImage() = runBlocking {
         consent.accept()
         val source = solidBitmap(2400, 1600, Color.BLUE)
-        val provider = RecordingProvider(result = successPng(32, 24))
+        val provider = RecordingProvider(result = successPng(24, 16))
         val service = service(provider)
         val geometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
 
@@ -100,6 +100,52 @@ class CloudEditServiceTest {
         assertEquals(CloudGeometryDigest.digest(geometry), applied.layer.geometryDigest)
         assertNotNull(assets.read(applied.layer.imageRelPath, applied.layer.sha256))
         assertStagingDirectoriesAreEmpty()
+    }
+
+    @Test
+    fun shouldRejectAndNotPersist_whenTheReturnedFrameAspectDiffers() = runBlocking {
+        consent.accept()
+        val source = solidBitmap(2400, 1600, Color.BLUE)
+        // 32 x 24 is 4:3 while the request frame is 3:2.
+        val provider = RecordingProvider(result = successPng(32, 24))
+        val service = service(provider)
+
+        val outcome = service.execute(
+            CloudEditCommand(
+                mode = CloudEditMode.WHOLE_IMAGE,
+                prompt = "make it blue",
+                geometry = GeometryOps(),
+                source = source
+            )
+        ) {}
+
+        assertTrue(outcome is CloudEditOutcome.Failed)
+        assertNull("An incompatible frame must never be persisted", photoDirectory())
+        assertStagingDirectoriesAreEmpty()
+    }
+
+    @Test
+    fun shouldRejectALayeredCommandWithoutASubjectMask_beforeTheProviderSeesIt() = runBlocking {
+        consent.accept()
+        val provider = RecordingProvider()
+        val service = service(provider)
+
+        val outcome = service.execute(
+            CloudEditCommand(
+                mode = CloudEditMode.SUBJECT_BACKGROUND,
+                prompt = "replace the background",
+                geometry = GeometryOps(),
+                source = solidBitmap(64, 48, Color.BLUE)
+            )
+        ) {}
+
+        assertTrue(outcome is CloudEditOutcome.InvalidInput)
+        assertEquals(
+            CloudEditInputIssue.MISSING_SUBJECT_MASK,
+            (outcome as CloudEditOutcome.InvalidInput).issue
+        )
+        assertEquals("no request may leave the device without the required mask", 0, provider.editCalls)
+        assertNull("No layer may be persisted", photoDirectory())
     }
 
     @Test

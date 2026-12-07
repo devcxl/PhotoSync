@@ -252,7 +252,13 @@ internal class EditorPreviewSession(
             (CLOUD_PREVIEW_MAX_EDGE_PX * aspect).roundToInt().coerceAtLeast(1) to
                 CLOUD_PREVIEW_MAX_EDGE_PX
         }
-        return CloudPreviewBlend.prepare(AiAssetStore(filesDir), graph, width, height)
+        return CloudPreviewBlend.prepare(
+            AiAssetStore(filesDir),
+            graph,
+            width,
+            height,
+            sourceAspect = sourceAspect
+        )
     }
 
     /**

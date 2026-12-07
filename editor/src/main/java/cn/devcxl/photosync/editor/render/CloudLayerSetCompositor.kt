@@ -9,6 +9,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
@@ -24,6 +25,9 @@ enum class CloudLayerSetStatus {
 
     /** A role layer exists but the local fixed `SubjectMask` is missing or unreadable. */
     NO_FIXED_MASK,
+
+    /** A role layer is bound to a different fixed-mask asset than the graph now references. */
+    MASK_CHANGED,
 
     /** Every present role layer belongs to a different Pass A framing. */
     GEOMETRY_MISMATCH,
@@ -159,9 +163,18 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
     private val blender = CloudLayerBlender(assets)
 
     /**
+     * @param sourceAspect Width/height ratio of the upright **pre-crop** source, or `null` when the
+     *   caller cannot supply it. A non-identity framing needs it to map the pre-crop mask through
+     *   the same Pass A inverse the frame went through; without it the set is refused instead of
+     *   stretching the mask across the crop.
      * @return A fused layer, or a non-[CloudLayerSetStatus.COMPOSED] status explaining the refusal.
      */
-    fun resolve(graph: EditGraph, width: Int, height: Int): CloudLayerSetComposite {
+    fun resolve(
+        graph: EditGraph,
+        width: Int,
+        height: Int,
+        sourceAspect: Float? = null
+    ): CloudLayerSetComposite {
         val subjectLayer = graph.layerForRole(LayerRole.SUBJECT)
         val backgroundLayer = graph.layerForRole(LayerRole.BACKGROUND)
         if (subjectLayer == null && backgroundLayer == null) {
@@ -170,7 +183,16 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         if (width <= 0 || height <= 0) {
             return CloudLayerSetComposite(CloudLayerSetStatus.ASSET_INVALID)
         }
-        val mask = loadFixedMask(graph, width, height)
+        val maskRef = graph.subject.maskRef.trim()
+        if (maskRef.isEmpty()) return CloudLayerSetComposite(CloudLayerSetStatus.NO_FIXED_MASK)
+        // Every role layer must be bound to the same generation-time fixed mask. A later mask
+        // regeneration changes a layer's meaning without changing its geometry digest, so it must be
+        // refused rather than composed through the new mask.
+        val present = listOfNotNull(subjectLayer, backgroundLayer)
+        if (present.any { it.maskRelPath?.trim() != maskRef }) {
+            return CloudLayerSetComposite(CloudLayerSetStatus.MASK_CHANGED)
+        }
+        val mask = loadFixedMask(graph, maskRef, width, height, sourceAspect)
             ?: return CloudLayerSetComposite(CloudLayerSetStatus.NO_FIXED_MASK)
 
         val subjectLoad = load(subjectLayer, graph, width, height)
@@ -213,18 +235,37 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
     private class PreparedRole(val pixels: CloudLayerPixels?, val status: CloudBlendStatus?)
 
     /**
-     * Reads the content-addressed `SubjectMask` and resamples it to the frame.
+     * Reads the content-addressed `SubjectMask` and maps it into the output frame.
      *
-     * @return The shared coverage, or `null` when the reference is absent, escaping, tampered with
-     *   or not a decodable mask.
+     * For a non-identity Pass A framing the mask is sampled through the same inverse homography the
+     * frame was resampled with, so a crop or rotation does not stretch the pre-crop silhouette.
+     *
+     * @return The shared coverage, or `null` when the reference is absent, escaping, tampered with,
+     *   not a decodable mask, or cannot be mapped because [sourceAspect] is unknown.
      */
-    private fun loadFixedMask(graph: EditGraph, width: Int, height: Int): FloatArray? {
-        val maskRef = graph.subject.maskRef.trim()
-        if (maskRef.isEmpty()) return null
+    private fun loadFixedMask(
+        graph: EditGraph,
+        maskRef: String,
+        width: Int,
+        height: Int,
+        sourceAspect: Float?
+    ): FloatArray? {
         val digest = SubjectMaskCodec.digestFromRef(maskRef) ?: return null
         val payload = assets.read(maskRef, digest) ?: return null
         val subjectMask = SubjectMaskCodec.decode(payload) ?: return null
-        return resample(subjectMask, width, height)
+        if (graph.geometry.isIdentity()) return resample(subjectMask, width, height)
+        val aspect = sourceAspect?.takeIf { it.isFinite() && it > 0.0f } ?: return null
+        val inverse = GeometryMath.buildPassAInverseMatrix(graph.geometry, aspect)
+        val coverage = FloatArray(width * height)
+        for (row in 0 until height) {
+            val v = (row + 0.5f) / height
+            for (column in 0 until width) {
+                val u = (column + 0.5f) / width
+                val source = inverse.map(u, v)
+                coverage[row * width + column] = subjectMask.sample(source.u, source.v)
+            }
+        }
+        return coverage
     }
 
     private fun resample(mask: SubjectMask, width: Int, height: Int): FloatArray {

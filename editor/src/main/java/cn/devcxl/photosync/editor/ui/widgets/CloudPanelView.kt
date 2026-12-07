@@ -22,7 +22,8 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  *
  * @property mode Selected request shape.
  * @property prompt Current prompt text, restored when the panel is rebound.
- * @property target The subject/background layer a new edit is applied to.
+ * @property target The subject/background layer a new edit is applied to; `null` keeps the legacy
+ *   single-layer behaviour.
  * @property hasLayer True when the selected layer already exists.
  * @property opacity Current layer opacity in `0..100`.
  * @property featherPx Blend-mask feather in `0..32` upload pixels for the next local request.
@@ -32,7 +33,7 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 internal data class CloudPanelState(
     val mode: CloudEditMode,
     val prompt: String,
-    val target: LayerTarget,
+    val target: LayerTarget?,
     val hasLayer: Boolean,
     val opacity: Int,
     val featherPx: Int,
@@ -47,7 +48,7 @@ internal interface CloudPanelListener {
     fun onCloudModeSelected(mode: CloudEditMode)
 
     /** The user switched the subject/background layer a new edit targets. */
-    fun onCloudTargetSelected(target: LayerTarget)
+    fun onCloudTargetSelected(target: LayerTarget?)
 
     /** The prompt text changed. */
     fun onCloudPromptChanged(text: String)
@@ -86,7 +87,7 @@ internal class CloudPanelView @JvmOverloads constructor(
     var listener: CloudPanelListener? = null
 
     private val modeChips = linkedMapOf<CloudEditMode, TextView>()
-    private val targetChips = linkedMapOf<LayerTarget, TextView>()
+    private val targetChips = linkedMapOf<LayerTarget?, TextView>()
     private val promptInput: EditText
     private val modeRow: LinearLayout
     private val targetRow: LinearLayout
@@ -177,6 +178,7 @@ internal class CloudPanelView @JvmOverloads constructor(
 
     private fun buildTargetChips() {
         val labels = listOf(
+            (null as LayerTarget?) to R.string.editor_cloud_target_legacy,
             LayerTarget.SUBJECT to R.string.editor_cloud_target_subject,
             LayerTarget.BACKGROUND to R.string.editor_cloud_target_background
         )

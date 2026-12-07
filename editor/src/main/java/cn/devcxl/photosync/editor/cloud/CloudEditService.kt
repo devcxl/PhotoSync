@@ -3,6 +3,8 @@ package cn.devcxl.photosync.editor.cloud
 import java.io.File
 import java.util.UUID
 
+import kotlin.math.abs
+
 import android.content.Context
 import android.graphics.Bitmap
 
@@ -229,6 +231,18 @@ class CloudEditService internal constructor(
     ): CloudEditOutcome {
         val decoded = codec.decodeImage(imageBytes)
             ?: return CloudEditOutcome.Failed(CloudEditError.MalformedResponse(null))
+        if (!aspectsMatch(command.source, decoded)) {
+            // A returned frame of another aspect would be stretched by the renderer; it must never be
+            // persisted or reported as a successful edit.
+            Timber.w("Cloud result rejected: returned frame aspect does not match the request")
+            decoded.recycle()
+            return CloudEditOutcome.Failed(
+                CloudEditError.Invalid(
+                    CloudEditIssue.GENERIC,
+                    "returned image aspect does not match the request"
+                )
+            )
+        }
         return try {
             val png = codec.encodePng(decoded)
                 ?: return CloudEditOutcome.Failed(CloudEditError.Unknown(null))
@@ -263,6 +277,15 @@ class CloudEditService internal constructor(
         CloudProviderKind.COMFY_UI -> "comfyui"
     }
 
+    /** True when the returned frame keeps the request's aspect within [MAX_ASPECT_DRIFT]. */
+    private fun aspectsMatch(source: Bitmap, result: Bitmap): Boolean {
+        val sourceAspect = source.width.toFloat() / source.height.toFloat()
+        val resultAspect = result.width.toFloat() / result.height.toFloat()
+        if (!sourceAspect.isFinite() || !resultAspect.isFinite()) return false
+        if (sourceAspect <= 0.0f || resultAspect <= 0.0f) return false
+        return abs(sourceAspect - resultAspect) / sourceAspect <= MAX_ASPECT_DRIFT
+    }
+
     private sealed interface Staging {
         class Ready(val edit: StagedEdit) : Staging
         class Rejected(val outcome: CloudEditOutcome) : Staging
@@ -280,5 +303,8 @@ class CloudEditService internal constructor(
 
         /** A freshly generated layer is fully applied; the user may lower it with the slider. */
         const val DEFAULT_OPACITY = 100
+
+        /** Relative aspect drift tolerated between the request frame and the returned image. */
+        const val MAX_ASPECT_DRIFT = 0.02f
     }
 }

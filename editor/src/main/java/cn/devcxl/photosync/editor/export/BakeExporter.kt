@@ -191,7 +191,7 @@ class BakeExporter(
                 graphCurve = graph.color.curve,
                 lut = loadLut(graph)
             )
-            stageCloudLayer(chain, graph, outSize)
+            stageCloudLayer(chain, graph, outSize, source)
             stageSkyLayer(chain, graph, request, outSize)
             val maxWarpUv = maxAbsWarpUv(portrait.warpField)
             val frame = BakeFrameFactory.create(graph, source, outSize.first, outSize.second, maxWarpUv)
@@ -334,12 +334,22 @@ class BakeExporter(
      * cost 200MB of GL memory for pixels a cloud endpoint never returns at that resolution. The
      * band UV mapping is normalized, so the GL bilinear filter upscales without a seam.
      */
-    private fun stageCloudLayer(chain: BakePassChain, graph: EditGraph, outSize: Pair<Int, Int>) {
+    private fun stageCloudLayer(
+        chain: BakePassChain,
+        graph: EditGraph,
+        outSize: Pair<Int, Int>,
+        source: BakeSourceTextures
+    ) {
         val (width, height) = cloudTextureSize(outSize.first, outSize.second)
         val assets = AiAssetStore(filesDir)
         if (graph.hasRoleLayers()) {
             // Preview and export fuse the same two roles through the same fixed mask.
-            val composite = CloudLayerSetResolver(assets).resolve(graph, width, height)
+            val composite = CloudLayerSetResolver(assets).resolve(
+                graph,
+                width,
+                height,
+                sourceAspect = source.width.toFloat() / source.height.toFloat()
+            )
             val pixels = composite.pixels
             if (pixels == null) {
                 Timber.w("Bake skips the cloud layer set: %s", composite.status)

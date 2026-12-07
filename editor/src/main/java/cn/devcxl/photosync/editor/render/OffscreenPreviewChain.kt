@@ -236,7 +236,13 @@ internal class OffscreenPreviewChain(
         request: OffscreenPreviewRequest,
         width: Int,
         height: Int
-    ): CloudLayerPixels? = CloudPreviewBlend.prepare(request.cloudAssets, graph, width, height)
+    ): CloudLayerPixels? = CloudPreviewBlend.prepare(
+        request.cloudAssets,
+        graph,
+        width,
+        height,
+        sourceAspect = request.source.width.toFloat() / request.source.height.toFloat()
+    )
 
     private fun checkpoint(guard: PreviewRenderGuard): Boolean {
         if (guard.isStillValid()) return true

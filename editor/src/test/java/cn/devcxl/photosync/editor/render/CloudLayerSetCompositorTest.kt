@@ -24,6 +24,7 @@ import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
+import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.GeometryOps
 import cn.devcxl.photosync.editor.domain.LayerRole
@@ -155,11 +156,12 @@ class CloudLayerSetCompositorTest {
 
     @Test
     fun shouldFuseBothRolesThroughTheSharedMask_whenAssetsAndMaskAreValid() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
         val graph = EditGraph(
-            subject = SubjectOps(maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))),
+            subject = SubjectOps(maskRef = maskRef),
             cloudLayers = listOf(
-                writeLayer(LayerRole.BACKGROUND, SOLID_RED),
-                writeLayer(LayerRole.SUBJECT, SOLID_GREEN)
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef),
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef)
             )
         )
 
@@ -178,7 +180,7 @@ class CloudLayerSetCompositorTest {
     @Test
     fun shouldRefuseTheRoleSet_whenTheFixedSubjectMaskIsMissing() {
         val graph = EditGraph(
-            cloudLayers = listOf(writeLayer(LayerRole.BACKGROUND, SOLID_RED))
+            cloudLayers = listOf(writeLayer(LayerRole.BACKGROUND, SOLID_RED, MISSING_MASK_REF))
         )
 
         val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
@@ -188,11 +190,31 @@ class CloudLayerSetCompositorTest {
     }
 
     @Test
+    fun shouldRefuseTheSet_whenACommittedLayerWasBoundToAnotherMask() {
+        val currentMask = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        val staleMask = writeMask(floatArrayOf(1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = currentMask),
+            cloudLayers = listOf(writeLayer(LayerRole.BACKGROUND, SOLID_RED, staleMask))
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertEquals(
+            "a layer generated for another mask must not be composed through the new one",
+            CloudLayerSetStatus.MASK_CHANGED,
+            result.status
+        )
+        assertNull(result.pixels)
+    }
+
+    @Test
     fun shouldRefuseATamperedRoleLayer_whenItsAssetFailsVerification() {
-        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED)
+        val maskRef = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
         File(filesDir, background.imageRelPath).writeBytes(byteArrayOf(1, 2, 3))
         val graph = EditGraph(
-            subject = SubjectOps(maskRef = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))),
+            subject = SubjectOps(maskRef = maskRef),
             cloudLayers = listOf(background)
         )
 
@@ -204,10 +226,11 @@ class CloudLayerSetCompositorTest {
 
     @Test
     fun shouldRefuseTheSet_whenEveryRoleLayerBelongsToAnotherFraming() {
-        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED)
+        val maskRef = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
             .copy(geometryDigest = CloudGeometryDigest.digest(GeometryOps(crop = CROPPED)))
         val graph = EditGraph(
-            subject = SubjectOps(maskRef = writeMask(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))),
+            subject = SubjectOps(maskRef = maskRef),
             cloudLayers = listOf(background)
         )
 
@@ -219,11 +242,12 @@ class CloudLayerSetCompositorTest {
 
     @Test
     fun shouldKeepTheMatchingRole_whenTheOtherRoleBelongsToAnotherFraming() {
-        val subject = writeLayer(LayerRole.SUBJECT, SOLID_GREEN)
-        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED)
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val subject = writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef)
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
             .copy(geometryDigest = CloudGeometryDigest.digest(GeometryOps(crop = CROPPED)))
         val graph = EditGraph(
-            subject = SubjectOps(maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))),
+            subject = SubjectOps(maskRef = maskRef),
             cloudLayers = listOf(subject, background)
         )
 
@@ -233,16 +257,55 @@ class CloudLayerSetCompositorTest {
         assertEquals(setOf(LayerRole.SUBJECT), result.appliedRoles)
     }
 
-    private fun writeMask(coverage: FloatArray): String {
-        val mask = SubjectMask(WIDTH, HEIGHT, coverage)
+    @Test
+    fun shouldMapTheFixedMaskThroughTheCrop_whenTheFramingIsNotIdentity() {
+        // 4 px wide mask: left half subject, right half background. Cropping to the right half must
+        // yield all-background coverage; a blind stretch would still expose the left half as subject.
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f), width = 4, height = 1)
+        val cropGeometry = GeometryOps(crop = CropRect(0.75f, 0f, 1f, 1f))
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef, width = 4, height = 1)
+            .copy(geometryDigest = CloudGeometryDigest.digest(cropGeometry))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            geometry = cropGeometry,
+            cloudLayers = listOf(background)
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(
+            graph = graph,
+            width = 2,
+            height = 1,
+            sourceAspect = 4.0f
+        )
+
+        assertTrue(result.isComposed)
+        val composed = checkNotNull(result.pixels)
+        // The cropped region is entirely background, so the background role is fully applied.
+        assertEquals(255, Color.alpha(composed.argb[0]))
+        assertEquals(255, Color.alpha(composed.argb[1]))
+    }
+
+    private fun writeMask(
+        coverage: FloatArray,
+        width: Int = WIDTH,
+        height: Int = HEIGHT
+    ): String {
+        val mask = SubjectMask(width, height, coverage)
         val bytes = checkNotNull(SubjectMaskCodec.encode(mask))
         return checkNotNull(assets.write(PHOTO_ID, AiAssetKind.SUBJECT_MASK, bytes)).relativePath
     }
 
-    private fun writeLayer(role: LayerRole, color: Int): CloudEditLayerRef {
-        val ref = checkNotNull(assets.write(PHOTO_ID, AiAssetKind.CLOUD_LAYER, pngBytes(color)))
+    private fun writeLayer(
+        role: LayerRole,
+        color: Int,
+        maskRef: String,
+        width: Int = WIDTH,
+        height: Int = HEIGHT
+    ): CloudEditLayerRef {
+        val ref = checkNotNull(assets.write(PHOTO_ID, AiAssetKind.CLOUD_LAYER, pngBytes(color, width, height)))
         return CloudEditLayerRef(
             imageRelPath = ref.relativePath,
+            maskRelPath = maskRef,
             sha256 = ref.sha256,
             opacity = 100,
             geometryDigest = CloudGeometryDigest.digest(GeometryOps()),
@@ -256,8 +319,8 @@ class CloudLayerSetCompositorTest {
         return CloudLayerPixels(WIDTH, HEIGHT, argb, coverage = null, opacity = opacity)
     }
 
-    private fun pngBytes(color: Int): ByteArray {
-        val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+    private fun pngBytes(color: Int, width: Int = WIDTH, height: Int = HEIGHT): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(color)
         val output = ByteArrayOutputStream()
         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
@@ -284,6 +347,7 @@ class CloudLayerSetCompositorTest {
 
         val SOLID_RED: Int = Color.rgb(220, 30, 30)
         val SOLID_GREEN: Int = Color.rgb(30, 200, 60)
+        val MISSING_MASK_REF = "edits/21/subject_mask_${"f".repeat(64)}.png"
         val BASE_FRAME: IntArray = IntArray(WIDTH * HEIGHT) { index ->
             Color.rgb(20 + index * 3, 40 + index * 5, 60 + index * 7)
         }
