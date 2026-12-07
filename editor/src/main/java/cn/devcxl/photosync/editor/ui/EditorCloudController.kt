@@ -12,6 +12,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudConsentStore
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
+import cn.devcxl.photosync.editor.cloud.CloudEditConfirmations
 import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
 import cn.devcxl.photosync.editor.cloud.CloudEditInputIssue
@@ -85,7 +86,7 @@ internal class EditorCloudController(
      *   main thread does not read it again here.
      */
     fun refresh(enabled: Boolean = providers.isCloudEnabled()) {
-        if (!enabled) {
+        if (!enabled || providers.activeProfile() == null) {
             cancel()
             panel.setCloudPanelVisible(false)
             return
@@ -140,11 +141,33 @@ internal class EditorCloudController(
             host.showToast(R.string.editor_cloud_prompt_required)
             return
         }
+        val target = commandFactory.modelTarget()
+        if (target != null && !target.capabilityKnown) {
+            // A model that never declared a capability may be stored and picked, but never used.
+            host.showToast(R.string.editor_cloud_model_capability_unknown)
+            return
+        }
         if (!consent.isAccepted()) {
             host.showConsentDialog(::startGeneration)
             return
         }
         startGeneration()
+    }
+
+    override fun onCloudModelPickerRequested() {
+        if (!providers.isCloudEnabled()) {
+            refresh()
+            return
+        }
+        val options = providers.allModelTargets()
+        if (options.isEmpty()) {
+            host.showToast(R.string.editor_cloud_model_none)
+            return
+        }
+        host.showCloudModelPicker(options, commandFactory.modelTarget()) { picked ->
+            providers.selectModelForSession(picked.profileId, picked.modelId)
+            refresh()
+        }
     }
 
     override fun onCloudOpacityChanged(opacity: Int) {
@@ -172,14 +195,28 @@ internal class EditorCloudController(
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building the
-            // command must never block the drawer.
+            // command must never block the drawer and stages no upload yet.
             val command = withContext(frameDispatcher) {
                 commandFactory.build(mode, prompt, featherPx.toFloat())
             }
+            host.hideProgress()
             if (command == null) {
-                host.hideProgress()
                 return@launch
             }
+            // Nothing leaves the device before this sheet is confirmed: it names the endpoint, the
+            // model, the sanitized inputs and the request count of exactly this request.
+            host.showCloudSendConfirmation(
+                CloudEditConfirmations.of(command, command.modelTarget)
+            ) {
+                execute(command)
+            }
+        }
+    }
+
+    private fun execute(command: CloudEditCommand) {
+        job?.cancel()
+        job = scope.launch {
+            host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             val outcome = try {
                 executor.execute(command) { stage ->
                     // A provider may report from its own worker thread; the launch keeps the update
@@ -234,6 +271,7 @@ internal class EditorCloudController(
 
     private fun currentState(): CloudPanelState {
         val layer = undoController.currentGraph.cloudLayer
+        val target = commandFactory.modelTarget()
         return CloudPanelState(
             mode = mode,
             prompt = prompt,
@@ -243,7 +281,10 @@ internal class EditorCloudController(
             supportsMask = mode != CloudEditMode.WHOLE_IMAGE &&
                 commandFactory.maskMode() != CloudMaskMode.NONE,
             softMaskWarning = mode != CloudEditMode.WHOLE_IMAGE &&
-                commandFactory.maskMode() == CloudMaskMode.SOFT
+                commandFactory.maskMode() == CloudMaskMode.SOFT,
+            modelLabel = target?.let { it.modelName.ifBlank { it.displayName } },
+            modelCapabilityUnknown = target != null && !target.capabilityKnown,
+            modelPickerAvailable = providers.allModelTargets().size > 1
         )
     }
 
@@ -266,6 +307,7 @@ internal class EditorCloudController(
         CloudEditInputIssue.MISSING_SUBJECT_MASK -> R.string.editor_cloud_subject_mask_missing
         CloudEditInputIssue.BLANK_PROMPT -> R.string.editor_cloud_prompt_required
         CloudEditInputIssue.MASK_NOT_SUPPORTED -> R.string.editor_cloud_mask_unsupported
+        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY -> R.string.editor_cloud_model_capability_unknown
     }
 
     private companion object {

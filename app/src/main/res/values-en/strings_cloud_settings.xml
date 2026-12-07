@@ -54,6 +54,63 @@
     <string name="cloud_background">Use background polling (Gemini)</string>
     <string name="cloud_background_desc">More robust for long jobs; a timed-out submit is never retried automatically, so it cannot double-bill.</string>
 
+    <!-- Model list -->
+    <string name="cloud_models_title">Models</string>
+    <string name="cloud_models_hint">One provider can hold several models. Each model declares its own capability, so switching models never means retyping the endpoint or the secret.</string>
+    <string name="cloud_model_add">Add model</string>
+    <string name="cloud_models_empty">This provider has no models yet.</string>
+    <string name="cloud_model_active">Default</string>
+    <string name="cloud_model_default">Make default</string>
+    <string name="cloud_model_edit">Edit</string>
+    <string name="cloud_model_delete">Delete</string>
+    <string name="cloud_model_capability_summary">Tasks: %1$s · Mask: %2$s · Max long edge: %3$s</string>
+    <string name="cloud_model_capability_io">Input: %1$s → Output: %2$s · Max size: %3$s</string>
+    <string name="cloud_model_capability_transparent">Output may carry transparency</string>
+    <string name="cloud_model_capability_safety">Safety: %1$s</string>
+    <string name="cloud_model_capability_workflow">Workflow: %1$s</string>
+    <string name="cloud_model_limit_bytes">%1$d bytes</string>
+    <string name="cloud_model_capability_unknown">Capability unknown (stored, never auto-selected, never sent when picked by hand)</string>
+    <string name="cloud_model_limit_edge">%1$d px</string>
+    <string name="cloud_model_limit_none">not declared</string>
+    <string name="cloud_model_task_whole">whole image</string>
+    <string name="cloud_model_task_painted">painted</string>
+    <string name="cloud_model_task_background">background</string>
+    <string name="cloud_model_task_none">not declared</string>
+    <string name="cloud_model_join">, </string>
+    <string name="cloud_model_mask_hard">hard mask</string>
+    <string name="cloud_model_mask_soft">soft semantics</string>
+    <string name="cloud_model_mask_none">no mask</string>
+    <string name="cloud_model_dialog_add_title">Add model</string>
+    <string name="cloud_model_dialog_edit_title">Edit model</string>
+    <string name="cloud_model_field_display_name">Display name</string>
+    <string name="cloud_model_field_model_name">Model identifier (the provider\'s model field)</string>
+    <string name="cloud_model_field_unknown">Capability unknown (stored, but never used for a task)</string>
+    <string name="cloud_model_field_tasks">Tasks it may run</string>
+    <string name="cloud_model_field_mask">Mask semantics</string>
+    <string name="cloud_model_field_max_edge">Max input long edge (px, optional)</string>
+    <string name="cloud_model_field_max_bytes">Max input bytes (optional)</string>
+    <string name="cloud_model_field_input_formats">Input shapes (comma-separated MIME)</string>
+    <string name="cloud_model_field_output_formats">Output shapes (comma-separated MIME)</string>
+    <string name="cloud_model_field_transparent">Output may carry transparency</string>
+    <string name="cloud_model_field_safety">Safety requirement (optional)</string>
+    <string name="cloud_model_field_workflow">Workflow requirement (optional)</string>
+    <string name="cloud_model_save">Save model</string>
+    <string name="cloud_model_validation_name">Enter the model display name</string>
+    <string name="cloud_model_validation_model_id">Enter the model identifier</string>
+    <string name="cloud_model_validation_tasks">Pick at least one task for a declared capability</string>
+    <string name="cloud_model_validation_max_edge">The long-edge limit must be a positive pixel count</string>
+    <string name="cloud_model_validation_max_bytes">The size limit must be a whole number of bytes</string>
+    <string name="cloud_model_saved">Model saved</string>
+    <string name="cloud_model_deleted">Model deleted</string>
+    <string name="cloud_model_delete_title">Delete model</string>
+    <string name="cloud_model_delete_message">Delete “%1$s”? Every provider keeps at least one model.</string>
+    <string name="cloud_model_draft_hint">Save the profile first, then add models to it.</string>
+    <string-array name="cloud_model_mask_modes">
+        <item>@string/cloud_model_mask_hard</item>
+        <item>@string/cloud_model_mask_soft</item>
+        <item>@string/cloud_model_mask_none</item>
+    </string-array>
+
     <!-- Actions and status -->
     <string name="cloud_test_connection">Test connection</string>
     <string name="cloud_save">Save profile</string>

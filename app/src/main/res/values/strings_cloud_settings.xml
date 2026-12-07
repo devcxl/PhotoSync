@@ -54,6 +54,63 @@
     <string name="cloud_background">使用 background 异步轮询（Gemini）</string>
     <string name="cloud_background_desc">长任务更稳；提交超时不会自动重试，避免重复计费。</string>
 
+    <!-- Model list -->
+    <string name="cloud_models_title">模型清单</string>
+    <string name="cloud_models_hint">同一服务下可保存多个模型；每个模型单独声明能力，换模型不必重填端点或密钥。</string>
+    <string name="cloud_model_add">新增模型</string>
+    <string name="cloud_models_empty">该服务下还没有模型。</string>
+    <string name="cloud_model_active">默认</string>
+    <string name="cloud_model_default">设为默认</string>
+    <string name="cloud_model_edit">编辑</string>
+    <string name="cloud_model_delete">删除</string>
+    <string name="cloud_model_capability_summary">任务：%1$s · 掩码：%2$s · 长边上限：%3$s</string>
+    <string name="cloud_model_capability_io">输入：%1$s → 输出：%2$s · 大小上限：%3$s</string>
+    <string name="cloud_model_capability_transparent">输出可带透明通道</string>
+    <string name="cloud_model_capability_safety">安全要求：%1$s</string>
+    <string name="cloud_model_capability_workflow">工作流要求：%1$s</string>
+    <string name="cloud_model_limit_bytes">%1$d 字节</string>
+    <string name="cloud_model_capability_unknown">能力未知（可保存，不参与自动选择；手动选中时不会发送）</string>
+    <string name="cloud_model_limit_edge">%1$d px</string>
+    <string name="cloud_model_limit_none">未声明</string>
+    <string name="cloud_model_task_whole">整图</string>
+    <string name="cloud_model_task_painted">涂抹</string>
+    <string name="cloud_model_task_background">换背景</string>
+    <string name="cloud_model_task_none">未声明</string>
+    <string name="cloud_model_join">、</string>
+    <string name="cloud_model_mask_hard">硬蒙版</string>
+    <string name="cloud_model_mask_soft">软语义</string>
+    <string name="cloud_model_mask_none">无蒙版</string>
+    <string name="cloud_model_dialog_add_title">新增模型</string>
+    <string name="cloud_model_dialog_edit_title">编辑模型</string>
+    <string name="cloud_model_field_display_name">显示名称</string>
+    <string name="cloud_model_field_model_name">模型标识（发给端点的 model 字段）</string>
+    <string name="cloud_model_field_unknown">能力未知（可保存，但不得用于任务）</string>
+    <string name="cloud_model_field_tasks">可执行任务</string>
+    <string name="cloud_model_field_mask">掩码语义</string>
+    <string name="cloud_model_field_max_edge">输入长边上限（px，可留空）</string>
+    <string name="cloud_model_field_max_bytes">输入大小上限（字节，可留空）</string>
+    <string name="cloud_model_field_input_formats">输入形态（逗号分隔 MIME）</string>
+    <string name="cloud_model_field_output_formats">输出形态（逗号分隔 MIME）</string>
+    <string name="cloud_model_field_transparent">输出可带透明通道</string>
+    <string name="cloud_model_field_safety">安全要求（可留空）</string>
+    <string name="cloud_model_field_workflow">工作流要求（可留空）</string>
+    <string name="cloud_model_save">保存模型</string>
+    <string name="cloud_model_validation_name">请填写模型显示名称</string>
+    <string name="cloud_model_validation_model_id">请填写模型标识</string>
+    <string name="cloud_model_validation_tasks">已声明能力时至少选择一个任务</string>
+    <string name="cloud_model_validation_max_edge">长边上限必须是正整数像素</string>
+    <string name="cloud_model_validation_max_bytes">大小上限必须是整数字节数</string>
+    <string name="cloud_model_saved">模型已保存</string>
+    <string name="cloud_model_deleted">模型已删除</string>
+    <string name="cloud_model_delete_title">删除模型</string>
+    <string name="cloud_model_delete_message">确定删除「%1$s」吗？每个服务至少保留一个模型。</string>
+    <string name="cloud_model_draft_hint">先保存配置，再为它添加模型。</string>
+    <string-array name="cloud_model_mask_modes">
+        <item>@string/cloud_model_mask_hard</item>
+        <item>@string/cloud_model_mask_soft</item>
+        <item>@string/cloud_model_mask_none</item>
+    </string-array>
+
     <!-- Actions and status -->
     <string name="cloud_test_connection">连通性测试</string>
     <string name="cloud_save">保存配置</string>

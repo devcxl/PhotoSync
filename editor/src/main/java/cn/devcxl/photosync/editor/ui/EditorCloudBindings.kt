@@ -7,7 +7,9 @@ import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 
 import cn.devcxl.photosync.editor.cloud.CloudConsentStore
+import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
 import cn.devcxl.photosync.editor.cloud.CloudEditService
+import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.cloud.ConfigStoreCloudProviderSource
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -89,6 +91,21 @@ internal class EditorCloudHostBridge(
             onConsentAccepted()
             onAccepted()
         }
+    }
+
+    override fun showCloudSendConfirmation(
+        confirmation: CloudEditConfirmation,
+        onConfirm: () -> Unit
+    ) {
+        CloudDialogs.showSendConfirmation(context, confirmation, onConfirm)
+    }
+
+    override fun showCloudModelPicker(
+        options: List<CloudModelTarget>,
+        current: CloudModelTarget?,
+        onPick: (CloudModelTarget) -> Unit
+    ) {
+        CloudModelPickerDialog.show(context, options, current, onPick)
     }
 
     override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) {
