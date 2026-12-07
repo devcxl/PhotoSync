@@ -272,6 +272,7 @@ class CloudEditService internal constructor(
         CloudProviderKind.OPENAI_COMPATIBLE -> "openai"
         CloudProviderKind.GEMINI -> "gemini"
         CloudProviderKind.COMFY_UI -> "comfyui"
+        CloudProviderKind.ARK -> "ark"
     }
 
     private sealed interface Staging {

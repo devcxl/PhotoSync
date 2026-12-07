@@ -33,7 +33,10 @@ enum class CloudProviderKind {
     GEMINI,
 
     /** A self-hosted ComfyUI server driven through its raw HTTP routes. */
-    COMFY_UI
+    COMFY_UI,
+
+    /** The Volcengine Ark image API (`/api/v3/images/generations`); JSON body, no mask input. */
+    ARK
 }
 
 /**

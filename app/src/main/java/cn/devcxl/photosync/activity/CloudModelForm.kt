@@ -49,7 +49,10 @@ internal enum class CloudModelFormError {
 internal object CloudModelForm {
 
     /** Values of an empty dialog, or of [model] when editing. */
-    fun valuesOf(model: CloudModel?): CloudModelFormValues = CloudModelFormValues(
+    fun valuesOf(
+        model: CloudModel?,
+        kind: CloudProviderKind? = null
+    ): CloudModelFormValues = CloudModelFormValues(
         modelId = model?.modelId.orEmpty(),
         displayName = model?.displayName.orEmpty(),
         modelName = model?.modelName.orEmpty(),
@@ -58,7 +61,7 @@ internal object CloudModelForm {
         supportsPaintedMask = model?.capability?.supports(CloudModelTask.PAINTED_MASK_EDIT) ?: true,
         supportsBackgroundReplace =
         model?.capability?.supports(CloudModelTask.BACKGROUND_REPLACE) ?: true,
-        maskMode = model?.capability?.maskMode ?: CloudMaskMode.HARD,
+        maskMode = model?.capability?.maskMode ?: defaultMaskMode(kind),
         maxLongEdgePx = model?.capability?.maxLongEdgePx?.toString().orEmpty(),
         maxUploadBytes = model?.capability?.maxUploadBytes?.toString().orEmpty(),
         inputFormats = model?.capability?.inputFormats.orEmpty().sorted().joinToString(", "),
@@ -67,6 +70,10 @@ internal object CloudModelForm {
         safetyRequirement = model?.capability?.safetyRequirement.orEmpty(),
         workflowRequirement = model?.capability?.workflowRequirement.orEmpty()
     )
+
+    /** Mask semantics a brand-new entry of [kind] may honestly claim. */
+    private fun defaultMaskMode(kind: CloudProviderKind?): CloudMaskMode =
+        if (kind == CloudProviderKind.ARK) CloudMaskMode.SOFT else CloudMaskMode.HARD
 
     /** Builds the persistable model; [CloudModelFormValues.capabilityUnknown] keeps it undeclared. */
     fun toModel(values: CloudModelFormValues): CloudModel = CloudModel(

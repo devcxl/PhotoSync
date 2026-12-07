@@ -6,7 +6,7 @@
     <string name="cloud_master_title">启用云端生成式增强（BYOK）</string>
     <string name="cloud_master_desc">默认关闭。开启后，只有你主动发起的编辑才会把经过 EXIF 清洗的图片发送到你自行配置的端点；密钥仅加密保存在本机 AndroidKeyStore 中。</string>
     <string name="cloud_master_off_hint">云端功能已关闭：在你开启总开关之前，应用不会向任何外部端点发起请求。</string>
-    <string name="cloud_intro">纯 BYOK，应用不提供任何官方后端。请填写你自己的 OpenAI 兼容网关、Gemini 或自建 ComfyUI 地址。</string>
+    <string name="cloud_intro">纯 BYOK，应用不提供任何官方后端。请填写你自己的 OpenAI 兼容网关、Gemini、火山方舟或自建 ComfyUI 地址。</string>
 
     <!-- Profile list -->
     <string name="cloud_profiles_title">服务配置</string>
@@ -17,10 +17,12 @@
     <string name="cloud_kind_openai">OpenAI 兼容</string>
     <string name="cloud_kind_gemini">Gemini Interactions</string>
     <string name="cloud_kind_comfy">ComfyUI（自建）</string>
+    <string name="cloud_kind_ark">火山方舟（Seedream）</string>
     <string-array name="cloud_provider_kinds">
         <item>@string/cloud_kind_openai</item>
         <item>@string/cloud_kind_gemini</item>
         <item>@string/cloud_kind_comfy</item>
+        <item>@string/cloud_kind_ark</item>
     </string-array>
 
     <!-- Form -->
@@ -28,9 +30,9 @@
     <string name="cloud_field_name">名称</string>
     <string name="cloud_field_kind">提供商</string>
     <string name="cloud_field_base_url">Base URL</string>
-    <string name="cloud_base_url_hint">网关根地址（不含 /v1）：https://… 或已允许的局域网 http://192.168.x.x:8188</string>
+    <string name="cloud_base_url_hint">网关根地址（不含版本路径）：https://… 或已允许的局域网 http://192.168.x.x:8188；火山方舟填 https://ark.cn-beijing.volces.com（不含 /api/v3）</string>
     <string name="cloud_field_model">模型名</string>
-    <string name="cloud_model_hint">填写你的网关实际支持的模型名（不会硬编码任何已退役模型）</string>
+    <string name="cloud_model_hint">填写你的网关实际支持的模型名（不会硬编码任何已退役模型）；火山方舟填方舟控制台复制的模型 ID</string>
     <string name="cloud_field_api_key">API Key / 令牌</string>
     <string name="cloud_api_key_hint_saved">已保存：%1$s（留空保持不变）</string>
     <string name="cloud_api_key_hint_empty">输入密钥，仅加密保存在本机</string>

@@ -9,8 +9,8 @@
     <string name="editor_cloud_mode_background">反选主体换背景</string>
     <string name="editor_cloud_prompt_hint">例：把外套换成深蓝色风衣，保持现场光影</string>
     <string name="editor_cloud_generate">生成</string>
-    <string name="editor_cloud_soft_mask_warning">当前 Gemini 引擎不保证严格像素边界</string>
-    <string name="editor_cloud_provider_hint">支持 OpenAI / Gemini / 自建 ComfyUI，结果落为可继续调色的中置图层。</string>
+    <string name="editor_cloud_soft_mask_warning">当前模型无二值蒙版，仅按提示词语义定位，不保证严格像素边界</string>
+    <string name="editor_cloud_provider_hint">支持 OpenAI / Gemini / 火山方舟 / 自建 ComfyUI，结果落为可继续调色的中置图层。</string>
     <string name="editor_cloud_opacity_label">图层不透明</string>
     <string name="editor_cloud_opacity_value">%1$d%%</string>
     <string name="editor_cloud_feather_label">蒙版羽化</string>
@@ -42,7 +42,7 @@
 
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">首次使用云端生成式编辑</string>
-    <string name="editor_cloud_consent_message">照片将在剥离全部 EXIF / GPS 元数据并缩至长边不超过 2048 px 后，直接发往你自行配置的 BYOK 端点（OpenAI / Gemini / 自建 ComfyUI）。PhotoSync 不经手、不存储你的照片或 API Key；请求可能产生端点提供方的费用。</string>
+    <string name="editor_cloud_consent_message">照片将在剥离全部 EXIF / GPS 元数据并缩至长边不超过 2048 px 后，直接发往你自行配置的 BYOK 端点（OpenAI / Gemini / 火山方舟 / 自建 ComfyUI）。PhotoSync 不经手、不存储你的照片或 API Key；请求可能产生端点提供方的费用。</string>
     <string name="editor_cloud_consent_accept">我已了解，继续发送</string>
     <string name="editor_cloud_consent_cancel">取消</string>
 

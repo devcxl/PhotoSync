@@ -17,7 +17,21 @@ object CloudEditProviderFactory {
             CloudProviderKind.OPENAI_COMPATIBLE -> openAi(profile, credential, policy)
             CloudProviderKind.GEMINI -> gemini(profile, credential, policy)
             CloudProviderKind.COMFY_UI -> comfyUi(profile, credential, policy)
+            CloudProviderKind.ARK -> ark(profile, credential, policy)
         }
+    }
+
+    private fun ark(
+        profile: CloudProviderProfile,
+        credential: ByokCredential,
+        policy: CloudNetworkPolicy
+    ): Result<CloudEditProvider> {
+        if (profile.model.isBlank()) {
+            return Result.failure(IllegalArgumentException("A model name is required"))
+        }
+        return Result.success(
+            ArkEditProvider(profile.baseUrl, profile.model, credential, policy)
+        )
     }
 
     private fun openAi(

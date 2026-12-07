@@ -262,6 +262,10 @@ object CloudModelCatalog {
                     CloudMaskMode.NONE
                 }
             )
+            CloudProviderKind.ARK -> CloudModelCapability(
+                tasks = allTasks,
+                maskMode = CloudMaskMode.SOFT
+            )
         }
     }
 }
