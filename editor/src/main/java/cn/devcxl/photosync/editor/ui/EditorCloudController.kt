@@ -54,6 +54,9 @@ import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
  *    removal controls.
  * 5. A Pass A geometry change with a mismatching digest opens the non-destructive conflict sheet:
  *    remove the layer and apply the new framing, or abandon the geometry change.
+ * 6. Cancel/exit invalidates the generation serial first, so a consent or confirmation sheet (and a
+ *    provider completion) that arrives afterwards can neither send nor commit; the Ark split entry is
+ *    cancelled with this controller.
  *
  * The panel, progress bar and dialogs are abstracted behind [EditorCloudHost] and [CloudPanelPort], so the
  * state machine is unit-testable with no Activity, no network and no real dialog.
@@ -107,6 +110,17 @@ internal class EditorCloudController(
     private var job: Job? = null
     private var problemJob: Job? = null
     private var lastProblem: CloudLayerProblem? = null
+
+    /**
+     * Serial of the latest user-initiated send.
+     *
+     * Dialog callbacks (consent, pre-send confirmation) and provider completions capture the value
+     * they were created for and are ignored once it is no longer [activeGeneration]. Without this a
+     * sheet that completes after the user cancelled or left the editor could still start a request or
+     * write a layer, which is exactly what "cancel means nothing was sent" must exclude.
+     */
+    private var generationSerial: Long = 0L
+    private var activeGeneration: Long? = null
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
         host = { host },
@@ -161,6 +175,9 @@ internal class EditorCloudController(
 
     /** Cancels a running generation; a committed layer is never touched. */
     fun cancel() {
+        // Invalidating first makes every dialog callback and completion that is already in flight
+        // ineligible before the jobs below are torn down.
+        invalidateGeneration()
         if (job?.isActive == true) {
             job?.cancel()
             host.hideProgress()
@@ -169,6 +186,7 @@ internal class EditorCloudController(
         // A manual model pick lasts exactly one request: cancelling it returns to the stored default.
         providers.clearSessionModelSelection()
         relightFlow.cancel()
+        splitController?.cancel()
     }
 
     /** Cancels jobs owned by this controller. */
@@ -177,7 +195,23 @@ internal class EditorCloudController(
         problemJob?.cancel()
         problemJob = null
         relightFlow.release()
+        splitController?.release()
     }
+
+    /** Starts a new generation serial; only the newest one may send or commit. */
+    private fun beginGeneration(): Long {
+        job?.cancel()
+        generationSerial += 1
+        activeGeneration = generationSerial
+        return generationSerial
+    }
+
+    /** Makes any pending consent/confirmation/completion ineligible. */
+    private fun invalidateGeneration() {
+        activeGeneration = null
+    }
+
+    private fun isGenerationCurrent(token: Long): Boolean = activeGeneration == token
 
     override fun onCloudModeSelected(mode: CloudEditMode) {
         if (!providers.isCloudEnabled()) {
@@ -242,11 +276,12 @@ internal class EditorCloudController(
             host.showToast(labelFor(issue))
             return
         }
+        val token = beginGeneration()
         if (!consent.isAccepted()) {
-            host.showConsentDialog(::startGeneration)
+            host.showConsentDialog { if (isGenerationCurrent(token)) startGeneration(token) }
             return
         }
-        startGeneration()
+        startGeneration(token)
     }
 
     override fun onCloudSplitRequested() {
@@ -407,9 +442,12 @@ internal class EditorCloudController(
         LayerTarget.SUBJECT -> CloudEditMode.PAINTED_MASK
     }
 
-    private fun startGeneration() {
-        val snapshot = prepareGeneration() ?: return
-        job?.cancel()
+    private fun startGeneration(token: Long) {
+        if (!isGenerationCurrent(token)) return
+        val snapshot = prepareGeneration() ?: run {
+            invalidateGeneration()
+            return
+        }
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building the
@@ -424,21 +462,22 @@ internal class EditorCloudController(
                 )
             }
             host.hideProgress()
-            if (command == null) {
+            if (command == null || !isGenerationCurrent(token)) {
                 return@launch
             }
             // Nothing leaves the device before this sheet is confirmed: it names the endpoint, the
-            // model, the sanitized inputs and the request count of exactly this request.
+            // model, the sanitized inputs and the request count of exactly this request. A sheet that
+            // is confirmed after the session was cancelled stays inert.
             host.showCloudSendConfirmation(
                 CloudEditConfirmations.of(command, command.modelTarget)
             ) {
-                execute(command, snapshot)
+                if (isGenerationCurrent(token)) execute(command, snapshot, token)
             }
         }
     }
 
-    private fun execute(command: CloudEditCommand, snapshot: GenerationSnapshot) {
-        job?.cancel()
+    private fun execute(command: CloudEditCommand, snapshot: GenerationSnapshot, token: Long) {
+        if (!isGenerationCurrent(token)) return
         job = scope.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             val outcome = try {
@@ -455,11 +494,17 @@ internal class EditorCloudController(
             } finally {
                 host.hideProgress()
             }
-            handleOutcome(outcome, snapshot)
+            handleOutcome(outcome, snapshot, token)
         }
     }
 
-    private fun handleOutcome(outcome: CloudEditOutcome, snapshot: GenerationSnapshot) {
+    private fun handleOutcome(outcome: CloudEditOutcome, snapshot: GenerationSnapshot, token: Long) {
+        if (!isGenerationCurrent(token)) {
+            // The session was cancelled or left while the provider was still finishing; the result
+            // must not be written into the graph (the staged asset stays unreferenced and collectable).
+            Timber.i("Ignoring a cloud result produced for a cancelled generation")
+            return
+        }
         try {
             when (outcome) {
                 is CloudEditOutcome.Applied -> {
@@ -508,7 +553,8 @@ internal class EditorCloudController(
                         R.string.editor_cloud_failed
                     }
                 )
-                CloudEditOutcome.ConsentRequired -> host.showConsentDialog(::startGeneration)
+                CloudEditOutcome.ConsentRequired ->
+                    host.showConsentDialog { if (isGenerationCurrent(token)) startGeneration(token) }
                 CloudEditOutcome.ProviderUnavailable -> host.showToast(R.string.editor_cloud_failed)
                 is CloudEditOutcome.InvalidInput -> host.showToast(labelFor(outcome.issue))
             }
@@ -580,17 +626,17 @@ internal class EditorCloudController(
      *
      * Uses the effective task, so a model that only declares whole-image work is reported as blocked
      * while a layer target is selected — the same task the built command would carry.
+     *
+     * The upload size comes from [CloudUploadGeometry]; reading the Post-Pass A bitmap here would
+     * rasterize a frame on the main thread for every panel refresh and every picker row. The size is
+     * a hint only: `CloudEditService` still measures the staged upload before sending.
      */
     private fun modelBlockers(target: CloudModelTarget?): List<CloudModelBlocker> {
         if (target == null) return emptyList()
-        val longEdge = host.currentPostPassABitmap()?.let { frame ->
-            val (width, height) = CloudEditConfirmations.uploadSize(frame.width, frame.height)
-            maxOf(width, height)
-        } ?: 0
         return CloudModelPreflight.blockersOf(
             capability = target.capability,
             mode = effectiveMode(),
-            uploadLongEdgePx = longEdge
+            uploadLongEdgePx = CloudUploadGeometry.expectedUploadLongEdgePx()
         )
     }
 
