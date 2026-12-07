@@ -58,12 +58,12 @@ internal interface EditorCloudHost {
     /**
      * Shows the model picker.
      *
-     * @param options Every stored model, unknown-capability entries included.
+     * @param options Every stored model with its usability for the current request shape.
      * @param current The model the panel currently shows.
-     * @param onPick Applies the pick to this editor session only.
+     * @param onPick Applies the pick to this one submission only.
      */
     fun showCloudModelPicker(
-        options: List<CloudModelTarget>,
+        options: List<CloudModelPickerOption>,
         current: CloudModelTarget?,
         onPick: (CloudModelTarget) -> Unit
     )
@@ -91,6 +91,22 @@ internal interface EditorCloudHost {
     /** Live layer preview that must not create an undo step yet. */
     fun onCloudLayerPreviewChanged(layer: CloudEditLayerRef?)
 }
+
+/**
+ * One row of the model picker.
+ *
+ * @property target Model the row refers to.
+ * @property enabled False when the model cannot run the current request shape or size; the row stays
+ *   visible so the reason is visible instead of hidden.
+ * @property statusRes Localized reason shown next to the model when it is not a plain candidate.
+ * @property recommended True when the model is a task-and-capability candidate for this request.
+ */
+internal data class CloudModelPickerOption(
+    val target: CloudModelTarget,
+    val enabled: Boolean,
+    val statusRes: Int? = null,
+    val recommended: Boolean = false
+)
 
 /** View operations the cloud controller drives. */
 internal interface CloudPanelPort {

@@ -21,7 +21,11 @@ import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.cloud.CloudJobStage
 import cn.devcxl.photosync.editor.cloud.CloudMaskMode
+import cn.devcxl.photosync.editor.cloud.CloudModelBlocker
+import cn.devcxl.photosync.editor.cloud.CloudModelPreflight
+import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
+import cn.devcxl.photosync.editor.cloud.modelTask
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
@@ -120,6 +124,8 @@ internal class EditorCloudController(
             host.hideProgress()
         }
         job = null
+        // A manual model pick lasts exactly one request: cancelling it returns to the stored default.
+        providers.clearSessionModelSelection()
     }
 
     /** Cancels jobs owned by this controller. */
@@ -162,9 +168,11 @@ internal class EditorCloudController(
             return
         }
         val target = commandFactory.modelTarget()
-        if (target != null && !target.capabilityKnown) {
-            // A model that never declared a capability may be stored and picked, but never used.
-            host.showToast(R.string.editor_cloud_model_capability_unknown)
+        val issue = CloudModelPreflight.issueFor(modelBlockers(target))
+        if (issue != null) {
+            // A stored model may not run this request: unknown capability, another task only, or an
+            // upload above its declared limits. Nothing is staged and no confirmation is shown.
+            host.showToast(labelFor(issue))
             return
         }
         if (!consent.isAccepted()) {
@@ -179,10 +187,16 @@ internal class EditorCloudController(
             refresh()
             return
         }
-        val options = providers.allModelTargets()
-        if (options.isEmpty()) {
+        val targets = providers.allModelTargets()
+        if (targets.isEmpty()) {
             host.showToast(R.string.editor_cloud_model_none)
             return
+        }
+        val recommended = providers.modelCandidates(effectiveMode().modelTask())
+            .map(::keyOf)
+            .toSet()
+        val options = targets.map { candidate ->
+            pickerOption(candidate, recommended)
         }
         host.showCloudModelPicker(options, commandFactory.modelTarget()) { picked ->
             providers.selectModelForSession(picked.profileId, picked.modelId)
@@ -267,10 +281,7 @@ internal class EditorCloudController(
         }
         // The request shape must match the selected role: background sends the background-editable
         // mask, subject sends the subject-editable mask (through the painted-mask provider shape).
-        val requestMode = when (target) {
-            LayerTarget.BACKGROUND -> CloudEditMode.SUBJECT_BACKGROUND
-            LayerTarget.SUBJECT -> CloudEditMode.PAINTED_MASK
-        }
+        val requestMode = effectiveMode()
         return GenerationSnapshot(
             mode = requestMode,
             target = target,
@@ -279,6 +290,21 @@ internal class EditorCloudController(
             geometry = graph.geometry,
             fixedMaskRef = fixedMaskRef
         )
+    }
+
+    /**
+     * The request shape the next send would actually use.
+     *
+     * A selected layer target overrides the mode chips: a background request is a masked
+     * background-replace task and a subject request is a masked painted task, whatever chip is lit.
+     * Every consumer that reasons about "the task" — model pre-flight, picker candidates, the
+     * generate-button hint, the confirmation sheet and the built command — must use this and not
+     * [mode], or the UI could accept a whole-image model and then send a masked request.
+     */
+    private fun effectiveMode(): CloudEditMode = when (layerTarget) {
+        null -> mode
+        LayerTarget.BACKGROUND -> CloudEditMode.SUBJECT_BACKGROUND
+        LayerTarget.SUBJECT -> CloudEditMode.PAINTED_MASK
     }
 
     private fun startGeneration() {
@@ -334,44 +360,50 @@ internal class EditorCloudController(
     }
 
     private fun handleOutcome(outcome: CloudEditOutcome, snapshot: GenerationSnapshot) {
-        when (outcome) {
-            is CloudEditOutcome.Applied -> {
-                val graph = undoController.currentGraph
-                val target = snapshot.target
-                val committed = if (target == null) {
-                    // Legacy path: never infer a role from a whole-image or painted request.
-                    outcome.layer
-                } else {
-                    // Re-paste both layers through the generation-time fixed mask, not the provider
-                    // blend mask the service persisted.
-                    outcome.layer.copy(role = target.role, maskRelPath = snapshot.fixedMaskRef)
+        try {
+            when (outcome) {
+                is CloudEditOutcome.Applied -> {
+                    val graph = undoController.currentGraph
+                    val target = snapshot.target
+                    val committed = if (target == null) {
+                        // Legacy path: never infer a role from a whole-image or painted request.
+                        outcome.layer
+                    } else {
+                        // Re-paste both layers through the generation-time fixed mask, not the
+                        // provider blend mask the service persisted.
+                        outcome.layer.copy(role = target.role, maskRelPath = snapshot.fixedMaskRef)
+                    }
+                    if (!CloudGeometryDigest.matches(committed, graph.geometry)) {
+                        // The user changed framing while the request was in flight; the result no
+                        // longer belongs to the current canvas and must not be committed as if it did.
+                        Timber.w("Discarding a cloud result produced for a different geometry")
+                        host.showToast(R.string.editor_cloud_failed)
+                        return
+                    }
+                    if (target != null && graph.subject.maskRef.trim() != snapshot.fixedMaskRef) {
+                        // The fixed mask changed mid-flight; the result was generated for the old mask.
+                        Timber.w("Discarding a cloud result produced for a different fixed mask")
+                        host.showToast(R.string.editor_cloud_mask_changed)
+                        return
+                    }
+                    commit(graph.withLayerReplacing(committed), EditParameterKey.AI_CLOUD)
+                    host.showToast(R.string.editor_cloud_applied)
                 }
-                if (!CloudGeometryDigest.matches(committed, graph.geometry)) {
-                    // The user changed framing while the request was in flight; the result no longer
-                    // belongs to the current canvas and must not be committed as if it did.
-                    Timber.w("Discarding a cloud result produced for a different geometry")
-                    host.showToast(R.string.editor_cloud_failed)
-                    return
-                }
-                if (target != null && graph.subject.maskRef.trim() != snapshot.fixedMaskRef) {
-                    // The fixed mask changed mid-flight; the result was generated for the old mask.
-                    Timber.w("Discarding a cloud result produced for a different fixed mask")
-                    host.showToast(R.string.editor_cloud_mask_changed)
-                    return
-                }
-                commit(graph.withLayerReplacing(committed), EditParameterKey.AI_CLOUD)
-                host.showToast(R.string.editor_cloud_applied)
+                is CloudEditOutcome.Failed -> host.showToast(
+                    if (outcome.error is CloudEditError.Cancelled) {
+                        R.string.editor_cloud_cancelled
+                    } else {
+                        R.string.editor_cloud_failed
+                    }
+                )
+                CloudEditOutcome.ConsentRequired -> host.showConsentDialog(::startGeneration)
+                CloudEditOutcome.ProviderUnavailable -> host.showToast(R.string.editor_cloud_failed)
+                is CloudEditOutcome.InvalidInput -> host.showToast(labelFor(outcome.issue))
             }
-            is CloudEditOutcome.Failed -> host.showToast(
-                if (outcome.error is CloudEditError.Cancelled) {
-                    R.string.editor_cloud_cancelled
-                } else {
-                    R.string.editor_cloud_failed
-                }
-            )
-            CloudEditOutcome.ConsentRequired -> host.showConsentDialog(::startGeneration)
-            CloudEditOutcome.ProviderUnavailable -> host.showToast(R.string.editor_cloud_failed)
-            is CloudEditOutcome.InvalidInput -> host.showToast(labelFor(outcome.issue))
+        } finally {
+            // A cross-provider pick is scoped to one submission, not to the whole editor session.
+            providers.clearSessionModelSelection()
+            refresh()
         }
     }
 
@@ -385,6 +417,8 @@ internal class EditorCloudController(
     private fun currentState(): CloudPanelState {
         val layer = selectedLayer(undoController.currentGraph)
         val modelTarget = commandFactory.modelTarget()
+        val activeMode = effectiveMode()
+        val blockedIssue = modelTarget?.let { CloudModelPreflight.issueFor(modelBlockers(it)) }
         return CloudPanelState(
             mode = mode,
             prompt = prompt,
@@ -392,15 +426,70 @@ internal class EditorCloudController(
             hasLayer = layer != null,
             opacity = layer?.opacity ?: 100,
             featherPx = featherPx,
-            supportsMask = mode != CloudEditMode.WHOLE_IMAGE &&
+            supportsMask = activeMode != CloudEditMode.WHOLE_IMAGE &&
                 commandFactory.maskMode() != CloudMaskMode.NONE,
-            softMaskWarning = mode != CloudEditMode.WHOLE_IMAGE &&
+            softMaskWarning = activeMode != CloudEditMode.WHOLE_IMAGE &&
                 commandFactory.maskMode() == CloudMaskMode.SOFT,
             modelLabel = modelTarget?.let { it.modelName.ifBlank { it.displayName } },
             modelCapabilityUnknown = modelTarget != null && !modelTarget.capabilityKnown,
-            modelPickerAvailable = providers.allModelTargets().size > 1
+            modelPickerAvailable = providers.allModelTargets().size > 1,
+            modelBlockedHintRes = blockedIssue?.let(::shortLabelFor)
         )
     }
+
+    /**
+     * Why [target] cannot run the current request, or an empty list when it can.
+     *
+     * Uses the effective task, so a model that only declares whole-image work is reported as blocked
+     * while a layer target is selected — the same task the built command would carry.
+     */
+    private fun modelBlockers(target: CloudModelTarget?): List<CloudModelBlocker> {
+        if (target == null) return emptyList()
+        val longEdge = host.currentPostPassABitmap()?.let { frame ->
+            val (width, height) = CloudEditConfirmations.uploadSize(frame.width, frame.height)
+            maxOf(width, height)
+        } ?: 0
+        return CloudModelPreflight.blockersOf(
+            capability = target.capability,
+            mode = effectiveMode(),
+            uploadLongEdgePx = longEdge
+        )
+    }
+
+    /**
+     * One picker row: unusable models are listed but disabled, so the user sees why instead of
+     * discovering it after a failed confirmation.
+     */
+    private fun pickerOption(
+        candidate: CloudModelTarget,
+        recommended: Set<String>
+    ): CloudModelPickerOption {
+        val blockers = modelBlockers(candidate)
+        val hard = blockers.filterNot { it == CloudModelBlocker.CAPABILITY_UNKNOWN }
+        if (hard.isNotEmpty()) {
+            val issue = CloudModelPreflight.issueFor(hard)
+            return CloudModelPickerOption(
+                target = candidate,
+                enabled = false,
+                statusRes = issue?.let(::shortLabelFor)
+            )
+        }
+        if (blockers.isNotEmpty()) {
+            // An undeclared model stays pickable ("try this endpoint"), but can never be sent.
+            return CloudModelPickerOption(
+                target = candidate,
+                enabled = true,
+                statusRes = R.string.editor_cloud_model_unknown_hint
+            )
+        }
+        return CloudModelPickerOption(
+            target = candidate,
+            enabled = true,
+            recommended = keyOf(candidate) in recommended
+        )
+    }
+
+    private fun keyOf(target: CloudModelTarget): String = "${target.profileId}/${target.modelId}"
 
     private fun labelFor(stage: CloudJobStage): Int = when (stage) {
         CloudJobStage.SUBMITTING -> R.string.editor_cloud_progress_submitting
@@ -421,7 +510,27 @@ internal class EditorCloudController(
         CloudEditInputIssue.MISSING_SUBJECT_MASK -> R.string.editor_cloud_subject_mask_missing
         CloudEditInputIssue.BLANK_PROMPT -> R.string.editor_cloud_prompt_required
         CloudEditInputIssue.MASK_NOT_SUPPORTED -> R.string.editor_cloud_mask_unsupported
-        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY -> R.string.editor_cloud_model_capability_unknown
+        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY ->
+            R.string.editor_cloud_model_capability_unknown
+        CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED ->
+            R.string.editor_cloud_model_task_unsupported
+        CloudEditInputIssue.UPLOAD_LIMIT_EXCEEDED -> R.string.editor_cloud_model_limit_exceeded
+        CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED ->
+            R.string.editor_cloud_model_format_unsupported
+        CloudEditInputIssue.PROVIDER_CONFIG_CHANGED ->
+            R.string.editor_cloud_provider_config_changed
+    }
+
+    /** Short form of the same reason, for the panel hint line next to the disabled button. */
+    private fun shortLabelFor(issue: CloudEditInputIssue): Int = when (issue) {
+        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY ->
+            R.string.editor_cloud_model_unknown_hint
+        CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED ->
+            R.string.editor_cloud_model_task_unsupported_hint
+        CloudEditInputIssue.UPLOAD_LIMIT_EXCEEDED -> R.string.editor_cloud_model_limit_exceeded_hint
+        CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED ->
+            R.string.editor_cloud_model_format_unsupported_hint
+        else -> labelFor(issue)
     }
 
     private companion object {

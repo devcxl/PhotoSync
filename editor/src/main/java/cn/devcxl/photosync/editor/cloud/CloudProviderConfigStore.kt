@@ -223,6 +223,8 @@ class CloudProviderConfigStore internal constructor(
         val profile = findProfile(id) ?: return Result.failure(
             IllegalStateException("The selected cloud provider profile no longer exists")
         )
+        // The credential map is keyed by the credential's own profileId, so requesting the
+        // confirmed profile can only ever return that profile's secret.
         val credential = loadCredential(id) ?: ByokCredential(id)
         return CloudEditProviderFactory.create(profile, credential)
     }

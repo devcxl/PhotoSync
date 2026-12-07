@@ -38,7 +38,19 @@ enum class CloudEditInputIssue {
     MASK_NOT_SUPPORTED,
 
     /** The selected model never declared what it can do, so it must not be used for a task. */
-    UNKNOWN_MODEL_CAPABILITY
+    UNKNOWN_MODEL_CAPABILITY,
+
+    /** The selected model declares other tasks than the one this request shape needs. */
+    MODEL_TASK_NOT_SUPPORTED,
+
+    /** The sanitized upload exceeds the model's declared long-edge or byte ceiling. */
+    UPLOAD_LIMIT_EXCEEDED,
+
+    /** The model declares no input/output shape this client can produce or decode. */
+    MODEL_FORMAT_UNSUPPORTED,
+
+    /** The approved provider profile was deleted or changed before the request could be sent. */
+    PROVIDER_CONFIG_CHANGED
 }
 
 /**

@@ -11,6 +11,8 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 
+import androidx.core.view.isVisible
+
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.domain.LayerTarget
@@ -32,6 +34,8 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  * @property modelLabel Model the next request would use, or `null` when nothing is selectable.
  * @property modelCapabilityUnknown True when the selected model never declared its capability.
  * @property modelPickerAvailable True when more than one model can be picked.
+ * @property modelBlockedHintRes Localized reason the selected model cannot run the current request;
+ *   `null` when it can.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -44,7 +48,8 @@ internal data class CloudPanelState(
     val softMaskWarning: Boolean,
     val modelLabel: String? = null,
     val modelCapabilityUnknown: Boolean = false,
-    val modelPickerAvailable: Boolean = false
+    val modelPickerAvailable: Boolean = false,
+    val modelBlockedHintRes: Int? = null
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -113,6 +118,7 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val modelRow: LinearLayout
     private val modelValue: TextView
     private val modelUnknownBadge: TextView
+    private val modelBlockedHint: TextView
     private var binding = false
 
     init {
@@ -135,6 +141,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         modelRow = findViewById(R.id.cloudModelRow)
         modelValue = findViewById(R.id.cloudModelValue)
         modelUnknownBadge = findViewById(R.id.cloudModelUnknownBadge)
+        modelBlockedHint = findViewById(R.id.cloudModelBlockedHint)
         buildModeChips()
         buildTargetChips()
         bindActions()
@@ -174,6 +181,13 @@ internal class CloudPanelView @JvmOverloads constructor(
             if (state.modelCapabilityUnknown) View.VISIBLE else View.GONE
         modelRow.isClickable = state.modelPickerAvailable
         modelRow.isEnabled = state.modelPickerAvailable
+        val blockedHint = state.modelBlockedHintRes
+        modelBlockedHint.isVisible = blockedHint != null
+        modelBlockedHint.text = blockedHint?.let(context::getString).orEmpty()
+        // A model that cannot serve the current request disables the button instead of letting the
+        // user reach a failure after confirmation.
+        generateButton.isEnabled = blockedHint == null
+        generateButton.alpha = if (blockedHint == null) 1.0f else 0.5f
         binding = false
     }
 
