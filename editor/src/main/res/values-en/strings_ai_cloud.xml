@@ -17,6 +17,29 @@
     <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">Remove cloud layer</string>
 
+    <!-- Model selection -->
+    <string name="editor_cloud_model_label">Model: %1$s</string>
+    <string name="editor_cloud_model_unknown">Capability unknown</string>
+    <string name="editor_cloud_model_capability_unknown">The selected model has no declared capability, so it cannot be sent. Declare its capability in Settings or pick a declared model.</string>
+    <string name="editor_cloud_model_pick_title">Pick a model (this session only)</string>
+    <string name="editor_cloud_model_pick_item">%1$s · %2$s</string>
+    <string name="editor_cloud_model_pick_unknown">%1$s (capability unknown)</string>
+    <string name="editor_cloud_model_pick_current">%1$s ✓</string>
+    <string name="editor_cloud_model_none">No model is configured yet</string>
+
+    <!-- Pre-send confirmation -->
+    <string name="editor_cloud_confirm_title">Confirm before sending</string>
+    <string name="editor_cloud_confirm_provider">Provider: %1$s</string>
+    <string name="editor_cloud_confirm_endpoint">Endpoint: %1$s</string>
+    <string name="editor_cloud_confirm_model">Model: %1$s</string>
+    <string name="editor_cloud_confirm_model_unknown">Model: %1$s (capability unknown, sending blocked)</string>
+    <string name="editor_cloud_confirm_upload">Will upload: %1$d × %2$d px (long edge %1$d px)</string>
+    <string name="editor_cloud_confirm_mask">Mask size: %1$d × %2$d px</string>
+    <string name="editor_cloud_confirm_requests">Requests this time: %1$d</string>
+    <string name="editor_cloud_confirm_cost">The endpoint provider may charge for this request; timeouts and failures are never retried automatically.</string>
+    <string name="editor_cloud_confirm_send">Send</string>
+    <string name="editor_cloud_confirm_cancel">Cancel</string>
+
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">First cloud-generated edit</string>
     <string name="editor_cloud_consent_message">The photo is stripped of all EXIF / GPS metadata and scaled so its long edge is at most 2048 px before it is sent directly to the BYOK endpoint you configured (OpenAI / Gemini / self-hosted ComfyUI). PhotoSync never sees or stores your photo or API key; the endpoint provider may charge for the request.</string>

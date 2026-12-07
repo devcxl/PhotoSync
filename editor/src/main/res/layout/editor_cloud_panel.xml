@@ -19,6 +19,40 @@
         android:gravity="center_vertical"
         android:orientation="horizontal" />
 
+    <LinearLayout
+        android:id="@+id/cloudModelRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="@color/editor_surface_elevated"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp">
+
+        <TextView
+            android:id="@+id/cloudModelValue"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11sp"
+            tools:text="模型：gpt-image-1" />
+
+        <TextView
+            android:id="@+id/cloudModelUnknownBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:text="@string/editor_cloud_model_unknown"
+            android:textColor="@color/editor_zero_pin"
+            android:textSize="10sp"
+            android:visibility="gone"
+            tools:visibility="visible" />
+    </LinearLayout>
+
     <EditText
         android:id="@+id/cloudPromptInput"
         android:layout_width="match_parent"

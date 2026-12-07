@@ -26,12 +26,14 @@ import org.robolectric.annotation.Config
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudConsentStore
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
+import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudEditProvider
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.cloud.CloudJobStage
+import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
@@ -400,6 +402,17 @@ class EditorCloudControllerTest {
         val conflictCallbacks = mutableListOf<() -> Unit>()
         val conflictCancels = mutableListOf<() -> Unit>()
         val committedGraphs = mutableListOf<EditGraph>()
+        val sendConfirmations = mutableListOf<CloudEditConfirmation>()
+        val modelPickCallbacks = mutableListOf<(CloudModelTarget) -> Unit>()
+
+        /** Tests that assert the "nothing before confirmation" rule set this to `false`. */
+        var autoConfirm = true
+
+        var pickerOptions: List<CloudModelTarget> = emptyList()
+            private set
+
+        var pickerCurrent: CloudModelTarget? = null
+            private set
 
         var previewLayer: CloudEditLayerRef? = null
             private set
@@ -429,6 +442,24 @@ class EditorCloudControllerTest {
 
         override fun showConsentDialog(onAccepted: () -> Unit) {
             consentCallbacks += onAccepted
+        }
+
+        override fun showCloudSendConfirmation(
+            confirmation: CloudEditConfirmation,
+            onConfirm: () -> Unit
+        ) {
+            sendConfirmations += confirmation
+            if (autoConfirm) onConfirm()
+        }
+
+        override fun showCloudModelPicker(
+            options: List<CloudModelTarget>,
+            current: CloudModelTarget?,
+            onPick: (CloudModelTarget) -> Unit
+        ) {
+            pickerOptions = options
+            pickerCurrent = current
+            modelPickCallbacks += onPick
         }
 
         override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) {

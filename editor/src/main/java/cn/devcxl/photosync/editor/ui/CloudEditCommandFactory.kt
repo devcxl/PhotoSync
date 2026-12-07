@@ -6,6 +6,7 @@ import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudMaskMode
+import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
@@ -36,25 +37,32 @@ internal class CloudEditCommandFactory(
             return null
         }
         val geometry = graphProvider().geometry
+        val target = modelTarget()
         return when (mode) {
             CloudEditMode.WHOLE_IMAGE -> CloudEditCommand(
                 mode = mode,
                 prompt = prompt,
                 geometry = geometry,
-                source = source
+                source = source,
+                modelTarget = target
             )
-            CloudEditMode.PAINTED_MASK -> paintedMaskCommand(mode, prompt, geometry, source, featherPx)
+            CloudEditMode.PAINTED_MASK ->
+                paintedMaskCommand(mode, prompt, geometry, source, featherPx, target)
             CloudEditMode.SUBJECT_BACKGROUND ->
-                subjectBackgroundCommand(mode, prompt, geometry, source, featherPx)
+                subjectBackgroundCommand(mode, prompt, geometry, source, featherPx, target)
         }
     }
+
+    /** The model the panel currently shows; `null` when the source has no model catalogue. */
+    fun modelTarget(): CloudModelTarget? = providers.selectedModelTarget()
 
     private fun paintedMaskCommand(
         mode: CloudEditMode,
         prompt: String,
         geometry: GeometryOps,
         source: Bitmap,
-        featherPx: Float
+        featherPx: Float,
+        target: CloudModelTarget?
     ): CloudEditCommand? {
         if (maskMode() == CloudMaskMode.NONE) {
             host.showToast(R.string.editor_cloud_mask_unsupported)
@@ -71,7 +79,8 @@ internal class CloudEditCommandFactory(
             geometry = geometry,
             source = source,
             paintedMask = mask,
-            featherPx = featherPx
+            featherPx = featherPx,
+            modelTarget = target
         )
     }
 
@@ -80,7 +89,8 @@ internal class CloudEditCommandFactory(
         prompt: String,
         geometry: GeometryOps,
         source: Bitmap,
-        featherPx: Float
+        featherPx: Float,
+        target: CloudModelTarget?
     ): CloudEditCommand? {
         if (maskMode() == CloudMaskMode.NONE) {
             host.showToast(R.string.editor_cloud_mask_unsupported)
@@ -97,16 +107,18 @@ internal class CloudEditCommandFactory(
             geometry = geometry,
             source = source,
             subjectMask = subject,
-            featherPx = featherPx
+            featherPx = featherPx,
+            modelTarget = target
         )
     }
 
     /**
-     * Advisory mask capability of the selected profile, used for chip availability and the Gemini
-     * warning. The authoritative contract remains [cn.devcxl.photosync.editor.cloud.CloudEditProvider.capabilities]
-     * inside the service.
+     * Advisory mask capability of the selected model, used for chip availability and the Gemini
+     * warning. The authoritative contract remains
+     * [cn.devcxl.photosync.editor.cloud.CloudEditProvider.capabilities] inside the service.
      */
     fun maskMode(): CloudMaskMode {
+        modelTarget()?.capability?.let { return it.maskMode }
         val profile: CloudProviderProfile = providers.activeProfile() ?: return CloudMaskMode.NONE
         return when (profile.kind) {
             CloudProviderKind.GEMINI -> CloudMaskMode.SOFT

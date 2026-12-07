@@ -26,6 +26,9 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  * @property featherPx Blend-mask feather in `0..32` upload pixels for the next local request.
  * @property supportsMask True when the selected request shape carries a local mask.
  * @property softMaskWarning True when the selected provider only supports advisory masks.
+ * @property modelLabel Model the next request would use, or `null` when nothing is selectable.
+ * @property modelCapabilityUnknown True when the selected model never declared its capability.
+ * @property modelPickerAvailable True when more than one model can be picked.
  */
 internal data class CloudPanelState(
     val mode: CloudEditMode,
@@ -34,7 +37,10 @@ internal data class CloudPanelState(
     val opacity: Int,
     val featherPx: Int,
     val supportsMask: Boolean,
-    val softMaskWarning: Boolean
+    val softMaskWarning: Boolean,
+    val modelLabel: String? = null,
+    val modelCapabilityUnknown: Boolean = false,
+    val modelPickerAvailable: Boolean = false
 )
 
 /** User intents raised by [CloudPanelView]. */
@@ -60,6 +66,9 @@ internal interface CloudPanelListener {
 
     /** The user asked to remove the current cloud layer. */
     fun onCloudRemoveLayerClicked()
+
+    /** The user asked to change the model for this session. */
+    fun onCloudModelPickerRequested()
 }
 
 /**
@@ -92,6 +101,9 @@ internal class CloudPanelView @JvmOverloads constructor(
     private val featherSeek: SeekBar
     private val featherValue: TextView
     private val removeLayerButton: TextView
+    private val modelRow: LinearLayout
+    private val modelValue: TextView
+    private val modelUnknownBadge: TextView
     private var binding = false
 
     init {
@@ -110,6 +122,9 @@ internal class CloudPanelView @JvmOverloads constructor(
         featherSeek = findViewById(R.id.cloudFeatherSeek)
         featherValue = findViewById(R.id.cloudFeatherValue)
         removeLayerButton = findViewById(R.id.cloudRemoveLayerButton)
+        modelRow = findViewById(R.id.cloudModelRow)
+        modelValue = findViewById(R.id.cloudModelValue)
+        modelUnknownBadge = findViewById(R.id.cloudModelUnknownBadge)
         buildModeChips()
         bindActions()
     }
@@ -137,6 +152,13 @@ internal class CloudPanelView @JvmOverloads constructor(
         opacityValue.text = context.getString(R.string.editor_cloud_opacity_value, state.opacity)
         featherSeek.progress = state.featherPx.coerceIn(0, MAX_FEATHER_PX)
         featherValue.text = context.getString(R.string.editor_cloud_feather_value, state.featherPx)
+        val label = state.modelLabel
+        modelRow.visibility = if (label == null) View.GONE else View.VISIBLE
+        modelValue.text = label?.let { context.getString(R.string.editor_cloud_model_label, it) }
+        modelUnknownBadge.visibility =
+            if (state.modelCapabilityUnknown) View.VISIBLE else View.GONE
+        modelRow.isClickable = state.modelPickerAvailable
+        modelRow.isEnabled = state.modelPickerAvailable
         binding = false
     }
 
@@ -173,6 +195,7 @@ internal class CloudPanelView @JvmOverloads constructor(
         })
         generateButton.setOnClickListener { listener?.onCloudGenerateClicked() }
         removeLayerButton.setOnClickListener { listener?.onCloudRemoveLayerClicked() }
+        modelRow.setOnClickListener { listener?.onCloudModelPickerRequested() }
         opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser || binding) return

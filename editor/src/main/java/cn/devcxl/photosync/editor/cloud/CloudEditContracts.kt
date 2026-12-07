@@ -35,7 +35,10 @@ enum class CloudEditInputIssue {
     BLANK_PROMPT,
 
     /** The active endpoint has no mask channel, so a local mode cannot be honoured. */
-    MASK_NOT_SUPPORTED
+    MASK_NOT_SUPPORTED,
+
+    /** The selected model never declared what it can do, so it must not be used for a task. */
+    UNKNOWN_MODEL_CAPABILITY
 }
 
 /**
@@ -52,6 +55,8 @@ enum class CloudEditInputIssue {
  * @property subjectMask Refined subject mask for [CloudEditMode.SUBJECT_BACKGROUND].
  * @property featherPx Blend-mask feather radius in upload pixels; `0` keeps a hard edge.
  * @property negativePrompt Optional provider negative prompt.
+ * @property modelTarget Model chosen when the confirmation sheet was shown, so a selection change
+ *   cannot swap the endpoint or the model behind an approved request.
  */
 class CloudEditCommand(
     val mode: CloudEditMode,
@@ -61,7 +66,8 @@ class CloudEditCommand(
     val paintedMask: Bitmap? = null,
     val subjectMask: SubjectMask? = null,
     val featherPx: Float = DEFAULT_FEATHER_PX,
-    val negativePrompt: String? = null
+    val negativePrompt: String? = null,
+    val modelTarget: CloudModelTarget? = null
 ) {
     companion object {
         /** Soft edge used for local masks when the caller has no stronger preference. */

@@ -17,6 +17,29 @@
     <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">移除云端层</string>
 
+    <!-- Model selection -->
+    <string name="editor_cloud_model_label">模型：%1$s</string>
+    <string name="editor_cloud_model_unknown">能力未知</string>
+    <string name="editor_cloud_model_capability_unknown">当前模型未声明能力，无法发送。请在设置中补充能力，或换一个已声明的模型。</string>
+    <string name="editor_cloud_model_pick_title">选择模型（仅本次生效）</string>
+    <string name="editor_cloud_model_pick_item">%1$s · %2$s</string>
+    <string name="editor_cloud_model_pick_unknown">%1$s（能力未知）</string>
+    <string name="editor_cloud_model_pick_current">%1$s ✓</string>
+    <string name="editor_cloud_model_none">尚未配置任何模型</string>
+
+    <!-- Pre-send confirmation -->
+    <string name="editor_cloud_confirm_title">发送前确认</string>
+    <string name="editor_cloud_confirm_provider">提供商：%1$s</string>
+    <string name="editor_cloud_confirm_endpoint">端点：%1$s</string>
+    <string name="editor_cloud_confirm_model">模型：%1$s</string>
+    <string name="editor_cloud_confirm_model_unknown">模型：%1$s（能力未知，禁止发送）</string>
+    <string name="editor_cloud_confirm_upload">将上传：%1$d × %2$d px（长边 %1$d px）</string>
+    <string name="editor_cloud_confirm_mask">蒙版尺寸：%1$d × %2$d px</string>
+    <string name="editor_cloud_confirm_requests">本次请求次数：%1$d</string>
+    <string name="editor_cloud_confirm_cost">请求可能由端点服务商计费；超时或失败不会自动重试。</string>
+    <string name="editor_cloud_confirm_send">确认发送</string>
+    <string name="editor_cloud_confirm_cancel">取消</string>
+
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">首次使用云端生成式编辑</string>
     <string name="editor_cloud_consent_message">照片将在剥离全部 EXIF / GPS 元数据并缩至长边不超过 2048 px 后，直接发往你自行配置的 BYOK 端点（OpenAI / Gemini / 自建 ComfyUI）。PhotoSync 不经手、不存储你的照片或 API Key；请求可能产生端点提供方的费用。</string>

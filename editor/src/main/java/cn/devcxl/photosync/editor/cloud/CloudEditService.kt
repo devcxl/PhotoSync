@@ -29,6 +29,7 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
  *
  * ## Guarantees
  * - no request is built before the one-time consent flag is accepted;
+ * - a model that never declared its capability is refused before any upload is staged;
  * - every upload is re-encoded from pixels by [CloudUploadSanitizer], so EXIF, GPS and thumbnails
  *   cannot leave the device;
  * - the provider response is decoded defensively and committed through [AiAssetStore], which
@@ -70,16 +71,25 @@ class CloudEditService internal constructor(
         if (!providers.isCloudEnabled()) return@withContext CloudEditOutcome.ProviderUnavailable
         if (!consent.isAccepted()) return@withContext CloudEditOutcome.ConsentRequired
         validate(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
-        val provider = providers.createProvider().getOrElse { error ->
+        val target = command.modelTarget ?: providers.selectedModelTarget()
+        if (target != null && !target.capabilityKnown) {
+            return@withContext CloudEditOutcome.InvalidInput(
+                CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY
+            )
+        }
+        val provider = providers.createProviderFor(target?.profileId).getOrElse { error ->
             Timber.i("Cloud edit unavailable: %s", error.javaClass.simpleName)
             return@withContext CloudEditOutcome.ProviderUnavailable
         }
         if (command.mode != CloudEditMode.WHOLE_IMAGE &&
-            provider.capabilities.maskMode == CloudMaskMode.NONE
+            (
+                provider.capabilities.maskMode == CloudMaskMode.NONE ||
+                    target?.capability?.maskMode == CloudMaskMode.NONE
+                )
         ) {
             return@withContext CloudEditOutcome.InvalidInput(CloudEditInputIssue.MASK_NOT_SUPPORTED)
         }
-        val staged = when (val staging = stage(command)) {
+        val staged = when (val staging = stage(command, target)) {
             is Staging.Rejected -> return@withContext staging.outcome
             is Staging.Ready -> staging.edit
         }
@@ -120,7 +130,7 @@ class CloudEditService internal constructor(
         }
     }
 
-    private fun stage(command: CloudEditCommand): Staging {
+    private fun stage(command: CloudEditCommand, target: CloudModelTarget?): Staging {
         val image = try {
             uploads.createUpload(command.source)
         } catch (error: CloudSanitizationException) {
@@ -145,7 +155,8 @@ class CloudEditService internal constructor(
                 image = image,
                 mask = mask,
                 prompt = command.prompt.trim(),
-                negativePrompt = command.negativePrompt?.trim()?.takeIf { it.isNotEmpty() }
+                negativePrompt = command.negativePrompt?.trim()?.takeIf { it.isNotEmpty() },
+                model = target?.modelName?.takeIf { it.isNotBlank() }
             )
             // Ownership of both handles moved into the request before this point.
             return Staging.Ready(StagedEdit(request, blendMask, featherPx))

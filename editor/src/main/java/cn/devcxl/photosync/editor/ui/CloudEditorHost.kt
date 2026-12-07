@@ -2,6 +2,8 @@ package cn.devcxl.photosync.editor.ui
 
 import android.graphics.Bitmap
 
+import cn.devcxl.photosync.editor.cloud.CloudEditConfirmation
+import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
@@ -41,6 +43,30 @@ internal interface EditorCloudHost {
 
     /** Shows the one-time disclosure and continues only after acceptance. */
     fun showConsentDialog(onAccepted: () -> Unit)
+
+    /**
+     * Shows the pre-send confirmation sheet.
+     *
+     * No upload may be staged before the user confirms: implementations must call [onConfirm] only
+     * from the positive button.
+     *
+     * @param confirmation Endpoint, model, upload inputs, request count and cost notice.
+     * @param onConfirm Starts the request after explicit approval.
+     */
+    fun showCloudSendConfirmation(confirmation: CloudEditConfirmation, onConfirm: () -> Unit)
+
+    /**
+     * Shows the model picker.
+     *
+     * @param options Every stored model, unknown-capability entries included.
+     * @param current The model the panel currently shows.
+     * @param onPick Applies the pick to this editor session only.
+     */
+    fun showCloudModelPicker(
+        options: List<CloudModelTarget>,
+        current: CloudModelTarget?,
+        onPick: (CloudModelTarget) -> Unit
+    )
 
     /**
      * Shows the geometry conflict sheet.
