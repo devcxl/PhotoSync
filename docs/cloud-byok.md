@@ -1,7 +1,7 @@
 # 云端改图（BYOK）使用与边界说明
 
-> **状态：仅 PR 分支，未发布。** 本文对应提交 `49a62c6`（`v0.4.0` 之后 19 个提交，未被任何 tag 包含）。
-> 其中火山方舟适配器只做过代码级核验，**未用真实账户、真实密钥、真实照片跑过**。请勿据此对外宣称"已支持"。
+> **状态：PR 中的实验功能，未发布。** 本文对应提交 `49a62c6`。
+> 其中主体/背景两角色云端编辑已经接入 `EditGraph`、合成器、预览与导出链路，但**没有任何设备级验证证据**；火山方舟适配器也只做过代码级核验，**未用真实账户跑过**。在拿到真实证据前，不要对外宣称"已支持/已发布"。
 
 ---
 
@@ -11,7 +11,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 
 - 外发前会自动**剥离 EXIF/GPS** 并把长边缩到 **≤ 2048 px**（`CloudUploadSanitizer`）。
 - 上传文件名固定为 `upload.jpg` / `mask.png`，不含本地路径或相机原始文件名。
-- 生成结果只是编辑器里的一个图层，可再调色、可撤销。
+- 生成结果回写为云端层（可指定为主体层或背景层），可再调色、可撤销，不覆盖原图。
 
 ## 2. 入口与总开关
 
@@ -52,10 +52,19 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 
 ### 掩码的真实语义
 
-- **OpenAI**：硬蒙版。同尺寸 PNG，透明像素为可编辑区（≤4 MB）。
+- **OpenAI**：应用侧把该适配器标为 `硬蒙版`，但这只是**应用自己的能力分类，不是厂商的硬保证**。`mask` 是输入提示：OpenAI 官方文档仍写明蒙版引导是 prompt-based、不保证精确贴合形状；要求"未选区域像素不变"必须在客户端合成。
 - **Gemini**：无二值蒙版。涂抹只会变成一句"其余部分保持不变"的提示词约束，界面会提示不保证严格像素边界。
 - **火山方舟**：无 mask 参数。涂抹区域被**在本地**换算成提示词里的 `<bbox>x1 y1 x2 y2</bbox>`（0–999 归一化），**蒙版图片本身不上传**（`ArkRegionMarker`）。这仍然是语义定位，不是像素契约。
-- **ComfyUI**：由你的工作流决定。
+- **ComfyUI**：由你的工作流决定；没有接蒙版节点时只能整图改。
+
+> 局域网明文：应用自身有显式开关 + 私网校验，但 Android 平台默认禁止明文流量（应用清单未声明 `usesCleartextTraffic`，`targetSdk 36`），所以 `http://192.168.x.x:8188` 在真机上能否连通**尚未验证**，可能需要平台层配置或改用 HTTPS 反代。
+
+### 两角色（主体 / 背景）编辑：同一 PR 的实验功能
+
+- 数据模型：`EditGraph` 的 `cloudLayers` 保存层集合，每层带 `LayerRole`（`SUBJECT` / `BACKGROUND`）；旧版本留下的层是 `UNSPECIFIED`，渲染器**不会**从"有层"推断成前景。编辑器里有「主体层 / 背景层」目标选择（`editor_cloud_target_*`）。
+- 合成：`CloudLayerSetCompositor` 用同一份固定 `SubjectMask` 把两角色融回一个 Post-Pass A 层；拿不到固定蒙版、蒙版被换、几何帧不一致或资产校验失败时**不合成**（`NO_FIXED_MASK` / `MASK_CHANGED` / `GEOMETRY_MISMATCH` / `ASSET_INVALID`）。
+- 链路：预览（`PostPassAFrameRenderer` / `EditorPreviewSession`）与导出（`BakeExporter` / `BakeFrameFactory`）都已接这条合成结果。
+- 仍然只是实验：功能未发布，也没有真机证据（发丝、半透明、大幅位移、主体占满画面都未验证）。"能选两层"不等于"未选层像素不变"。
 
 ## 5. "连通性测试"不是真实改图
 
@@ -69,24 +78,25 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 
 ## 6. 方舟：能做什么，不能宣称什么
 
-**已实现（代码级）**：Seedream 的**普通整图/带坐标提示的改图**——即 `POST /api/v3/images/generations` 这一条路径。
+**已接入（本 PR，未在设备/真实账户验证）**：Seedream 的**普通整图改图**，以及带坐标提示的局部改图——即 `POST /api/v3/images/generations` 这一条路径。
 
 **未验证**：真实账户是否开通、模型 ID 是否可用、30 MB 输入上限之外的账号限制、审核拒绝的实际命中率、`/api/v3/models` 探测端点是否真实存在（代码里只把它当作"host + key 可达"的探测）。
 
-**未集成，勿宣称**：
+**原生拆图是另一项独立能力，别混为一谈**：
 
-- 方舟的**原生图层拆分**（`layer_decomposition`，1 张底图 + 多张透明层）**没有接入**，应用里没有对应字段、没有 UI、也没有消费图层的逻辑。
-- **主体/背景两层编辑**的发布门槛**未满足**：相关工单（能力调研、两层不变契约、按能力路由、重开/导出验收）**全部仍是 open**；代码里 `LayerSplit` 只出现在注释中，没有实现。
-- 因此：可以描述"方舟已支持普通改图（未测试）"，**不能**描述"已支持分层改图"。
+- 方舟的**原生图层拆分**（`layer_decomposition`，1 张底图 + 多张透明层）与上面的普通改图是两回事。它只有在**该版本提供拆图入口**、并且**所选模型具备对应的拆图能力声明**时才可能可用；当前模型清单的任务类型只有整图 / 涂抹 / 换背景，**不含拆图**，所以不要假定它可用，也不要把普通改图当成分层结果。
+- **普通改图 ≠ 拆图**：整图改图返回的是一张图，不会给你可独立编辑的层。
+- 在拿到真实账号证据之前，"已支持分层/已支持拆图"这类说法不成立。
 
 ## 7. 补光是另一次请求
 
 换背景后可选择"预览补光"，它是**独立的一次额外请求**：
 
-- 会**再次上传**当前画面与主体蒙版；
+- 会**再次上传一次完整图片**（当前候选画面）；**是否同时上传蒙版取决于所选服务**：OpenAI 传同尺寸 PNG 蒙版，Gemini 不传（软语义），火山方舟不传（只把选区写成提示词里的 `<bbox>`），ComfyUI 取决于工作流里有没有蒙版节点。
 - 有**单独的确认弹窗**（"补光是独立于换背景的额外一次请求……可能产生额外费用"）；
 - 只接受背景、或放弃本次背景，都是合法路径；
-- 补光单独走同一套 preflight：模型必须声明支持"涂抹"任务、有掩码通道、输出格式可解码（`CloudModelPreflight.relightIssueFor`）。
+- 补光单独走同一套 preflight：模型必须声明支持"涂抹"任务、有掩码通道、输出格式可解码（`CloudModelPreflight.relightIssueFor`）；
+- 补光结果按固定 `SubjectMask` 从**本地原图**回贴，不使用模型重绘的人脸。
 
 ## 8. 水印
 
@@ -94,10 +104,10 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 - Gemini 生成物一律带 SynthID，无法通过参数移除。
 - 若将来要关闭方舟水印，属于产品/合规决策，需要单独确认，不要在文档里预先承诺。
 
-## 9. 测试纪律（请务必遵守）
+## 9. 关于测试与费用
 
-- **禁止**用真实凭据、真实照片做验证：任何"跑通验证"请用假 Key + 本地假端点或本地 ComfyUI stub。
-- 需要核对线上行为时，只核对**请求形状**（路径、头部、body 字段），不要提交真实图像内容。
+- 维护者这边的验证**不使用真实 Key、不使用真实照片**：一律用假 Key + 本地假端点 / 本地 ComfyUI stub，并只核对请求形状（路径、头部、body 字段）。
+- 你自己用真 Key 实调**可能产生费用**（按各厂商当期计费），建议在控制台先设额度上限与告警；超时与失败不会自动重试，但重试由你决定，重复点击会重复计费。
 - 凭据只存本机（AndroidKeyStore AES-256-GCM，密文在 `noBackupFilesDir/byok/credentials.bin`）；日志只输出 `scheme://host:port`。
 
 ## 10. 常见错误（发包前就该被拦下）
@@ -122,6 +132,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 ## 12. 代码指针
 
 `editor/src/main/java/cn/devcxl/photosync/editor/cloud/` 下：`CloudProviderKind`（四类）、`CloudModelCatalog`/`CloudModelConfigCodec`/`CloudModelPreflight`（模型清单与能力门禁）、`CloudRequestPreflight`/`CloudEditConfirmation`（确认与二次校验）、`OpenAiEditProvider`、`GeminiEditProvider`、`ArkEditProvider`、`ArkRegionMarker`、`ComfyUiEditProvider`/`ComfyUiHttpClient`、`CloudRelightService`（补光）、`CloudNetworkPolicy`（HTTPS/私网/拒重定向）、`ByokSecretStore`（密钥）。
+两角色链路：`editor/src/main/java/cn/devcxl/photosync/editor/domain/EditGraph.kt`（`cloudLayers` / `LayerRole` / `LayerTarget`）、`editor/src/main/java/cn/devcxl/photosync/editor/render/CloudLayerSetCompositor.kt`（合成与失败状态）、`render/PostPassAFrameRenderer.kt`、`render/EditorPreviewSession.kt`、`export/BakeExporter.kt`。
 界面文案：`app/src/main/res/values/strings_cloud_settings.xml`、`editor/src/main/res/values/strings_ai_cloud.xml`。
 
 ## 13. 未验证清单
@@ -129,5 +140,6 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 1. 方舟真实账户的模型开通、可用模型 ID、限流与审核结果——**未测**。
 2. `/api/v3/models` 探针端点是否真实存在——**未取证**。
 3. 各模型在 OpenAiEditProvider / GeminiEditProvider 上的真实可用性、价格、配额——**未测**。
-4. 分层（主体/背景两层）能力——**未实现、未集成**，发布门槛未满足。
-5. 补光在真实端点上的效果与额外费用——**未测**。
+4. 两角色（主体/背景）云端编辑：已接数据模型、合成器、预览与导出，但属实验功能、未发布，**无设备证据**（发丝、半透明、大幅位移、主体占满画面均未验证）。
+5. 方舟原生拆图：本版不保证入口存在；只有版本开放入口且所选模型声明拆图能力时才可能可用，**未验证**。
+6. 补光在真实端点上的效果与额外费用——**未测**。
