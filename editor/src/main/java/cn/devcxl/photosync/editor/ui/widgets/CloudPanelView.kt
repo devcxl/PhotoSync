@@ -25,6 +25,15 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
     /** The layer payload is missing or fails its content-addressed check. */
     ASSET_MISSING(R.string.editor_cloud_problem_asset_missing),
 
+    /** Only the subject role is damaged; the background role/base still renders. */
+    SUBJECT_DEGRADED(R.string.editor_cloud_problem_subject_degraded),
+
+    /** Only the background role is damaged; the subject role/base still renders. */
+    BACKGROUND_DEGRADED(R.string.editor_cloud_problem_background_degraded),
+
+    /** Only the legacy base is damaged; the role layers still overlay the original. */
+    BASE_DEGRADED(R.string.editor_cloud_problem_base_degraded),
+
     /** The layer was generated against a fixed SubjectMask that the graph no longer references. */
     MASK_CHANGED(R.string.editor_cloud_problem_mask_changed),
 

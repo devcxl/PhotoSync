@@ -51,6 +51,20 @@ class CloudLayerSetComposite(
 }
 
 /**
+ * Per-layer inspection of a role set.
+ *
+ * [problems] is keyed by the layer's role; `UNSPECIFIED` is the legacy base layer, not a third
+ * editable role. A healthy role is absent from the map, so one damaged role can be reported while the
+ * other role and the base still render.
+ *
+ * @property status Overall summary retained for callers that only need one value.
+ */
+class CloudLayerSetInspection(
+    val status: CloudLayerSetStatus,
+    val problems: Map<LayerRole, CloudLayerSetStatus> = emptyMap()
+)
+
+/**
  * Fuses the explicit subject and background layers into the **single** Post-Pass A texture that the
  * preview and the bake already consume.
  *
@@ -72,16 +86,20 @@ class CloudLayerSetComposite(
 object CloudLayerSetCompositor {
 
     /**
-     * Composes [subject] and [background] over the shared [mask].
+     * Composes [subject] and [background] over the shared [mask] **and** the legacy [base] layer.
      *
-     * @param subject Prepared subject layer, or `null` when the subject role is not edited.
-     * @param background Prepared background layer, or `null` when the background role is not edited.
-     * @param mask Shared fixed-mask coverage in `0..1`, row-major, frame sized.
-     * @return One frame-sized layer with per-pixel fused alpha, or `null` when nothing applies.
+     * The base is the pre-edit whole-image cloud result of an old photo: it is applied first, then
+     * the roles are blended on top, matching `mix(mix(original, base, b), role, w)`. The result is
+     * folded into one straight-alpha layer over the original so the single-texture path is unchanged.
+     * Where a role has no weight the base pixels survive, which is what keeps an untouched subject on
+     * the pre-edit pixels instead of the original film.
+     *
+     * @param base Legacy `UNSPECIFIED` layer, or `null` when the photo has no pre-split result.
      */
     fun compose(
         subject: CloudLayerPixels?,
         background: CloudLayerPixels?,
+        base: CloudLayerPixels?,
         mask: FloatArray,
         width: Int,
         height: Int
@@ -94,33 +112,53 @@ object CloudLayerSetCompositor {
         require(background == null || (background.width == width && background.height == height)) {
             "Prepared background does not match the frame"
         }
-        if (subject == null && background == null) return null
+        require(base == null || (base.width == width && base.height == height)) {
+            "Prepared base does not match the frame"
+        }
+        if (subject == null && background == null && base == null) return null
 
         val argb = IntArray(width * height)
         var covered = false
         for (index in argb.indices) {
             val maskAlpha = mask[index].coerceIn(0.0f, 1.0f)
+            val baseColor = base?.argb?.getOrNull(index)
             val subjectColor = subject?.argb?.getOrNull(index)
             val backgroundColor = background?.argb?.getOrNull(index)
+            val baseWeight = base?.let {
+                it.opacity * (it.coverage?.getOrNull(index) ?: 1.0f) * alphaOf(it, index)
+            } ?: 0.0f
             val subjectWeight = subject?.let { it.opacity * maskAlpha * alphaOf(it, index) } ?: 0.0f
             val backgroundWeight =
                 background?.let { it.opacity * (1.0f - maskAlpha) * alphaOf(it, index) } ?: 0.0f
-            val weight = subjectWeight + backgroundWeight
-            if (weight <= WEIGHT_EPSILON) {
+            val roleWeight = subjectWeight + backgroundWeight
+            // Base first, then the role: a = b + w - b*w.
+            val alpha = (baseWeight + roleWeight - baseWeight * roleWeight).coerceIn(0.0f, 1.0f)
+            if (alpha <= WEIGHT_EPSILON) {
                 // Keep the RGB of a fully transparent texel equal to a neighbouring colour: the
                 // GL upscale interpolates RGB and alpha together, so black-transparent texels
                 // would produce dark fringes around the protected region.
-                val fallback = subjectColor ?: backgroundColor
+                val fallback = baseColor ?: subjectColor ?: backgroundColor
                 if (fallback != null) {
                     argb[index] = Color.argb(0, Color.red(fallback), Color.green(fallback), Color.blue(fallback))
                 }
                 continue
             }
-            val red = mixChannel(subjectColor, subjectWeight, backgroundColor, backgroundWeight) { Color.red(it) }
-            val green = mixChannel(subjectColor, subjectWeight, backgroundColor, backgroundWeight) { Color.green(it) }
-            val blue = mixChannel(subjectColor, subjectWeight, backgroundColor, backgroundWeight) { Color.blue(it) }
-            val alpha = (weight * BYTE_MAX).roundToInt().coerceIn(0, BYTE_MAX_INT)
-            argb[index] = Color.argb(alpha, red, green, blue)
+            val roleRed = mixChannelFloat(subjectColor, subjectWeight, backgroundColor, backgroundWeight) { Color.red(it) }
+            val roleGreen = mixChannelFloat(subjectColor, subjectWeight, backgroundColor, backgroundWeight) { Color.green(it) }
+            val roleBlue = mixChannelFloat(subjectColor, subjectWeight, backgroundColor, backgroundWeight) { Color.blue(it) }
+            val baseOnly = 1.0f - roleWeight
+            val red = ((baseColor?.let { Color.red(it) * baseWeight * baseOnly } ?: 0.0f) +
+                roleRed * roleWeight) / alpha
+            val green = ((baseColor?.let { Color.green(it) * baseWeight * baseOnly } ?: 0.0f) +
+                roleGreen * roleWeight) / alpha
+            val blue = ((baseColor?.let { Color.blue(it) * baseWeight * baseOnly } ?: 0.0f) +
+                roleBlue * roleWeight) / alpha
+            argb[index] = Color.argb(
+                (alpha * BYTE_MAX).roundToInt().coerceIn(0, BYTE_MAX_INT),
+                red.roundToInt().coerceIn(0, BYTE_MAX_INT),
+                green.roundToInt().coerceIn(0, BYTE_MAX_INT),
+                blue.roundToInt().coerceIn(0, BYTE_MAX_INT)
+            )
             covered = true
         }
         if (!covered) return null
@@ -128,21 +166,30 @@ object CloudLayerSetCompositor {
         return CloudLayerPixels(width, height, argb, coverage = null, opacity = 1.0f)
     }
 
+    /** Composes roles only; kept for callers that have no legacy base layer. */
+    fun compose(
+        subject: CloudLayerPixels?,
+        background: CloudLayerPixels?,
+        mask: FloatArray,
+        width: Int,
+        height: Int
+    ): CloudLayerPixels? = compose(subject, background, null, mask, width, height)
+
     private fun alphaOf(pixels: CloudLayerPixels, index: Int): Float =
         Color.alpha(pixels.argb[index]) / BYTE_MAX
 
-    private fun mixChannel(
+    private fun mixChannelFloat(
         subject: Int?,
         subjectWeight: Float,
         background: Int?,
         backgroundWeight: Float,
         channel: (Int) -> Int
-    ): Int {
+    ): Float {
         val total = subjectWeight + backgroundWeight
-        if (total <= WEIGHT_EPSILON) return 0
+        if (total <= WEIGHT_EPSILON) return 0.0f
         val weighted = (subject?.let { channel(it) * subjectWeight } ?: 0.0f) +
             (background?.let { channel(it) * backgroundWeight } ?: 0.0f)
-        return (weighted / total).roundToInt().coerceIn(0, BYTE_MAX_INT)
+        return weighted / total
     }
 
     private const val WEIGHT_EPSILON = 1e-6f
@@ -197,9 +244,19 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
 
         val subjectLoad = load(subjectLayer, graph, width, height)
         val backgroundLoad = load(backgroundLayer, graph, width, height)
+        // The legacy whole-image layer is the pre-edit base: roles are blended on top of it, so an
+        // untouched region keeps those pixels instead of the original film.
+        val baseLoad = loadBase(graph.layerForRole(LayerRole.UNSPECIFIED), graph, width, height)
         val subject = subjectLoad.pixels
         val background = backgroundLoad.pixels
-        val pixels = CloudLayerSetCompositor.compose(subject, background, mask, width, height)
+        val pixels = CloudLayerSetCompositor.compose(
+            subject,
+            background,
+            baseLoad.pixels,
+            mask,
+            width,
+            height
+        )
         if (pixels != null) {
             val applied = buildSet {
                 if (subject != null) add(LayerRole.SUBJECT)
@@ -207,7 +264,7 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
             }
             return CloudLayerSetComposite(CloudLayerSetStatus.COMPOSED, pixels, applied)
         }
-        val statuses = listOfNotNull(subjectLoad.status, backgroundLoad.status)
+        val statuses = listOfNotNull(subjectLoad.status, backgroundLoad.status, baseLoad.status)
         val status = if (statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.GEOMETRY_MISMATCH }) {
             CloudLayerSetStatus.GEOMETRY_MISMATCH
         } else {
@@ -217,49 +274,67 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
     }
 
     /**
-     * Lightweight, pixel-free status of the role set for the panel.
+     * Backwards-compatible single status. Prefer [inspectDetailed] when the caller must name the
+     * damaged layer: a healthy role never hides a damaged sibling.
+     */
+    fun inspect(graph: EditGraph): CloudLayerSetStatus = inspectDetailed(graph).status
+
+    /**
+     * Lightweight, pixel-free, per-layer status of the layer set for the panel.
      *
      * Reads and verifies the fixed mask and each layer payload but does not decode or compose pixels,
      * so it can report a missing asset or a changed mask without deleting anything or regenerating.
+     * A healthy role is simply absent from [CloudLayerSetInspection.problems]; the caller keeps
+     * rendering it.
      */
-    fun inspect(graph: EditGraph): CloudLayerSetStatus {
+    fun inspectDetailed(graph: EditGraph): CloudLayerSetInspection {
         val subjectLayer = graph.layerForRole(LayerRole.SUBJECT)
         val backgroundLayer = graph.layerForRole(LayerRole.BACKGROUND)
-        if (subjectLayer == null && backgroundLayer == null) {
-            return CloudLayerSetStatus.NO_LAYER
+        val baseLayer = graph.layerForRole(LayerRole.UNSPECIFIED)
+        val roleLayers = listOfNotNull(subjectLayer, backgroundLayer)
+        if (roleLayers.isEmpty() && baseLayer == null) {
+            return CloudLayerSetInspection(CloudLayerSetStatus.NO_LAYER)
         }
-        val maskRef = graph.subject.maskRef.trim()
-        if (maskRef.isEmpty()) return CloudLayerSetStatus.NO_FIXED_MASK
-        val present = listOfNotNull(subjectLayer, backgroundLayer)
-        if (present.any { it.fixedMaskRef?.trim() != maskRef }) {
-            return CloudLayerSetStatus.MASK_CHANGED
-        }
-        val maskDigest = SubjectMaskCodec.digestFromRef(maskRef)
-            ?: return CloudLayerSetStatus.NO_FIXED_MASK
-        if (assets.read(maskRef, maskDigest) == null) {
-            return CloudLayerSetStatus.NO_FIXED_MASK
-        }
-        var anyValid = false
-        var anyGeometryMismatch = false
-        var anyAssetInvalid = false
-        present.forEach { layer ->
-            if (!CloudGeometryDigest.matches(layer, graph.geometry)) {
-                anyGeometryMismatch = true
-                return@forEach
+        val problems = linkedMapOf<LayerRole, CloudLayerSetStatus>()
+        if (roleLayers.isNotEmpty()) {
+            val maskRef = graph.subject.maskRef.trim()
+            if (maskRef.isEmpty()) {
+                return CloudLayerSetInspection(CloudLayerSetStatus.NO_FIXED_MASK)
             }
-            val digest = layer.sha256.trim().takeIf(::isSha256Hex) ?: digestFromPath(layer.imageRelPath)
-            if (digest == null || assets.read(layer.imageRelPath, digest) == null) {
-                anyAssetInvalid = true
-            } else {
-                anyValid = true
+            if (roleLayers.any { it.fixedMaskRef?.trim() != maskRef }) {
+                return CloudLayerSetInspection(CloudLayerSetStatus.MASK_CHANGED)
+            }
+            val maskDigest = SubjectMaskCodec.digestFromRef(maskRef)
+                ?: return CloudLayerSetInspection(CloudLayerSetStatus.NO_FIXED_MASK)
+            if (assets.read(maskRef, maskDigest) == null) {
+                return CloudLayerSetInspection(CloudLayerSetStatus.NO_FIXED_MASK)
+            }
+            roleLayers.forEach { layer ->
+                inspectLayer(layer, graph)?.let { problems[layer.role] = it }
             }
         }
-        return when {
-            anyValid -> CloudLayerSetStatus.COMPOSED
-            anyAssetInvalid -> CloudLayerSetStatus.ASSET_INVALID
-            anyGeometryMismatch -> CloudLayerSetStatus.GEOMETRY_MISMATCH
+        baseLayer?.let { layer ->
+            inspectLayer(layer, graph)?.let { problems[LayerRole.UNSPECIFIED] = it }
+        }
+        val status = when {
+            problems.isEmpty() -> CloudLayerSetStatus.COMPOSED
+            problems.values.all { it == CloudLayerSetStatus.GEOMETRY_MISMATCH } ->
+                CloudLayerSetStatus.GEOMETRY_MISMATCH
             else -> CloudLayerSetStatus.ASSET_INVALID
         }
+        return CloudLayerSetInspection(status, problems)
+    }
+
+    /** @return The layer's own problem, or `null` when it is healthy. */
+    private fun inspectLayer(layer: CloudEditLayerRef, graph: EditGraph): CloudLayerSetStatus? {
+        if (!CloudGeometryDigest.matches(layer, graph.geometry)) {
+            return CloudLayerSetStatus.GEOMETRY_MISMATCH
+        }
+        val digest = layer.sha256.trim().takeIf(::isSha256Hex) ?: digestFromPath(layer.imageRelPath)
+        if (digest == null || assets.read(layer.imageRelPath, digest) == null) {
+            return CloudLayerSetStatus.ASSET_INVALID
+        }
+        return null
     }
 
     private fun digestFromPath(relativePath: String): String? {
@@ -281,6 +356,28 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
             is CloudLayerLoad.Ready -> PreparedRole(loaded.pixels, null)
             is CloudLayerLoad.NotApplied -> {
                 Timber.w("Role layer skipped: %s", loaded.status)
+                PreparedRole(null, loaded.status)
+            }
+        }
+    }
+
+    /**
+     * Loads the legacy base with its **own** blend mask and opacity, unlike a role layer.
+     *
+     * The base is a whole-image result from the pre-split schema, so its mask/opacity describe how it
+     * covered the original; the fixed subject mask only governs the role blend on top.
+     */
+    private fun loadBase(
+        layer: CloudEditLayerRef?,
+        graph: EditGraph,
+        width: Int,
+        height: Int
+    ): PreparedRole {
+        if (layer == null) return PreparedRole(null, null)
+        return when (val loaded = blender.prepare(layer, graph.geometry, width, height)) {
+            is CloudLayerLoad.Ready -> PreparedRole(loaded.pixels, null)
+            is CloudLayerLoad.NotApplied -> {
+                Timber.w("Legacy base layer skipped: %s", loaded.status)
                 PreparedRole(null, loaded.status)
             }
         }

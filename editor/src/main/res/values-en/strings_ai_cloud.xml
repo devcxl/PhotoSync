@@ -93,6 +93,9 @@
     <string name="editor_cloud_layer_target_required">This photo already has split layers; choose Subject or Background before sending</string>
     <string name="editor_cloud_mask_changed">The subject mask changed, so this result was not applied; send again</string>
     <string name="editor_cloud_problem_asset_missing">This layer\'s asset is missing or failed verification. Regenerate it; it will not be deleted or retried automatically.</string>
+    <string name="editor_cloud_problem_subject_degraded">The subject layer\'s asset is missing or its framing does not match. The background layer/legacy base still renders; regenerate the subject layer.</string>
+    <string name="editor_cloud_problem_background_degraded">The background layer\'s asset is missing or its framing does not match. The subject layer/legacy base still renders; regenerate the background layer.</string>
+    <string name="editor_cloud_problem_base_degraded">The legacy base asset is missing or its framing does not match. The subject/background layers still overlay the original; regenerate or remove the base.</string>
     <string name="editor_cloud_problem_mask_changed">The subject mask changed since this layer was generated. Regenerate the selected layer; the old layer is not deleted automatically.</string>
     <string name="editor_cloud_problem_fixed_mask_missing">No readable fixed subject mask, so this layer cannot be composed. Generate a subject mask first.</string>
     <string name="editor_cloud_problem_geometry_mismatch">This layer does not match the current framing. Regenerate or remove it; it is not reprojected automatically.</string>
