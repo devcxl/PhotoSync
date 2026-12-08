@@ -1,7 +1,7 @@
 # 云端改图（BYOK）使用与边界说明
 
 > **状态：PR 中的实验功能，未发布。** 本文对应提交 `89301db`。
-> 其中主体/背景两角色云端编辑已经接入 `EditGraph`、合成器、预览与导出链路，但**没有任何设备级验证证据**；火山方舟适配器也只做过代码级核验，**未用真实账户跑过**。在拿到真实证据前，不要对外宣称"已支持/已发布"。
+> 其中主体/背景两角色云端编辑已经接入 `EditGraph`、合成器、预览与导出链路，**已有部分设备验证（见 §13），但云端主路径（真实 Key / 真实端点）与若干关键项仍未验证**；火山方舟适配器也只做过代码级核验，**未用真实账户跑过**。在拿到完整证据前，不要对外宣称"已支持/已发布"。
 >
 > 分层入口由独立开关 `cloud_layered_editing` 控制：**默认关闭**，且与 BYOK 总开关 `cloud_enabled` **互相独立**。打开 BYOK 不会自动打开分层入口；关闭 BYOK 也不会改掉分层开关已存的值。
 
@@ -68,7 +68,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 - 数据模型：`EditGraph` 的 `cloudLayers` 保存层集合，每层带 `LayerRole`（`SUBJECT` / `BACKGROUND`）；旧版本留下的层是 `UNSPECIFIED`，渲染器**不会**从"有层"推断成前景。编辑器里有「主体层 / 背景层」目标选择（`editor_cloud_target_*`）。
 - 合成：`CloudLayerSetCompositor` 用同一份固定 `SubjectMask` 把两角色融回一个 Post-Pass A 层；拿不到固定蒙版、蒙版被换、几何帧不一致或资产校验失败时**不合成**（`NO_FIXED_MASK` / `MASK_CHANGED` / `GEOMETRY_MISMATCH` / `ASSET_INVALID`）。
 - 链路：预览（`PostPassAFrameRenderer` / `EditorPreviewSession`）与导出（`BakeExporter` / `BakeFrameFactory`）都已接这条合成结果。
-- 仍然只是实验：功能未发布，也没有真机证据（发丝、半透明、大幅位移、主体占满画面都未验证）。"能选两层"不等于"未选层像素不变"。
+- 仍然只是实验：功能未发布；设备证据目前只覆盖 UI 门控、模型声明显示与 20 MP 导出链路（见 §13），云端生成，以及发丝、半透明、大幅位移、主体占满画面仍未验证。"能选两层"不等于"未选层像素不变"。
 
 ### 分层结果的边界
 
@@ -89,7 +89,7 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 
 ## 6. 方舟：能做什么，不能宣称什么
 
-**已接入（本 PR，未在设备/真实账户验证）**：Seedream 的**普通整图改图**，以及带坐标提示的局部改图——即 `POST /api/v3/images/generations` 这一条路径。
+**已接入（本 PR；真实账户与真实端点未验证）**：Seedream 的**普通整图改图**，以及带坐标提示的局部改图——即 `POST /api/v3/images/generations` 这一条路径。
 
 **未验证**：真实账户是否开通、模型 ID 是否可用、30 MB 输入上限之外的账号限制、审核拒绝的实际命中率、`/api/v3/models` 探测端点是否真实存在（代码里只把它当作"host + key 可达"的探测）。
 
@@ -147,11 +147,26 @@ PhotoSync 的云端改图是纯 BYOK：没有官方后端，请求从手机直�
 版本与保护：`editor/src/main/java/cn/devcxl/photosync/editor/domain/EditGraphVersionGate.kt`（高版本闸门，读路径与写路径共用同一判定）、`app/src/main/java/cn/devcxl/photosync/data/NewerSchemaPhotoIds.kt`（冷启动资产 GC 的跳过名单）、`editor/src/main/java/cn/devcxl/photosync/editor/ui/CloudGeometryGuard.kt`（几何冲突检测，只移除失配层）、`ui/CloudDialogs.kt`（列出被移除层名的冲突弹窗）、`ui/EditorRelightFlow.kt`（`acceptRelight`：背景 + 补光一步撤销）。
 界面文案：`app/src/main/res/values/strings_cloud_settings.xml`、`editor/src/main/res/values/strings_ai_cloud.xml`。
 
-## 13. 未验证清单
+## 13. 验证状态
 
-1. 真实账号与端点：OpenAI / Gemini / 火山方舟三家都**未用真实账户跑过**（模型是否开通、可用模型 ID、限流、价格与配额）；方舟 `/api/v3/models` 探针端点是否真实存在——**未取证**。
-2. 方舟原生拆图的真实效果（层数上限、接缝、透明层质量）——**未测**。
-3. 补光在真实端点上的效果与额外费用——**未测**。
-4. 真机 6 项：飞行模式 0 外发、24 MP / 60 MP 内存与耗时、列带接缝、透明 Alpha、相册单条目与原片字节、真实 Activity / MediaStore 重开——**全部 pending**。
-5. 云层叠加 + 透明去背的组合——**未验证**。
-6. 高版本编辑图防护：只有 JVM 单元测试（版本闸门、保存拒绝、资产 GC 跳过），**无设备 / 跨版本实测**。
+### 已取得设备证据
+
+设备：Redmi Note 11T Pro（型号 22041216C），Android 14，debug APK，App 版本 v0.4.0，WiFi adb。
+
+1. 覆盖安装成功、启动正常；`mobile_list_crashes` 无记录；前台稳定在 `MainActivity`。
+2. 分层开关 `cloud_layered_editing` 默认关闭；先开分层、后开 BYOK 后，分层仍保持开启、BYOK 独立开启，两者互不联动。
+3. 分层开启后云端面板出现「单层 / 主体层 / 背景层」；选「背景层」出现「换背景后预览补光」，选「主体层」该入口消失。
+4. 未配置 Provider 时云端面板内容不显示；保存一个测试模型后，模型名与能力摘要（整图 / 涂抹 / 换背景、硬蒙版）显示正确。
+5. 20 MP 导出：`BakeExporter FULL_RESIDENCY 6000×3368`，28 个列带，本次实测约 5.4 秒；相册只新增 1 条 `Pictures/PhotoSync/IMG_0779_edited.jpg`（3,260,692 字节），无 `.pending-*`、无第二份副本；原片 `IMG_0779.JPG` 4,536,061 字节，mtime/ctime 仍为 2026-11-30，本次导出未写入；导出窗口 app 进程无 E 级日志。
+6. `photos.uri_string` 指向导出件的 MediaStore id 是既有「导出后回链」行为（`MainActivity` 在导出成功后更新），不是原片文件被改写；原片路径在 `photos.path`。
+
+### 仍未验证
+
+1. 列带接缝的目视检查——只确认了 28 个列带，**未看放大图**。
+2. 透明去背 PNG 的 Alpha 正确性（含云层叠加 + 透明去背的组合）——**未验证**。
+3. 飞行模式 0 外发——**未抓包**。
+4. 60 MP 与 24 MP 的内存峰值 / 耗时——本次只有 6000×3368 的耗时（约 5.4 秒），其余**未测**。
+5. 真实 Key / 真实端点的云端生成（确认单之后的路径）：OpenAI / Gemini / 方舟三家账号都**未跑过**，方舟 `/api/v3/models` 探针也**未取证**。
+6. 方舟原生拆图的真实效果——**未测**。
+7. 补光的真实效果——**未测**。
+8. 高版本编辑图防护的跨版本实测——**未测**（目前只有 JVM 单元测试）。
