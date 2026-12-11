@@ -15,6 +15,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
@@ -29,6 +30,7 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
  *
  * ## Guarantees
  * - no request is built before the one-time consent flag is accepted;
+ * - a model that never declared its capability is refused before any upload is staged;
  * - every upload is re-encoded from pixels by [CloudUploadSanitizer], so EXIF, GPS and thumbnails
  *   cannot leave the device;
  * - the provider response is decoded defensively and committed through [AiAssetStore], which
@@ -48,6 +50,9 @@ class CloudEditService internal constructor(
     private val maskDirectory: File,
     private val codec: CloudLayerCodec = CloudLayerCodec()
 ) : CloudEditExecutor {
+
+    /** Shared with the relight path so both requests run the same safety gate. */
+    private val preflight = CloudRequestPreflight(providers)
 
     /** Creates a service backed by the app cache and `filesDir/edits`. */
     constructor(
@@ -70,16 +75,38 @@ class CloudEditService internal constructor(
         if (!providers.isCloudEnabled()) return@withContext CloudEditOutcome.ProviderUnavailable
         if (!consent.isAccepted()) return@withContext CloudEditOutcome.ConsentRequired
         validate(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
-        val provider = providers.createProvider().getOrElse { error ->
+        preflight.aspectIssueFor(command.mode, command.subjectMask, command.sourceAspect)?.let {
+            return@withContext CloudEditOutcome.InvalidInput(it)
+        }
+        val target = command.modelTarget ?: providers.selectedModelTarget()
+        val liveTarget = when (val checked = preflight.checkTarget(target)) {
+            is CloudTargetCheck.Rejected ->
+                return@withContext CloudEditOutcome.InvalidInput(checked.issue)
+            is CloudTargetCheck.Ok -> checked.target
+        }
+        if (liveTarget != null) {
+            // A source without a model catalogue keeps the pre-model contract; it has nothing to
+            // check against and must not be reported as "capability unknown".
+            preflight.issueFor(
+                capability = liveTarget.capability,
+                mode = command.mode,
+                frameWidth = command.source.width,
+                frameHeight = command.source.height
+            )?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
+        }
+        val provider = providers.createProviderFor(liveTarget?.profileId).getOrElse { error ->
             Timber.i("Cloud edit unavailable: %s", error.javaClass.simpleName)
             return@withContext CloudEditOutcome.ProviderUnavailable
         }
         if (command.mode != CloudEditMode.WHOLE_IMAGE &&
-            provider.capabilities.maskMode == CloudMaskMode.NONE
+            (
+                provider.capabilities.maskMode == CloudMaskMode.NONE ||
+                    liveTarget?.capability?.maskMode == CloudMaskMode.NONE
+                )
         ) {
             return@withContext CloudEditOutcome.InvalidInput(CloudEditInputIssue.MASK_NOT_SUPPORTED)
         }
-        val staged = when (val staging = stage(command)) {
+        val staged = when (val staging = stage(command, liveTarget)) {
             is Staging.Rejected -> return@withContext staging.outcome
             is Staging.Ready -> staging.edit
         }
@@ -120,7 +147,7 @@ class CloudEditService internal constructor(
         }
     }
 
-    private fun stage(command: CloudEditCommand): Staging {
+    private fun stage(command: CloudEditCommand, target: CloudModelTarget?): Staging {
         val image = try {
             uploads.createUpload(command.source)
         } catch (error: CloudSanitizationException) {
@@ -129,6 +156,27 @@ class CloudEditService internal constructor(
                 CloudEditOutcome.Failed(CloudEditError.Invalid(CloudEditIssue.GENERIC))
             )
         }
+        // The staged file is what the provider would receive: re-check the declared limits against
+        // its real dimensions and byte count before anything is sent.
+        val stagedIssue = target?.let { live ->
+            preflight.stagedIssueFor(
+                capability = live.capability,
+                mode = command.mode,
+                upload = image
+            )
+        }
+        if (stagedIssue != null) {
+            image.close()
+            return Staging.Rejected(CloudEditOutcome.InvalidInput(stagedIssue))
+        }
+        // The fixed subject mask lives in pre-crop source space; map it through the same Pass A
+        // inverse the frame used so the uploaded provider mask lines up with the upload. The aspect
+        // is the verified upright source aspect the command carries, never the mask's own aspect.
+        val maskInverse = preflight.maskInverseFor(
+            geometry = command.geometry,
+            subjectMask = command.subjectMask,
+            sourceAspect = command.sourceAspect
+        )
         var mask: CloudUploadHandle? = null
         try {
             val featherPx = if (command.mode == CloudEditMode.WHOLE_IMAGE) {
@@ -136,8 +184,8 @@ class CloudEditService internal constructor(
             } else {
                 command.featherPx.takeIf { it.isFinite() && it > 0.0f } ?: 0.0f
             }
-            mask = createProviderMask(command, image.width, image.height)
-            val blendMask = buildBlendMask(command, image.width, image.height, featherPx)
+            mask = createProviderMask(command, image.width, image.height, maskInverse)
+            val blendMask = buildBlendMask(command, image.width, image.height, featherPx, maskInverse)
             if (mask != null && blendMask == null) {
                 throw CloudSanitizationException("Blend mask encoding failed")
             }
@@ -145,7 +193,8 @@ class CloudEditService internal constructor(
                 image = image,
                 mask = mask,
                 prompt = command.prompt.trim(),
-                negativePrompt = command.negativePrompt?.trim()?.takeIf { it.isNotEmpty() }
+                negativePrompt = command.negativePrompt?.trim()?.takeIf { it.isNotEmpty() },
+                model = target?.modelName?.takeIf { it.isNotBlank() }
             )
             // Ownership of both handles moved into the request before this point.
             return Staging.Ready(StagedEdit(request, blendMask, featherPx))
@@ -166,18 +215,21 @@ class CloudEditService internal constructor(
     private fun createProviderMask(
         command: CloudEditCommand,
         width: Int,
-        height: Int
+        height: Int,
+        subjectInverse: Mat3?
     ): CloudUploadHandle? = when (command.mode) {
         CloudEditMode.WHOLE_IMAGE -> null
         CloudEditMode.PAINTED_MASK -> writeEditableMask(
             command.paintedMask ?: throw CloudSanitizationException("Missing painted mask"),
             width,
-            height
+            height,
+            maskDirectory
         )
         CloudEditMode.SUBJECT_BACKGROUND -> writeSubjectMask(
             command.subjectMask ?: throw CloudSanitizationException("Missing subject mask"),
             width,
-            height
+            height,
+            subjectInverse ?: throw CloudSanitizationException("Missing subject mask mapping")
         )
     }
 
@@ -185,7 +237,8 @@ class CloudEditService internal constructor(
         command: CloudEditCommand,
         width: Int,
         height: Int,
-        featherPx: Float
+        featherPx: Float,
+        subjectInverse: Mat3?
     ): ByteArray? {
         val coverage = when (command.mode) {
             CloudEditMode.WHOLE_IMAGE -> return null
@@ -193,25 +246,25 @@ class CloudEditService internal constructor(
                 CloudBlendMask.paintedCoverage(mask, width, height)
             }
             CloudEditMode.SUBJECT_BACKGROUND -> command.subjectMask?.let { subject ->
-                CloudBlendMask.backgroundCoverage(subject, width, height)
+                subjectInverse?.let { CloudBlendMask.backgroundCoverage(subject, width, height, it) }
             }
         } ?: return null
         val feathered = CloudBlendMask.feather(coverage, width, height, featherPx)
         return CloudBlendMask.encode(feathered, width, height)
     }
 
-    private fun writeEditableMask(mask: Bitmap, width: Int, height: Int): CloudUploadHandle {
-        val file = File(maskDirectory, "cloud_mask_${UUID.randomUUID()}.png")
-        CloudMaskPngEncoder.writePng(mask, width, height, file)
-        return CloudUploadHandle(file, width, height)
-    }
-
     private fun writeSubjectMask(
         subject: SubjectMask,
         width: Int,
-        height: Int
+        height: Int,
+        inverse: Mat3
     ): CloudUploadHandle {
-        val bitmap = CloudMaskPngEncoder.createBackgroundEditableMaskBitmap(subject, width, height)
+        val bitmap = CloudMaskPngEncoder.createBackgroundEditableMaskBitmap(
+            subject,
+            width,
+            height,
+            inverse
+        )
         return try {
             val file = File(maskDirectory, "cloud_mask_${UUID.randomUUID()}.png")
             CloudMaskPngEncoder.writePreservingAlphaPng(bitmap, file)
@@ -229,6 +282,18 @@ class CloudEditService internal constructor(
     ): CloudEditOutcome {
         val decoded = codec.decodeImage(imageBytes)
             ?: return CloudEditOutcome.Failed(CloudEditError.MalformedResponse(null))
+        if (!matchesAspect(command.source, decoded)) {
+            // A returned frame of another aspect would be stretched by the renderer; it must never be
+            // persisted or reported as a successful edit.
+            Timber.w("Cloud result rejected: returned frame aspect does not match the request")
+            decoded.recycle()
+            return CloudEditOutcome.Failed(
+                CloudEditError.Invalid(
+                    CloudEditIssue.GENERIC,
+                    "returned image aspect does not match the request"
+                )
+            )
+        }
         return try {
             val png = codec.encodePng(decoded)
                 ?: return CloudEditOutcome.Failed(CloudEditError.Unknown(null))
@@ -249,18 +314,12 @@ class CloudEditService internal constructor(
                     opacity = DEFAULT_OPACITY,
                     featherPx = staged.featherPx,
                     geometryDigest = CloudGeometryDigest.digest(command.geometry),
-                    providerTag = providerTag(kind)
+                    providerTag = kind.tag
                 )
             )
         } finally {
             if (!decoded.isRecycled) decoded.recycle()
         }
-    }
-
-    private fun providerTag(kind: CloudProviderKind): String = when (kind) {
-        CloudProviderKind.OPENAI_COMPATIBLE -> "openai"
-        CloudProviderKind.GEMINI -> "gemini"
-        CloudProviderKind.COMFY_UI -> "comfyui"
     }
 
     private sealed interface Staging {
@@ -273,12 +332,4 @@ class CloudEditService internal constructor(
         val blendMaskPng: ByteArray?,
         val featherPx: Float
     )
-
-    private companion object {
-        /** One upload mask staging folder under `cacheDir`. */
-        const val MASK_DIR_NAME = "cloud_masks"
-
-        /** A freshly generated layer is fully applied; the user may lower it with the slider. */
-        const val DEFAULT_OPACITY = 100
-    }
 }

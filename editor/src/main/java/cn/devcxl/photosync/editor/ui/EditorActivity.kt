@@ -9,6 +9,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.Toast
 
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -493,6 +494,12 @@ class EditorActivity : AppCompatActivity(),
     private fun loadInitialPhotoAndEditState() {
         lifecycleScope.launch {
             val loaded = sessionLoader.load(sourcePath, isRaw, preferLinearSource)
+            // Checked before hasSource: the source may be readable while the stored edit was written
+            // by a newer app version, and reporting "source missing" would hide the real problem.
+            if (loaded.unsupportedVersion) {
+                showNewerSchemaDialog()
+                return@launch
+            }
             if (!loaded.hasSource) {
                 Toast.makeText(this@EditorActivity, R.string.editor_source_missing, Toast.LENGTH_SHORT).show()
                 finish()
@@ -507,6 +514,21 @@ class EditorActivity : AppCompatActivity(),
             aiTools.restoreSky(loaded.graph)
             rawDenoiseCoordinator.onSourceLoaded(loaded.graph)
         }
+    }
+
+    /**
+     * Explains that the photo was edited by a newer app version and closes the editor without
+     * touching the stored document (spec §7). Not cancellable: the editor has nothing to offer until
+     * the app is upgraded, and dismissing it would leave a neutral graph on screen that Done would
+     * save over the newer data.
+     */
+    private fun showNewerSchemaDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.editor_schema_newer_title)
+            .setMessage(R.string.editor_schema_newer_message)
+            .setCancelable(false)
+            .setPositiveButton(R.string.editor_hint_confirm) { _, _ -> finish() }
+            .show()
     }
 
     companion object {

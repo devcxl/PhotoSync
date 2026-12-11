@@ -83,6 +83,30 @@
                     android:text="@string/cloud_master_off_hint"
                     android:textColor="@color/badge_raw_text"
                     android:textSize="12sp"/>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@color/darkroom_surface_elevated"/>
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/cloudLayeredSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/cloud_layered_title"
+                    android:textColor="@color/darkroom_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold"/>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/cloud_layered_desc"
+                    android:textColor="@color/darkroom_text_secondary"
+                    android:textSize="12sp"/>
             </LinearLayout>
 
             <TextView
@@ -244,6 +268,68 @@
                     android:textColor="@color/darkroom_text_primary"
                     android:textColorHint="@color/darkroom_text_muted"
                     android:textSize="14sp"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/cloudModelsSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/cloud_models_title"
+                        android:textColor="@color/darkroom_text_primary"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/cloudModelAddButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_glass_pill"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:text="@string/cloud_model_add"
+                        android:textAllCaps="false"
+                        android:textColor="@color/darkroom_text_primary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/cloud_models_hint"
+                    android:textColor="@color/darkroom_text_muted"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/cloudModelsEmptyText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/cloud_models_empty"
+                    android:textColor="@color/darkroom_text_muted"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/cloudModelList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
             </LinearLayout>
 
             <TextView

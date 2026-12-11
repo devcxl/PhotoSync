@@ -159,9 +159,21 @@ internal class EditorAiToolHost(
             postPassAProvider = { postPassABitmap() },
             paintedMaskProvider = { paintedMaskBitmap() },
             subjectMaskProvider = { subjectController.currentMask() },
+            sourceAspectProvider = {
+                previewSession.source?.let { it.width.toFloat() / it.height }
+            },
             onGraphCommitted = { onGraphChanged() },
             onCloudLayerPreview = { layer ->
-                onPreviewGraph(undoController.currentGraph.copy(cloudLayer = layer))
+                onPreviewGraph(
+                    if (layer == null) {
+                        undoController.currentGraph
+                    } else {
+                        undoController.currentGraph.withLayerReplacing(layer)
+                    }
+                )
+            },
+            onCloudCandidatePreview = { graph ->
+                onPreviewGraph(graph ?: undoController.currentGraph)
             }
         )
         cloud.installGeometryGuard(undoController)

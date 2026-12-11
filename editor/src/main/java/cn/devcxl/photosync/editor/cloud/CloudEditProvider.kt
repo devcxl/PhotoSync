@@ -33,7 +33,26 @@ enum class CloudProviderKind {
     GEMINI,
 
     /** A self-hosted ComfyUI server driven through its raw HTTP routes. */
-    COMFY_UI
+    COMFY_UI,
+
+    /** The Volcengine Ark image API (`/api/v3/images/generations`); JSON body, no mask input. */
+    ARK
+    ;
+
+    /**
+     * Stable, credential-free tag stored with a generated layer or proposal.
+     *
+     * Declared once on the enum instead of as a private helper in each service: the relight path had
+     * its own copy that silently omitted [ARK], which turned a forgotten branch into a runtime
+     * fallthrough rather than a compile error.
+     */
+    val tag: String
+        get() = when (this) {
+            OPENAI_COMPATIBLE -> "openai"
+            GEMINI -> "gemini"
+            COMFY_UI -> "comfyui"
+            ARK -> "ark"
+        }
 }
 
 /**

@@ -240,7 +240,7 @@ internal class EditorPreviewSession(
      * that belongs to another framing.
      */
     fun decodeCloudLayer(graph: EditGraph): CloudLayerPixels? {
-        if (graph.cloudLayer == null) return null
+        if (graph.cloudLayers.isEmpty()) return null
         val current = source ?: return null
         val sourceAspect = current.width.toFloat() / current.height.toFloat()
         val aspect = GeometryMath.outputAspect(graph.geometry, sourceAspect)
@@ -252,7 +252,13 @@ internal class EditorPreviewSession(
             (CLOUD_PREVIEW_MAX_EDGE_PX * aspect).roundToInt().coerceAtLeast(1) to
                 CLOUD_PREVIEW_MAX_EDGE_PX
         }
-        return CloudPreviewBlend.prepare(AiAssetStore(filesDir), graph, width, height)
+        return CloudPreviewBlend.prepare(
+            AiAssetStore(filesDir),
+            graph,
+            width,
+            height,
+            sourceAspect = sourceAspect
+        )
     }
 
     /**

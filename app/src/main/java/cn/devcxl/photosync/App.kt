@@ -28,6 +28,7 @@ import cn.devcxl.photosync.data.RoomEditStore
 import cn.devcxl.photosync.data.RoomTetheredPhotoCommitter
 import cn.devcxl.photosync.data.TetheredIngestResult
 import cn.devcxl.photosync.data.TetheredPhotoIngestor
+import cn.devcxl.photosync.data.newerSchemaPhotoIds
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.editor.R as EditorR
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
@@ -362,27 +363,43 @@ class App : Application() {
      * Cold start is the only moment when no editor session is expected to exist yet, but the sweep
      * still runs asynchronously and an editor or bake can start while it is in flight. The
      * [ActivePhotoEditRegistry] snapshot therefore exempts every photo that is actively held at the
-     * moment the sweep starts. A row that fails to decode aborts the sweep: an unreadable graph may
-     * still own its bytes, and a failed read must never be mistaken for "no references".
+     * moment the sweep starts.
+     *
+     * Rows written by a newer app version are exempted the same way (see [newerSchemaPhotoIds]): this
+     * build cannot read the fields that point at their payloads, so decoding them would collect too
+     * few references and delete assets the newer edit still uses. They are left out of the reference
+     * set and their photo directories are skipped whole, exactly like an actively edited photo.
+     *
+     * A row that fails to decode aborts the sweep: an unreadable graph may still own its bytes, and a
+     * failed read must never be mistaken for "no references".
      */
     private suspend fun collectOrphanAiAssets(db: AppDatabase) {
         try {
             val rows = db.photoEditDao().getAllEdits()
-            val graphs = rows.mapNotNull { row ->
+            val newerPhotos = newerSchemaPhotoIds(rows)
+            val decodableRows = rows.filterNot { row -> row.photoId in newerPhotos }
+            val graphs = decodableRows.mapNotNull { row ->
                 EditGraphJsonCodec.decode(row.graphJson).also { graph ->
                     if (graph == null) {
                         Timber.w("AI asset GC skipped: a persisted edit graph could not be decoded")
                     }
                 }
             }
-            if (graphs.size != rows.size) return
+            if (graphs.size != decodableRows.size) return
+            if (newerPhotos.isNotEmpty()) {
+                Timber.i(
+                    "AI asset GC skips %d photos whose edit is newer than schema %d",
+                    newerPhotos.size,
+                    EditGraph.CURRENT_SCHEMA_VERSION
+                )
+            }
             val store = AiAssetStore(filesDir)
             val referenced = graphs.flatMapTo(HashSet()) { graph ->
                 store.referencedRelativePaths(graph)
             }
             val report = store.collectOrphanAssets(
                 referencedRelativePathsProvider = { referenced },
-                activePhotoIds = ActivePhotoEditRegistry.snapshot()
+                activePhotoIds = ActivePhotoEditRegistry.snapshot() + newerPhotos
             )
             if (report.deletedFiles > 0) {
                 Timber.i(

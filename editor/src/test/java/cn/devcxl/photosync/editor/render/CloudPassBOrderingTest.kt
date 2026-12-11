@@ -114,16 +114,14 @@ class CloudPassBOrderingTest {
     fun shouldSkipTheLayer_whenTheGeometryDigestDoesNotMatch() {
         val boundGeometry = GeometryOps()
         val layer = writeLayer(boundGeometry)
-        val matching = EditGraph(cloudLayer = layer)
+        val matching = EditGraph(cloudLayers = listOf(layer))
         val mismatched = EditGraph(
             geometry = GeometryOps(crop = CropRect(0.1f, 0.2f, 0.9f, 0.8f)),
-            cloudLayer = layer
+            cloudLayers = listOf(layer)
         )
 
         assertNotNull(CloudPreviewBlend.prepare(assets, matching, FRAME, FRAME))
         assertNull(CloudPreviewBlend.prepare(assets, mismatched, FRAME, FRAME))
-        assertTrue(CloudPreviewBlend.isBound(matching))
-        assertTrue(!CloudPreviewBlend.isBound(mismatched))
     }
 
     @Test
@@ -151,10 +149,10 @@ class CloudPassBOrderingTest {
     @Test
     fun shouldFoldTheLayerOpacityIntoTheBakeFrame_whenTheDigestMatches() {
         val layer = writeLayer(GeometryOps()).copy(opacity = 40)
-        val matching = EditGraph(cloudLayer = layer)
+        val matching = EditGraph(cloudLayers = listOf(layer))
         val mismatched = EditGraph(
             geometry = GeometryOps(rotate90 = 1),
-            cloudLayer = layer
+            cloudLayers = listOf(layer)
         )
 
         assertEquals(0.4f, cn.devcxl.photosync.editor.export.BakeFrameFactory.cloudLayerOpacity(matching), 1e-4f)

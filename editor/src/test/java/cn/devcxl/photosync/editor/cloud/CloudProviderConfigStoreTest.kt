@@ -150,6 +150,56 @@ class CloudProviderConfigStoreTest {
     }
 
     @Test
+    fun shouldKeepLayeredEditingOff_whenOnlyTheByokSwitchWasEnabled() {
+        store.setCloudEnabled(true)
+
+        assertFalse(
+            "enabling BYOK must not opt the user into experimental layered editing",
+            store.isLayeredEditingEnabled()
+        )
+        assertFalse(prefs.getBoolean("cloud_layered_editing", false))
+    }
+
+    @Test
+    fun shouldPersistTheLayeredOptInIndependentlyOfTheByokSwitch() {
+        store.setLayeredEditingEnabled(true)
+        assertFalse("the layered gate does not turn cloud on", store.isCloudEnabled())
+        assertTrue(store.isLayeredEditingEnabled())
+
+        store.setCloudEnabled(true)
+        store.setLayeredEditingEnabled(false)
+        assertTrue("turning the experiment off leaves BYOK on", store.isCloudEnabled())
+        assertFalse(store.isLayeredEditingEnabled())
+        assertFalse(prefs.getBoolean("cloud_layered_editing", false))
+    }
+
+    @Test
+    fun shouldRoundTripAnArkProfileAndBuildItsOwnAdapter_whenCloudIsEnabled() {
+        val profile = CloudProviderProfile(
+            profileId = "ark-beijing",
+            displayName = "Ark Beijing",
+            kind = CloudProviderKind.ARK,
+            baseUrl = "https://ark.cn-beijing.volces.com",
+            model = "user-ark-model"
+        )
+        assertTrue(
+            store.saveProfile(profile, ByokCredential("ark-beijing", apiKey = "ark-key")).isSuccess
+        )
+        store.setCloudEnabled(true)
+
+        val loaded = store.findProfile("ark-beijing")
+        assertEquals(CloudProviderKind.ARK, loaded?.kind)
+        assertEquals("user-ark-model", loaded?.model)
+        val provider = store.createProvider("ark-beijing").getOrThrow()
+        assertEquals(
+            "Ark must be its own adapter, not an OpenAI-compatible profile",
+            CloudProviderKind.ARK,
+            provider.kind
+        )
+        assertEquals(CloudMaskMode.SOFT, provider.capabilities.maskMode)
+    }
+
+    @Test
     fun shouldRejectProfileWithoutBaseUrl_whenSaving() {
         val result = store.saveProfile(openAiProfile().copy(baseUrl = ""))
 
