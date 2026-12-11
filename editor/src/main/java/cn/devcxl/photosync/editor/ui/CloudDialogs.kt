@@ -177,33 +177,75 @@ internal object CloudDialogs {
             .show()
     }
 
+    /**
+     * Builds the field lines every send confirmation shares.
+     *
+     * The sheets differ in what they promise the user — the split adds its native layer cap, the
+     * ordinary edit names the mask it uploads, and each carries its own cost notice — but the
+     * provider, endpoint, model and request-count lines must read identically. Keeping that part in
+     * one place is what stops one sheet from quietly describing a different upload than the other.
+     *
+     * @param providerName Shown only when non-blank.
+     * @param endpoint Shown only when non-blank.
+     * @param modelLineRes Caller's model line, so the "capability unknown" variant stays the
+     *   ordinary edit's business.
+     * @param inputLines The caller's own input lines, in the order they must appear.
+     * @param costRes Caller's own cost notice, or `null` when this request carries none.
+     */
+    internal fun commonConfirmationLines(
+        context: Context,
+        providerName: String,
+        endpoint: String,
+        modelLineRes: Int,
+        modelName: String,
+        inputLines: List<String>,
+        requestCount: Int,
+        costRes: Int?
+    ): List<String> {
+        val lines = mutableListOf<String>()
+        if (providerName.isNotBlank()) {
+            lines += context.getString(R.string.editor_cloud_confirm_provider, providerName)
+        }
+        if (endpoint.isNotBlank()) {
+            lines += context.getString(R.string.editor_cloud_confirm_endpoint, endpoint)
+        }
+        lines += context.getString(modelLineRes, modelName)
+        lines += inputLines
+        lines += context.getString(R.string.editor_cloud_confirm_requests, requestCount)
+        if (costRes != null) lines += context.getString(costRes)
+        return lines
+    }
+
     /** Builds the localized confirmation body; kept separate so it can be asserted on the JVM. */
     internal fun sendConfirmationMessage(
         context: Context,
         confirmation: CloudEditConfirmation
-    ): String {
-        val lines = mutableListOf<String>()
-        if (confirmation.providerName.isNotBlank()) {
-            lines += context.getString(
-                R.string.editor_cloud_confirm_provider,
-                confirmation.providerName
-            )
-        }
-        if (confirmation.endpoint.isNotBlank()) {
-            lines += context.getString(R.string.editor_cloud_confirm_endpoint, confirmation.endpoint)
-        }
-        lines += if (confirmation.capabilityKnown) {
-            context.getString(R.string.editor_cloud_confirm_model, confirmation.modelName)
+    ): String = commonConfirmationLines(
+        context = context,
+        providerName = confirmation.providerName,
+        endpoint = confirmation.endpoint,
+        modelLineRes = if (confirmation.capabilityKnown) {
+            R.string.editor_cloud_confirm_model
         } else {
+            R.string.editor_cloud_confirm_model_unknown
+        },
+        modelName = confirmation.modelName,
+        inputLines = uploadLines(context, confirmation),
+        requestCount = confirmation.requestCount,
+        costRes = R.string.editor_cloud_confirm_cost.takeIf { confirmation.extraCostNotice }
+    ).joinToString("\n")
+
+    /** The staged upload this request would send, plus the mask when it carries one. */
+    private fun uploadLines(
+        context: Context,
+        confirmation: CloudEditConfirmation
+    ): List<String> {
+        val lines = mutableListOf(
             context.getString(
-                R.string.editor_cloud_confirm_model_unknown,
-                confirmation.modelName
+                R.string.editor_cloud_confirm_upload,
+                confirmation.uploadLongEdgePx,
+                confirmation.uploadShortEdgePx
             )
-        }
-        lines += context.getString(
-            R.string.editor_cloud_confirm_upload,
-            confirmation.uploadLongEdgePx,
-            confirmation.uploadShortEdgePx
         )
         val maskWidth = confirmation.maskWidthPx
         val maskHeight = confirmation.maskHeightPx
@@ -214,13 +256,6 @@ internal object CloudDialogs {
                 maskHeight
             )
         }
-        lines += context.getString(
-            R.string.editor_cloud_confirm_requests,
-            confirmation.requestCount
-        )
-        if (confirmation.extraCostNotice) {
-            lines += context.getString(R.string.editor_cloud_confirm_cost)
-        }
-        return lines.joinToString("\n")
+        return lines
     }
 }
