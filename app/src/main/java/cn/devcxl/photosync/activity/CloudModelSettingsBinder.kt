@@ -29,10 +29,6 @@ internal class CloudModelSettingsBinder(
     val emptyText: TextView
 ) {
 
-    /** True when a model can be added: a draft profile must be saved first. */
-    var canAddModels: Boolean = false
-        private set
-
     /**
      * Rebuilds the list.
      *
@@ -51,7 +47,6 @@ internal class CloudModelSettingsBinder(
         onEdit: (CloudModel) -> Unit,
         onDelete: (CloudModel) -> Unit
     ) {
-        canAddModels = profile != null
         list.removeAllViews()
         emptyText.isVisible = models.isEmpty()
         if (profile == null) return

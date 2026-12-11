@@ -333,19 +333,6 @@ class CloudModelSettingsTest {
     }
 
     @Test
-    fun shouldRefuseToAddModels_whenTheProfileIsStillADraft() {
-        val binder = binder()
-
-        binder.render(null, emptyList(), null, {}, {}, {})
-
-        assertFalse(
-            "A model needs a saved provider to own its endpoint and credential",
-            binder.canAddModels
-        )
-        assertEquals(LinearLayout.VISIBLE, binder.emptyText.visibility)
-    }
-
-    @Test
     fun shouldRouteRowActions_whenTheUserTapsThem() {
         val binder = binder()
         val model = knownModel()

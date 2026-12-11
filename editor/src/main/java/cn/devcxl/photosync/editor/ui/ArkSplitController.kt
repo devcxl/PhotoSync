@@ -259,7 +259,7 @@ internal class ArkSplitController(
             val outcome = try {
                 executor.execute(command) { stage ->
                     launch(Dispatchers.Main) {
-                        host.updateProgress(labelFor(stage), percentFor(stage))
+                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
                     }
                 }
             } catch (cancel: CancellationException) {
@@ -360,7 +360,7 @@ internal class ArkSplitController(
             val outcome = try {
                 fallbackExecutor.execute(command) { stage ->
                     launch(Dispatchers.Main) {
-                        host.updateProgress(labelFor(stage), percentFor(stage))
+                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
                     }
                 }
             } catch (cancel: CancellationException) {
@@ -468,23 +468,6 @@ internal class ArkSplitController(
         ArkSplitInputIssue.SPLIT_NOT_DECLARED -> R.string.editor_ark_split_model_unsupported
         ArkSplitInputIssue.PROVIDER_NOT_ARK -> R.string.editor_ark_split_requires_ark
         ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED -> R.string.editor_cloud_provider_config_changed
-    }
-
-    private fun labelFor(stage: CloudJobStage): Int = when (stage) {
-        CloudJobStage.SUBMITTING ->
-            R.string.editor_cloud_progress_submitting
-        CloudJobStage.QUEUED,
-        CloudJobStage.RUNNING ->
-            R.string.editor_cloud_progress_generating
-        CloudJobStage.DOWNLOADING ->
-            R.string.editor_cloud_progress_downloading
-    }
-
-    private fun percentFor(stage: CloudJobStage): Int = when (stage) {
-        CloudJobStage.SUBMITTING -> 15
-        CloudJobStage.QUEUED -> 30
-        CloudJobStage.RUNNING -> 55
-        CloudJobStage.DOWNLOADING -> 85
     }
 
     private data class Snapshot(

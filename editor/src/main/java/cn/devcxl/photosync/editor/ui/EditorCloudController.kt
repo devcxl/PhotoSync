@@ -273,7 +273,7 @@ internal class EditorCloudController(
         if (issue != null) {
             // A stored model may not run this request: unknown capability, another task only, or an
             // upload above its declared limits. Nothing is staged and no confirmation is shown.
-            host.showToast(labelFor(issue))
+            host.showToast(cloudInputIssueLabel(issue))
             return
         }
         val token = beginGeneration()
@@ -484,7 +484,9 @@ internal class EditorCloudController(
                 executor.execute(command) { stage ->
                     // A provider may report from its own worker thread; the launch keeps the update
                     // on the main thread and cancels it together with this job.
-                    launch(Dispatchers.Main) { host.updateProgress(labelFor(stage), percentFor(stage)) }
+                    launch(Dispatchers.Main) {
+                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
+                    }
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -556,7 +558,7 @@ internal class EditorCloudController(
                 CloudEditOutcome.ConsentRequired ->
                     host.showConsentDialog { if (isGenerationCurrent(token)) startGeneration(token) }
                 CloudEditOutcome.ProviderUnavailable -> host.showToast(R.string.editor_cloud_failed)
-                is CloudEditOutcome.InvalidInput -> host.showToast(labelFor(outcome.issue))
+                is CloudEditOutcome.InvalidInput -> host.showToast(cloudInputIssueLabel(outcome.issue))
             }
         } finally {
             // A cross-provider pick is scoped to one submission, not to the whole editor session.
@@ -675,29 +677,6 @@ internal class EditorCloudController(
 
     private fun keyOf(target: CloudModelTarget): String = "${target.profileId}/${target.modelId}"
 
-
-    private fun labelFor(stage: CloudJobStage): Int = cloudStageLabel(stage)
-
-    private fun percentFor(stage: CloudJobStage): Int = cloudStagePercent(stage)
-
-    private fun labelFor(issue: CloudEditInputIssue): Int = when (issue) {
-        CloudEditInputIssue.MISSING_SOURCE -> R.string.editor_cloud_source_unavailable
-        CloudEditInputIssue.MISSING_PAINTED_MASK -> R.string.editor_cloud_painted_mask_missing
-        CloudEditInputIssue.MISSING_SUBJECT_MASK -> R.string.editor_cloud_subject_mask_missing
-        CloudEditInputIssue.BLANK_PROMPT -> R.string.editor_cloud_prompt_required
-        CloudEditInputIssue.MASK_NOT_SUPPORTED -> R.string.editor_cloud_mask_unsupported
-        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY ->
-            R.string.editor_cloud_model_capability_unknown
-        CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED ->
-            R.string.editor_cloud_model_task_unsupported
-        CloudEditInputIssue.UPLOAD_LIMIT_EXCEEDED -> R.string.editor_cloud_model_limit_exceeded
-        CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED ->
-            R.string.editor_cloud_model_format_unsupported
-        CloudEditInputIssue.PROVIDER_CONFIG_CHANGED ->
-            R.string.editor_cloud_provider_config_changed
-        CloudEditInputIssue.MASK_SOURCE_MISMATCH -> R.string.editor_cloud_mask_source_mismatch
-    }
-
     /** Short form of the same reason, for the panel hint line next to the disabled button. */
     private fun shortLabelFor(issue: CloudEditInputIssue): Int = when (issue) {
         CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY ->
@@ -707,7 +686,7 @@ internal class EditorCloudController(
         CloudEditInputIssue.UPLOAD_LIMIT_EXCEEDED -> R.string.editor_cloud_model_limit_exceeded_hint
         CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED ->
             R.string.editor_cloud_model_format_unsupported_hint
-        else -> labelFor(issue)
+        else -> cloudInputIssueLabel(issue)
     }
 
     private companion object {
