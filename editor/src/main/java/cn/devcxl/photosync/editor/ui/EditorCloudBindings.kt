@@ -238,7 +238,8 @@ internal object EditorCloudBindings {
             relightExecutor = CloudRelightService(context, photoId, providers),
             problemInspector = { graph ->
                 cloudLayerProblem(
-                    CloudLayerSetResolver(AiAssetStore(context.filesDir)).inspectDetailed(graph)
+                    CloudLayerSetResolver(AiAssetStore(context.filesDir))
+                        .inspectDetailed(graph, sourceAspectProvider())
                 )
             },
             layerTargetStore = PreferencesCloudLayerTargetStore(SettingsStorage.open(context), photoId),
@@ -266,6 +267,12 @@ internal fun cloudLayerProblem(inspection: CloudLayerSetInspection): CloudLayerP
         } else {
             CloudLayerProblem.FIXED_MASK_MISSING
         }
+        CloudLayerSetStatus.SOURCE_ASPECT_MISSING -> return if (inspection.baseRetained) {
+            CloudLayerProblem.BASE_KEPT_SOURCE_ASPECT_MISSING
+        } else {
+            CloudLayerProblem.SOURCE_ASPECT_MISSING
+        }
+        CloudLayerSetStatus.OPACITY_ZERO -> return CloudLayerProblem.OPACITY_ZERO
         else -> Unit
     }
     val problems = inspection.problems

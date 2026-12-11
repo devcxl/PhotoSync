@@ -56,6 +56,37 @@ class CloudLayerProblemMappingTest {
     }
 
     @Test
+    fun shouldNameTheMissingSourceAspect_whenNoBaseSurvives() {
+        val inspection = CloudLayerSetInspection(
+            status = CloudLayerSetStatus.SOURCE_ASPECT_MISSING,
+            problems = mapOf(LayerRole.SUBJECT to CloudLayerSetStatus.SOURCE_ASPECT_MISSING)
+        )
+
+        assertEquals(CloudLayerProblem.SOURCE_ASPECT_MISSING, cloudLayerProblem(inspection))
+    }
+
+    @Test
+    fun shouldNameTheKeptBase_whenTheSourceAspectIsMissingButTheBaseSurvives() {
+        val inspection = CloudLayerSetInspection(
+            status = CloudLayerSetStatus.SOURCE_ASPECT_MISSING,
+            problems = mapOf(LayerRole.SUBJECT to CloudLayerSetStatus.SOURCE_ASPECT_MISSING),
+            baseRetained = true
+        )
+
+        assertEquals(
+            CloudLayerProblem.BASE_KEPT_SOURCE_ASPECT_MISSING,
+            cloudLayerProblem(inspection)
+        )
+    }
+
+    @Test
+    fun shouldNameTheZeroOpacity_whenEveryRoleIsFullyTransparent() {
+        val inspection = CloudLayerSetInspection(CloudLayerSetStatus.OPACITY_ZERO)
+
+        assertEquals(CloudLayerProblem.OPACITY_ZERO, cloudLayerProblem(inspection))
+    }
+
+    @Test
     fun shouldReturnNull_whenEveryLayerIsHealthy() {
         assertNull(cloudLayerProblem(CloudLayerSetInspection(CloudLayerSetStatus.COMPOSED)))
     }

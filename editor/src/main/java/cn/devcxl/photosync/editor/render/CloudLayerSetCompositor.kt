@@ -29,11 +29,25 @@ enum class CloudLayerSetStatus {
     /** A role layer is bound to a different fixed-mask asset than the graph now references. */
     MASK_CHANGED,
 
+    /**
+     * The mask is readable but cannot be placed on the frame: a non-identity framing needs the
+     * upright pre-crop source aspect to invert the Pass A transform, and the caller had none.
+     */
+    SOURCE_ASPECT_MISSING,
+
     /** Every present role layer belongs to a different Pass A framing. */
     GEOMETRY_MISMATCH,
 
     /** Every present role layer failed its content-addressed asset check. */
     ASSET_INVALID,
+
+    /**
+     * Every present role layer is fully transparent, so the set renders nothing.
+     *
+     * Distinct from [ASSET_INVALID]: the layers are intact and only their opacity is zero, so
+     * regenerating them is not the remedy.
+     */
+    OPACITY_ZERO,
 
     /**
      * Both present roles could not be fused, but a healthy legacy whole-image base was applied on
@@ -257,6 +271,12 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         if (present.any { it.fixedMaskRef?.trim() != maskRef }) {
             return baseOnlyOr(graph, width, height, CloudLayerSetStatus.MASK_CHANGED)
         }
+        // A non-identity framing maps the pre-crop mask through the Pass A inverse, which needs the
+        // upright source aspect. Name that reason explicitly instead of letting the mask loader's
+        // `null` report the mask as missing.
+        if (!graph.geometry.isIdentity() && !isUsableAspect(sourceAspect)) {
+            return baseOnlyOr(graph, width, height, CloudLayerSetStatus.SOURCE_ASPECT_MISSING)
+        }
         val mask = maskLoader.coverage(maskRef, graph.geometry, width, height, sourceAspect)
             ?: return baseOnlyOr(graph, width, height, CloudLayerSetStatus.NO_FIXED_MASK)
 
@@ -285,10 +305,12 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
             return CloudLayerSetComposite(CloudLayerSetStatus.COMPOSED, pixels)
         }
         val statuses = listOfNotNull(subjectLoad.status, backgroundLoad.status, baseLoad.status)
-        val status = if (statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.GEOMETRY_MISMATCH }) {
-            CloudLayerSetStatus.GEOMETRY_MISMATCH
-        } else {
-            CloudLayerSetStatus.ASSET_INVALID
+        val status = when {
+            statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.OPACITY_ZERO } ->
+                CloudLayerSetStatus.OPACITY_ZERO
+            statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.GEOMETRY_MISMATCH } ->
+                CloudLayerSetStatus.GEOMETRY_MISMATCH
+            else -> CloudLayerSetStatus.ASSET_INVALID
         }
         return CloudLayerSetComposite(status)
     }
@@ -300,8 +322,13 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
      * so it can report a missing asset or a changed mask without deleting anything or regenerating.
      * A healthy role is simply absent from [CloudLayerSetInspection.problems]; the caller keeps
      * rendering it.
+     *
+     * @param sourceAspect Width/height ratio of the upright **pre-crop** source, or `null` when the
+     *   caller cannot supply it. Must match what [resolve] receives, or the panel would contradict
+     *   the frame: a non-identity framing without one is a [CloudLayerSetStatus.SOURCE_ASPECT_MISSING]
+     *   refusal, not a missing mask.
      */
-    fun inspectDetailed(graph: EditGraph): CloudLayerSetInspection {
+    fun inspectDetailed(graph: EditGraph, sourceAspect: Float? = null): CloudLayerSetInspection {
         val subjectLayer = graph.layerForRole(LayerRole.SUBJECT)
         val backgroundLayer = graph.layerForRole(LayerRole.BACKGROUND)
         val baseLayer = graph.layerForRole(LayerRole.UNSPECIFIED)
@@ -317,11 +344,16 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
                 roleLayers.any { it.fixedMaskRef?.trim() != maskRef } ->
                     CloudLayerSetStatus.MASK_CHANGED
                 else -> {
+                    // The mask must decode, not merely exist: the resolver decodes it to build the
+                    // coverage, so an undecodable payload is the same refusal, not a healthy set.
                     val maskDigest = SubjectMaskCodec.digestFromRef(maskRef)
+                    val payload = maskDigest?.let { assets.read(maskRef, it) }
                     when {
                         maskDigest == null -> CloudLayerSetStatus.NO_FIXED_MASK
-                        assets.read(maskRef, maskDigest) == null ->
-                            CloudLayerSetStatus.NO_FIXED_MASK
+                        payload == null -> CloudLayerSetStatus.NO_FIXED_MASK
+                        SubjectMaskCodec.decode(payload) == null -> CloudLayerSetStatus.NO_FIXED_MASK
+                        !graph.geometry.isIdentity() && !isUsableAspect(sourceAspect) ->
+                            CloudLayerSetStatus.SOURCE_ASPECT_MISSING
                         else -> null
                     }
                 }
@@ -344,13 +376,26 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
             inspectLayer(layer, graph)?.let { problems[LayerRole.UNSPECIFIED] = it }
         }
         val status = when {
+            // Only the opacity is zero here: the layers passed their asset checks, so "asset broken"
+            // would send the user off to regenerate intact files.
+            problems.isEmpty() && baseLayer == null && roleLayers.all { it.opacity <= 0 } ->
+                CloudLayerSetStatus.OPACITY_ZERO
             problems.isEmpty() -> CloudLayerSetStatus.COMPOSED
             problems.values.all { it == CloudLayerSetStatus.GEOMETRY_MISMATCH } ->
                 CloudLayerSetStatus.GEOMETRY_MISMATCH
             else -> CloudLayerSetStatus.ASSET_INVALID
         }
-        return CloudLayerSetInspection(status, problems)
+        // One damaged role does not take the healthy base down with it: the resolver still renders it
+        // under the surviving layers, so the panel may not imply the whole edit went away.
+        val baseRetained = baseLayer != null &&
+            problems[LayerRole.UNSPECIFIED] == null &&
+            problems.keys.any { it != LayerRole.UNSPECIFIED }
+        return CloudLayerSetInspection(status, problems, baseRetained)
     }
+
+    /** True when the aspect can drive the Pass A inverse: finite and strictly positive. */
+    private fun isUsableAspect(sourceAspect: Float?): Boolean =
+        sourceAspect != null && sourceAspect.isFinite() && sourceAspect > 0.0f
 
     /** @return The layer's own problem, or `null` when it is healthy. */
     private fun inspectLayer(layer: CloudEditLayerRef, graph: EditGraph): CloudLayerSetStatus? {

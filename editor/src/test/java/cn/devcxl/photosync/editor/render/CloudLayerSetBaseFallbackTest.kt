@@ -25,6 +25,7 @@ import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
+import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.GeometryOps
 import cn.devcxl.photosync.editor.domain.LayerRole
@@ -120,6 +121,76 @@ class CloudLayerSetBaseFallbackTest {
             CloudLayerProblem.BASE_KEPT_MASK_CHANGED,
             cloudLayerProblem(inspection)
         )
+    }
+
+    @Test
+    fun shouldKeepTheBaseAndNameIt_whenTheFramingNeedsASourceAspectThatIsMissing() {
+        // The roles are healthy but their mask cannot be placed on the cropped frame; the base is the
+        // only thing left that keeps the photo from reverting to the original.
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val cropGeometry = GeometryOps(crop = CropRect(0.2f, 0.1f, 0.9f, 0.8f))
+        val cropDigest = CloudGeometryDigest.digest(cropGeometry)
+        val base = writeBase(SOLID_BLUE).copy(geometryDigest = cropDigest)
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            geometry = cropGeometry,
+            cloudLayers = listOf(
+                base,
+                writeRoleLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef)
+                    .copy(geometryDigest = cropDigest),
+                writeRoleLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+                    .copy(geometryDigest = cropDigest)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertEquals(CloudLayerSetStatus.BASE_ONLY, result.status)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        assertEquals(SOLID_BLUE, frame[0])
+
+        val inspection = CloudLayerSetResolver(assets).inspectDetailed(graph)
+        assertEquals(CloudLayerSetStatus.SOURCE_ASPECT_MISSING, inspection.status)
+        assertEquals(
+            "both roles must be named, not hidden behind the base",
+            setOf(LayerRole.SUBJECT, LayerRole.BACKGROUND),
+            inspection.problems.keys
+        )
+        assertTrue("the base is healthy, so it is retained", inspection.baseRetained)
+        assertEquals(
+            CloudLayerProblem.BASE_KEPT_SOURCE_ASPECT_MISSING,
+            cloudLayerProblem(inspection)
+        )
+    }
+
+    @Test
+    fun shouldKeepTheBaseAndNameIt_whenARoleAssetIsDamaged() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val base = writeBase(SOLID_BLUE)
+        val background = writeRoleLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+        File(filesDir, background.imageRelPath).writeBytes(byteArrayOf(1, 2, 3))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(base, background)
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+        assertEquals(CloudLayerSetStatus.COMPOSED, result.status)
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        frame.indices.forEach { index ->
+            assertEquals("the damaged role is skipped, so the base owns the frame", SOLID_BLUE, frame[index])
+        }
+
+        val inspection = CloudLayerSetResolver(assets).inspectDetailed(graph)
+        assertEquals(CloudLayerSetStatus.ASSET_INVALID, inspection.status)
+        assertEquals(setOf(LayerRole.BACKGROUND), inspection.problems.keys)
+        assertTrue(
+            "the base renders under the damaged role, so it must be advertised as retained",
+            inspection.baseRetained
+        )
+        assertEquals(CloudLayerProblem.BACKGROUND_DEGRADED, cloudLayerProblem(inspection))
     }
 
     @Test

@@ -40,11 +40,20 @@ internal enum class CloudLayerProblem(val messageRes: Int) {
     /** The graph has no readable fixed SubjectMask, so the role layer cannot be composed. */
     FIXED_MASK_MISSING(R.string.editor_cloud_problem_fixed_mask_missing),
 
+    /** The framing needs the original photo's aspect to map the fixed mask, and it is unavailable. */
+    SOURCE_ASPECT_MISSING(R.string.editor_cloud_problem_source_aspect_missing),
+
+    /** Every role layer is fully transparent, so the set renders nothing. */
+    OPACITY_ZERO(R.string.editor_cloud_problem_opacity_zero),
+
     /** The roles are unusable because the mask changed, but the legacy base is still applied. */
     BASE_KEPT_MASK_CHANGED(R.string.editor_cloud_problem_base_kept_mask_changed),
 
     /** The roles are unusable for lack of a fixed mask, but the legacy base is still applied. */
     BASE_KEPT_FIXED_MASK_MISSING(R.string.editor_cloud_problem_base_kept_fixed_mask_missing),
+
+    /** The roles are unusable for lack of a source aspect, but the legacy base is still applied. */
+    BASE_KEPT_SOURCE_ASPECT_MISSING(R.string.editor_cloud_problem_base_kept_source_aspect_missing),
 
     /** The layer belongs to a different Pass A framing. */
     GEOMETRY_MISMATCH(R.string.editor_cloud_problem_geometry_mismatch)

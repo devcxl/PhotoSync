@@ -104,6 +104,9 @@
     <string name="editor_cloud_problem_fixed_mask_missing">No readable fixed subject mask, so this layer cannot be composed. Generate a subject mask first.</string>
     <string name="editor_cloud_problem_base_kept_mask_changed">The subject mask changed, so the subject/background layers cannot be composed. The earlier whole-image cloud base is kept, so the photo does not fall back to the original.</string>
     <string name="editor_cloud_problem_base_kept_fixed_mask_missing">No readable fixed subject mask, so the subject/background layers cannot be composed. The earlier whole-image cloud base is kept, so the photo does not fall back to the original.</string>
+    <string name="editor_cloud_problem_source_aspect_missing">This framing needs the original photo\'s aspect ratio to map the subject mask. Reopen the photo or regenerate the subject mask.</string>
+    <string name="editor_cloud_problem_base_kept_source_aspect_missing">This framing cannot map the subject mask, so the subject/background layers are not composed. The earlier whole-image cloud base is kept, so the photo does not fall back to the original.</string>
+    <string name="editor_cloud_problem_opacity_zero">This layer\'s opacity is 0, so nothing from it is shown.</string>
     <string name="editor_cloud_problem_geometry_mismatch">This layer does not match the current framing. Regenerate or remove it; it is not reprojected automatically.</string>
     <string name="editor_cloud_mask_unsupported">This endpoint has no mask node configured; only whole-image edits are available</string>
     <string name="editor_cloud_mask_source_mismatch">The subject mask does not match the current photo\'s aspect (it may come from the pre-rotation or cropped frame). Nothing is uploaded this time, to avoid a misaligned mask; regenerate the subject mask</string>

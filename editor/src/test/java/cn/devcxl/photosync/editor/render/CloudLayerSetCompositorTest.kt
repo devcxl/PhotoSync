@@ -315,6 +315,108 @@ class CloudLayerSetCompositorTest {
     }
 
     @Test
+    fun shouldRefuseTheSet_whenTheFramingNeedsASourceAspectThatIsMissing() {
+        // A crop cannot place the pre-crop mask without the upright source aspect: the set must be
+        // refused for that reason, not reported as a missing fixed mask.
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f), width = 4, height = 1)
+        val cropGeometry = GeometryOps(crop = CropRect(0.75f, 0f, 1f, 1f))
+        val background = writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef, width = 4, height = 1)
+            .copy(geometryDigest = CloudGeometryDigest.digest(cropGeometry))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            geometry = cropGeometry,
+            cloudLayers = listOf(background)
+        )
+        val resolver = CloudLayerSetResolver(assets)
+
+        listOf(null, 0.0f, Float.NaN, Float.POSITIVE_INFINITY).forEach { aspect ->
+            val refused = resolver.resolve(graph, 2, 1, aspect)
+            assertEquals(
+                "aspect=$aspect cannot place the mask across a non-identity framing",
+                CloudLayerSetStatus.SOURCE_ASPECT_MISSING,
+                refused.status
+            )
+            assertNull(refused.pixels)
+        }
+
+        // The same graph composes once a usable source aspect is supplied.
+        assertTrue(resolver.resolve(graph, 2, 1, sourceAspect = 4.0f).isComposed)
+    }
+
+    @Test
+    fun shouldKeepTheHealthyRole_whenTheOtherRoleHasZeroOpacity() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef, opacity = 0),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertTrue("a fully transparent sibling must not invalidate the set", result.isComposed)
+        val frame = BASE_FRAME.copyOf()
+        val before = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        // The transparent subject contributes nothing; the background owns its hard region.
+        assertUnchanged(before, frame, intArrayOf(0, 1, 4, 5))
+        assertEquals(SOLID_RED, frame[2])
+        assertEquals(SOLID_RED, frame[6])
+    }
+
+    @Test
+    fun shouldReportOpacityZero_whenEveryRoleIsFullyTransparentAndNoBaseExists() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef, opacity = 0),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef, opacity = 0)
+            )
+        )
+        val resolver = CloudLayerSetResolver(assets)
+
+        val result = resolver.resolve(graph, WIDTH, HEIGHT)
+
+        assertEquals(
+            "nothing is rendered because every role is transparent, not because an asset is broken",
+            CloudLayerSetStatus.OPACITY_ZERO,
+            result.status
+        )
+        assertNull(result.pixels)
+        assertEquals(
+            CloudLayerSetStatus.OPACITY_ZERO,
+            resolver.inspectDetailed(graph).status
+        )
+    }
+
+    @Test
+    fun shouldKeepTheBase_whenEveryRoleIsFullyTransparent() {
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeBase(SOLID_BLUE),
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef, opacity = 0),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef, opacity = 0)
+            )
+        )
+
+        val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
+
+        assertEquals(
+            "the transparent roles render nothing, so the healthy base is what the user sees",
+            CloudLayerSetStatus.COMPOSED,
+            result.status
+        )
+        val frame = BASE_FRAME.copyOf()
+        blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
+        frame.indices.forEach { index -> assertEquals(SOLID_BLUE, frame[index]) }
+    }
+
+    @Test
     fun shouldKeepTheLegacyBaseInTheSubjectRegion_whenTheBackgroundRoleIsAdded() {
         val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
         val graph = EditGraph(
@@ -484,14 +586,15 @@ class CloudLayerSetCompositorTest {
         color: Int,
         maskRef: String,
         width: Int = WIDTH,
-        height: Int = HEIGHT
+        height: Int = HEIGHT,
+        opacity: Int = 100
     ): CloudEditLayerRef {
         val ref = checkNotNull(assets.write(PHOTO_ID, AiAssetKind.CLOUD_LAYER, pngBytes(color, width, height)))
         return CloudEditLayerRef(
             imageRelPath = ref.relativePath,
             maskRelPath = null,
             sha256 = ref.sha256,
-            opacity = 100,
+            opacity = opacity,
             geometryDigest = CloudGeometryDigest.digest(GeometryOps()),
             providerTag = "test",
             role = role,

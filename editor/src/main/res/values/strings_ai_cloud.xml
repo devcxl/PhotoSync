@@ -103,6 +103,9 @@
     <string name="editor_cloud_problem_fixed_mask_missing">缺少可读取的固定主体蒙版，无法合成该层；请先生成主体蒙版。</string>
     <string name="editor_cloud_problem_base_kept_mask_changed">主体蒙版已更换，主体 / 背景层无法合成；已保留此前的整图云端基底，画面不会退回原片。</string>
     <string name="editor_cloud_problem_base_kept_fixed_mask_missing">缺少可读取的固定主体蒙版，主体 / 背景层无法合成；已保留此前的整图云端基底，画面不会退回原片。</string>
+    <string name="editor_cloud_problem_source_aspect_missing">当前构图需要原始画面比例才能映射主体蒙版；请重新打开照片或重新生成主体蒙版。</string>
+    <string name="editor_cloud_problem_base_kept_source_aspect_missing">当前构图无法映射主体蒙版，主体 / 背景层未合成；已保留此前的整图云端基底，画面不会退回原片。</string>
+    <string name="editor_cloud_problem_opacity_zero">当前图层不透明度为 0，画面不显示该层。</string>
     <string name="editor_cloud_problem_geometry_mismatch">该层与当前画幅不匹配，可重新生成或移除；不会自动重投影。</string>
     <string name="editor_cloud_mask_unsupported">当前云端端点未配置局部蒙版节点，仅支持整图改图</string>
     <string name="editor_cloud_mask_source_mismatch">主体蒙版与当前原图比例不一致（可能来自旋转前或裁剪后的帧），为避免蒙版错位本次不会上传；请重新生成主体蒙版</string>
