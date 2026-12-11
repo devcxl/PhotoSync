@@ -11,6 +11,7 @@ import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.LayerRole
+import cn.devcxl.photosync.editor.domain.isSha256Hex
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
 
 /** Why the subject/background layer set was or was not fused into one Post-Pass A layer. */
@@ -50,12 +51,10 @@ enum class CloudLayerSetStatus {
  *
  * @property status What happened.
  * @property pixels The single Post-Pass A layer to stage, or `null` when nothing applies.
- * @property appliedRoles The roles that contributed pixels.
  */
 class CloudLayerSetComposite(
     val status: CloudLayerSetStatus,
-    val pixels: CloudLayerPixels? = null,
-    val appliedRoles: Set<LayerRole> = emptySet()
+    val pixels: CloudLayerPixels? = null
 ) {
     val isComposed: Boolean get() = status == CloudLayerSetStatus.COMPOSED
 }
@@ -261,11 +260,17 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         val mask = maskLoader.coverage(maskRef, graph.geometry, width, height, sourceAspect)
             ?: return baseOnlyOr(graph, width, height, CloudLayerSetStatus.NO_FIXED_MASK)
 
-        val subjectLoad = load(subjectLayer, graph, width, height)
-        val backgroundLoad = load(backgroundLayer, graph, width, height)
+        val subjectLoad = loadLayer(subjectLayer, graph, width, height, useOwnMask = false)
+        val backgroundLoad = loadLayer(backgroundLayer, graph, width, height, useOwnMask = false)
         // The legacy whole-image layer is the pre-edit base: roles are blended on top of it, so an
         // untouched region keeps those pixels instead of the original film.
-        val baseLoad = loadBase(graph.layerForRole(LayerRole.UNSPECIFIED), graph, width, height)
+        val baseLoad = loadLayer(
+            graph.layerForRole(LayerRole.UNSPECIFIED),
+            graph,
+            width,
+            height,
+            useOwnMask = true
+        )
         val subject = subjectLoad.pixels
         val background = backgroundLoad.pixels
         val pixels = CloudLayerSetCompositor.compose(
@@ -277,11 +282,7 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
             height
         )
         if (pixels != null) {
-            val applied = buildSet {
-                if (subject != null) add(LayerRole.SUBJECT)
-                if (background != null) add(LayerRole.BACKGROUND)
-            }
-            return CloudLayerSetComposite(CloudLayerSetStatus.COMPOSED, pixels, applied)
+            return CloudLayerSetComposite(CloudLayerSetStatus.COMPOSED, pixels)
         }
         val statuses = listOfNotNull(subjectLoad.status, backgroundLoad.status, baseLoad.status)
         val status = if (statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.GEOMETRY_MISMATCH }) {
@@ -291,12 +292,6 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         }
         return CloudLayerSetComposite(status)
     }
-
-    /**
-     * Backwards-compatible single status. Prefer [inspectDetailed] when the caller must name the
-     * damaged layer: a healthy role never hides a damaged sibling.
-     */
-    fun inspect(graph: EditGraph): CloudLayerSetStatus = inspectDetailed(graph).status
 
     /**
      * Lightweight, pixel-free, per-layer status of the layer set for the panel.
@@ -374,31 +369,36 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
         return name.substringAfterLast('_', "").takeIf(::isSha256Hex)
     }
 
-    private fun isSha256Hex(value: String): Boolean =
-        value.length == 64 && value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
-
-    private fun load(
+    /**
+     * Loads one layer for the frame.
+     *
+     * @param useOwnMask True for the legacy whole-image base, whose own blend mask and opacity
+     *   describe how it covered the original; a role layer is re-pasted through the graph's fixed
+     *   subject mask instead, which only governs the role blend on top of the base.
+     */
+    private fun loadLayer(
         layer: CloudEditLayerRef?,
         graph: EditGraph,
         width: Int,
-        height: Int
+        height: Int,
+        useOwnMask: Boolean
     ): PreparedRole {
         if (layer == null) return PreparedRole(null, null)
-        return when (val loaded = blender.prepareImage(layer, graph.geometry, width, height)) {
+        val loaded = if (useOwnMask) {
+            blender.prepare(layer, graph.geometry, width, height)
+        } else {
+            blender.prepareImage(layer, graph.geometry, width, height)
+        }
+        return when (loaded) {
             is CloudLayerLoad.Ready -> PreparedRole(loaded.pixels, null)
             is CloudLayerLoad.NotApplied -> {
-                Timber.w("Role layer skipped: %s", loaded.status)
+                val label = if (useOwnMask) "Legacy base" else "Role"
+                Timber.w("%s layer skipped: %s", label, loaded.status)
                 PreparedRole(null, loaded.status)
             }
         }
     }
 
-    /**
-     * Loads the legacy base with its **own** blend mask and opacity, unlike a role layer.
-     *
-     * The base is a whole-image result from the pre-split schema, so its mask/opacity describe how it
-     * covered the original; the fixed subject mask only governs the role blend on top.
-     */
     /**
      * A refused role set, unless a healthy legacy base can stand in for it.
      *
@@ -414,29 +414,9 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
     ): CloudLayerSetComposite {
         val base = graph.layerForRole(LayerRole.UNSPECIFIED)
             ?: return CloudLayerSetComposite(refused)
-        val pixels = loadBase(base, graph, width, height).pixels
+        val pixels = loadLayer(base, graph, width, height, useOwnMask = true).pixels
             ?: return CloudLayerSetComposite(refused)
-        return CloudLayerSetComposite(
-            status = CloudLayerSetStatus.BASE_ONLY,
-            pixels = pixels,
-            appliedRoles = setOf(LayerRole.UNSPECIFIED)
-        )
-    }
-
-    private fun loadBase(
-        layer: CloudEditLayerRef?,
-        graph: EditGraph,
-        width: Int,
-        height: Int
-    ): PreparedRole {
-        if (layer == null) return PreparedRole(null, null)
-        return when (val loaded = blender.prepare(layer, graph.geometry, width, height)) {
-            is CloudLayerLoad.Ready -> PreparedRole(loaded.pixels, null)
-            is CloudLayerLoad.NotApplied -> {
-                Timber.w("Legacy base layer skipped: %s", loaded.status)
-                PreparedRole(null, loaded.status)
-            }
-        }
+        return CloudLayerSetComposite(status = CloudLayerSetStatus.BASE_ONLY, pixels = pixels)
     }
 
     private class PreparedRole(val pixels: CloudLayerPixels?, val status: CloudBlendStatus?)

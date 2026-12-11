@@ -168,7 +168,6 @@ class CloudLayerSetCompositorTest {
         val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
 
         assertTrue(result.isComposed)
-        assertEquals(setOf(LayerRole.SUBJECT, LayerRole.BACKGROUND), result.appliedRoles)
         val composed = checkNotNull(result.pixels)
         // Subject hard region receives the subject layer, background hard region the background one.
         val base = BASE_FRAME.copyOf()
@@ -219,7 +218,7 @@ class CloudLayerSetCompositorTest {
 
         assertEquals(
             CloudLayerSetStatus.MASK_CHANGED,
-            CloudLayerSetResolver(assets).inspect(graph)
+            CloudLayerSetResolver(assets).inspectDetailed(graph).status
         )
     }
 
@@ -235,7 +234,7 @@ class CloudLayerSetCompositorTest {
 
         assertEquals(
             CloudLayerSetStatus.ASSET_INVALID,
-            CloudLayerSetResolver(assets).inspect(graph)
+            CloudLayerSetResolver(assets).inspectDetailed(graph).status
         )
     }
 
@@ -285,7 +284,6 @@ class CloudLayerSetCompositorTest {
         val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
 
         assertTrue(result.isComposed)
-        assertEquals(setOf(LayerRole.SUBJECT), result.appliedRoles)
     }
 
     @Test
@@ -330,7 +328,6 @@ class CloudLayerSetCompositorTest {
         val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
 
         assertTrue(result.isComposed)
-        assertEquals(setOf(LayerRole.BACKGROUND), result.appliedRoles)
         val frame = BASE_FRAME.copyOf()
         blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
         // The untouched subject must stay on the pre-edit base pixels, never the original film.
@@ -381,7 +378,6 @@ class CloudLayerSetCompositorTest {
         val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
 
         assertTrue(result.isComposed)
-        assertEquals(setOf(LayerRole.SUBJECT, LayerRole.BACKGROUND), result.appliedRoles)
         val frame = BASE_FRAME.copyOf()
         blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
         assertEquals(SOLID_GREEN, frame[0])
@@ -402,7 +398,6 @@ class CloudLayerSetCompositorTest {
         val result = CloudLayerSetResolver(assets).resolve(graph, WIDTH, HEIGHT)
 
         assertTrue("the healthy role must still render", result.isComposed)
-        assertEquals(setOf(LayerRole.SUBJECT), result.appliedRoles)
         val frame = BASE_FRAME.copyOf()
         blender.blendPrepared(frame, WIDTH, HEIGHT, checkNotNull(result.pixels))
         assertEquals(SOLID_GREEN, frame[0])

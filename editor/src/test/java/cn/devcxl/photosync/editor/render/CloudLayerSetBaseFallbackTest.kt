@@ -82,7 +82,6 @@ class CloudLayerSetBaseFallbackTest {
 
         assertEquals(CloudLayerSetStatus.BASE_ONLY, result.status)
         assertFalse("a base-only result is not a composed role set", result.isComposed)
-        assertEquals(setOf(LayerRole.UNSPECIFIED), result.appliedRoles)
         val pixels = checkNotNull(result.pixels) { "the healthy base must produce pixels" }
 
         val frame = BASE_FRAME.copyOf()

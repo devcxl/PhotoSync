@@ -8,7 +8,7 @@ package cn.devcxl.photosync.editor.domain
  * perspective, rotate/flip, liquify strokes and the face/body MLS warps. Pasting a graded look onto a
  * burst therefore never moves the next frame's crop.
  *
- * The pixel-level AI layers are **never** copy axes: `inpaint` and `cloudLayer` stay with the frame
+ * The pixel-level AI layers are **never** copy axes: `inpaint` and `cloudLayers` stay with the frame
  * they were generated for, even when every copy checkbox is enabled, because a repaired region or a
  * cloud result cannot be re-projected onto another photo's geometry.
  *

@@ -1,15 +1,14 @@
 package cn.devcxl.photosync.editor.export
 
-import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.domain.ColorGradingParams
 import cn.devcxl.photosync.editor.domain.ColumnBandTiling
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.GeometryMath
-import cn.devcxl.photosync.editor.domain.LayerRole
 import cn.devcxl.photosync.editor.domain.PassDEffectsParams
 import cn.devcxl.photosync.editor.domain.SourceSliceRect
 import cn.devcxl.photosync.editor.domain.SpatialDetailParams
 import cn.devcxl.photosync.editor.domain.ToneShaderParams
+import cn.devcxl.photosync.editor.render.EditorRenderStateMath
 
 /**
  * Compiles one [EditGraph] into the graph-constant uniforms of a bake frame.
@@ -67,23 +66,11 @@ internal object BakeFrameFactory {
     /**
      * Effective opacity of the graph's cloud layer, or `0` when it must not be sampled.
      *
-     * The digest check is what keeps a layer generated for one crop from being pasted onto a
-     * different framing; a mismatch silently degrades to "no cloud layer" instead of blending
-     * misaligned pixels.
+     * Delegates to [EditorRenderStateMath.cloudLayerOpacity]: the bake and the preview must agree on
+     * exactly which layers are sampleable, so that rule has one implementation.
      */
-    fun cloudLayerOpacity(graph: EditGraph): Float {
-        if (graph.cloudLayers.isEmpty()) return 0.0f
-        if (graph.hasRoleLayers()) {
-            if (graph.subject.maskRef.isBlank()) return 0.0f
-            val anyBound = graph.cloudLayers
-                .filter { it.role != LayerRole.UNSPECIFIED }
-                .any { CloudGeometryDigest.matches(it, graph.geometry) }
-            return if (anyBound) 1.0f else 0.0f
-        }
-        val layer = graph.cloudLayers.firstOrNull() ?: return 0.0f
-        if (!CloudGeometryDigest.matches(layer, graph.geometry)) return 0.0f
-        return layer.opacity.coerceIn(0, 100) / PERCENT_MAX
-    }
+    fun cloudLayerOpacity(graph: EditGraph): Float =
+        EditorRenderStateMath.cloudLayerOpacity(graph)
 
     /** Inverse homography used for both Pass A and the Tier 2 slice bounds. */
     fun inverseMatrix(graph: EditGraph, source: BakeSourceTextures) =
@@ -91,6 +78,4 @@ internal object BakeFrameFactory {
             graph.geometry,
             source.width.toFloat() / source.height.toFloat()
         )
-
-    private const val PERCENT_MAX = 100.0f
 }

@@ -80,7 +80,7 @@ class RoomEditStore(
             deleteEditForPhoto(photoId)
             return
         }
-        // Migration-on-write: a v1 row loaded into the editor is persisted back as a v2 document
+        // Migration-on-write: a v1 row loaded into the editor is persisted back as a v3 document
         // even when the user only touched a v1 axis, so every new row advertises the current schema.
         val upgraded = sanitized.copy(schema = EditGraph.CURRENT_SCHEMA_VERSION)
         val entity = PhotoEditEntity(

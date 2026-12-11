@@ -20,19 +20,6 @@ import cn.devcxl.photosync.editor.domain.LinearCloudLayer
  */
 internal object CloudPreviewBlend {
 
-    /** True when [graph] has a layer that was generated for its current Pass A framing. */
-    fun isBound(graph: EditGraph): Boolean {
-        if (graph.hasRoleLayers()) {
-            val maskRef = graph.subject.maskRef.trim()
-            if (maskRef.isEmpty()) return false
-            return graph.cloudLayers
-                .filter { it.role != cn.devcxl.photosync.editor.domain.LayerRole.UNSPECIFIED }
-                .all { it.fixedMaskRef?.trim() == maskRef && CloudGeometryDigest.matches(it, graph.geometry) }
-        }
-        val layer = graph.cloudLayers.firstOrNull() ?: return false
-        return CloudGeometryDigest.matches(layer, graph.geometry)
-    }
-
     /**
      * Decodes and resamples the layer for a `width x height` frame.
      *

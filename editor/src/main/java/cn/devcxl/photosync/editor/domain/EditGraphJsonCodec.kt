@@ -3,7 +3,7 @@ package cn.devcxl.photosync.editor.domain
 import java.util.Locale
 
 /**
- * Pure-Kotlin JSON serializer and parser for [EditGraph] v2.
+ * Pure-Kotlin JSON serializer and parser for [EditGraph] v3.
  *
  * The encoder always writes every group, while the decoder treats missing fields as neutral
  * defaults. A schema v1 document therefore decodes losslessly: its absent AI groups fall back to
@@ -15,11 +15,11 @@ import java.util.Locale
 object EditGraphJsonCodec {
 
     /**
-     * Serializes [graph] into the compact schema v2 JSON document persisted in `photo_edits`.
+     * Serializes [graph] into the compact schema v3 JSON document persisted in `photo_edits`.
      *
      * The graph is sanitized first, so the document never carries `NaN`/infinity or an escaping
      * asset path regardless of where the graph came from. Every group is written, including the
-     * neutral AI defaults, which keeps decode symmetric for v2 rows.
+     * neutral AI defaults, which keeps decode symmetric for v3 rows.
      *
      * @param graph Graph to persist; it is sanitized, not mutated.
      * @return The JSON document, safe to store as a Room text column.

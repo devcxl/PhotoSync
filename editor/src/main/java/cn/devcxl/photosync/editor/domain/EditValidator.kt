@@ -2,7 +2,7 @@ package cn.devcxl.photosync.editor.domain
 
 /**
  * Sanitizes an [EditGraph] at persistence and UI boundaries, rejecting `NaN`/`Infinity`
- * and clamping every numeric parameter — including the schema v2 AI groups — into its legal
+ * and clamping every numeric parameter — including the schema v3 AI groups — into its legal
  * domain range before it can reach shader uniforms or an external asset loader.
  */
 object EditValidator {
@@ -13,7 +13,6 @@ object EditValidator {
     private const val MAX_GEOMETRY_DIGEST_LENGTH = 128
     private const val MAX_PROVIDER_TAG_LENGTH = 64
     private const val MAX_CLOUD_FEATHER_PX = 128.0f
-    private const val MAX_CLOUD_LAYERS = 3
 
     /**
      * Returns [graph] with every externally reachable value clamped or dropped into its legal
@@ -22,7 +21,7 @@ object EditValidator {
      * Numeric parameters are clamped into their documented range, `NaN`/infinity falls back to the
      * neutral default, and asset references that could escape the app's private storage degrade to
      * "no reference". The schema is raised to [EditGraph.CURRENT_SCHEMA_VERSION] whenever the graph
-     * carries AI groups, so a sanitized graph always serializes its full v2 shape.
+     * carries AI groups, so a sanitized graph always serializes its full v3 shape.
      *
      * @param graph Untrusted graph, typically a decoded Room row or a UI draft.
      * @return A new sanitized graph; [graph] itself is not mutated.
@@ -289,7 +288,8 @@ object EditValidator {
      * The two editable roles are subject and background; a legacy [LayerRole.UNSPECIFIED] entry is
      * the pre-split **base** layer, not a third editable role. It survives alongside both roles so
      * adding a background to an old whole-image result never drops the pixels the untouched region
-     * must keep. Duplicate roles collapse to their first surviving entry.
+     * must keep. Duplicate roles collapse to their first surviving entry, so the role count is the
+     * only cap on the list.
      */
     private fun sanitizeCloudLayers(layers: List<CloudEditLayerRef>): List<CloudEditLayerRef> {
         val seen = HashSet<LayerRole>(LayerRole.entries.size)
@@ -303,7 +303,6 @@ object EditValidator {
                 }
             }
             .filter { seen.add(it.role) }
-            .take(MAX_CLOUD_LAYERS)
             .toList()
     }
 

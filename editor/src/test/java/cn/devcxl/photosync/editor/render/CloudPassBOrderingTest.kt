@@ -122,8 +122,6 @@ class CloudPassBOrderingTest {
 
         assertNotNull(CloudPreviewBlend.prepare(assets, matching, FRAME, FRAME))
         assertNull(CloudPreviewBlend.prepare(assets, mismatched, FRAME, FRAME))
-        assertTrue(CloudPreviewBlend.isBound(matching))
-        assertTrue(!CloudPreviewBlend.isBound(mismatched))
     }
 
     @Test
