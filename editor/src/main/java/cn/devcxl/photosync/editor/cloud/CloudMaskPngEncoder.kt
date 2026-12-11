@@ -74,11 +74,7 @@ internal object CloudMaskPngEncoder {
     ): Bitmap {
         require(width > 0 && height > 0) { "Mask dimensions must be positive" }
         val coverage = CloudBlendMask.subjectCoverage(subject, width, height, inverse)
-        val pixels = IntArray(width * height) { index ->
-            val alpha = (coverage[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
-                .coerceIn(0, BYTE_MAX)
-            Color.argb(alpha, 0, 0, 0)
-        }
+        val pixels = pixelsFromCoverage(coverage) { alpha -> Color.argb(alpha, 0, 0, 0) }
         val editable = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         editable.setPixels(pixels, 0, width, 0, 0, width, height)
         return editable
@@ -104,11 +100,7 @@ internal object CloudMaskPngEncoder {
     ): Bitmap {
         require(width > 0 && height > 0) { "Mask dimensions must be positive" }
         val coverage = CloudBlendMask.subjectCoverage(subject, width, height, inverse)
-        val pixels = IntArray(width * height) { index ->
-            val level = (coverage[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
-                .coerceIn(0, BYTE_MAX)
-            Color.argb(BYTE_MAX, level, level, level)
-        }
+        val pixels = pixelsFromCoverage(coverage) { level -> Color.argb(BYTE_MAX, level, level, level) }
         val painted = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         painted.setPixels(pixels, 0, width, 0, 0, width, height)
         return painted
@@ -164,6 +156,14 @@ internal object CloudMaskPngEncoder {
             if (!written) outputFile.delete()
         }
     }
+
+    /** Quantizes [coverage] to 8-bit levels and maps each level to an ARGB pixel. */
+    private fun pixelsFromCoverage(coverage: FloatArray, argbOf: (level: Int) -> Int): IntArray =
+        IntArray(coverage.size) { index ->
+            val level = (coverage[index].coerceIn(0.0f, 1.0f) * BYTE_MAX + 0.5f).toInt()
+                .coerceIn(0, BYTE_MAX)
+            argbOf(level)
+        }
 
     private fun colorLuminance(color: Int): Int {
         val red = Color.red(color)

@@ -1,9 +1,6 @@
 package cn.devcxl.photosync.editor.cloud
 
 import java.io.File
-import java.util.UUID
-
-import kotlin.math.abs
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -239,7 +236,7 @@ class CloudRelightService internal constructor(
                 inverse
             )
             mask = try {
-                writeEditableMask(painted, image.width, image.height)
+                writeEditableMask(painted, image.width, image.height, maskDirectory)
             } finally {
                 painted.recycle()
             }
@@ -275,12 +272,6 @@ class CloudRelightService internal constructor(
         }
     }
 
-    private fun writeEditableMask(mask: Bitmap, width: Int, height: Int): CloudUploadHandle {
-        val file = File(maskDirectory, "cloud_mask_${UUID.randomUUID()}.png")
-        CloudMaskPngEncoder.writePng(mask, width, height, file)
-        return CloudUploadHandle(file, width, height)
-    }
-
     private fun publish(
         command: CloudRelightCommand,
         width: Int,
@@ -293,7 +284,7 @@ class CloudRelightService internal constructor(
         val decoded = codec.decodeImage(imageBytes)
             ?: return CloudRelightOutcome.Failed(CloudEditError.MalformedResponse(null))
         val proposed = try {
-            if (!aspectsMatch(command.source, decoded)) {
+            if (!matchesAspect(command.source, decoded)) {
                 Timber.w("Relight result rejected: returned frame aspect does not match the request")
                 return CloudRelightOutcome.Failed(
                     CloudEditError.Invalid(
@@ -355,25 +346,5 @@ class CloudRelightService internal constructor(
         } finally {
             if (scaled !== bitmap) scaled.recycle()
         }
-    }
-
-    /** Same aspect contract as the main request: a stretched answer is never persisted. */
-    private fun aspectsMatch(source: Bitmap, result: Bitmap): Boolean {
-        val sourceAspect = source.width.toFloat() / source.height.toFloat()
-        val resultAspect = result.width.toFloat() / result.height.toFloat()
-        if (!sourceAspect.isFinite() || !resultAspect.isFinite()) return false
-        if (sourceAspect <= 0.0f || resultAspect <= 0.0f) return false
-        return abs(sourceAspect - resultAspect) / sourceAspect <= MAX_ASPECT_DRIFT
-    }
-
-    private companion object {
-        /** One upload mask staging folder under `cacheDir`, shared with the main request path. */
-        const val MASK_DIR_NAME = "cloud_masks"
-
-        /** A freshly generated layer is fully applied; the user may lower it with the slider. */
-        const val DEFAULT_OPACITY = 100
-
-        /** Relative aspect drift tolerated between the request frame and the returned image. */
-        const val MAX_ASPECT_DRIFT = 0.02f
     }
 }

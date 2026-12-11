@@ -3,8 +3,6 @@ package cn.devcxl.photosync.editor.cloud
 import java.io.File
 import java.util.UUID
 
-import kotlin.math.abs
-
 import android.content.Context
 import android.graphics.Bitmap
 
@@ -149,24 +147,6 @@ class CloudEditService internal constructor(
         }
     }
 
-    /**
-     * Re-checks the mask/source aspect agreement before staging, so a mask for another framing never
-     * produces an upload.
-     *
-     * The editor already refuses one, but a command can also arrive from a caller that built it by
-     * hand; the service must not trust it.
-     */
-    private fun aspectIssue(command: CloudEditCommand): CloudEditInputIssue? {
-        if (command.mode == CloudEditMode.WHOLE_IMAGE) return null
-        val mask = command.subjectMask ?: return null
-        val aspect = command.sourceAspect
-        return if (CloudBlendMask.isCompatibleSourceAspect(mask.width, mask.height, aspect)) {
-            null
-        } else {
-            CloudEditInputIssue.MASK_SOURCE_MISMATCH
-        }
-    }
-
     private fun stage(command: CloudEditCommand, target: CloudModelTarget?): Staging {
         val image = try {
             uploads.createUpload(command.source)
@@ -242,7 +222,8 @@ class CloudEditService internal constructor(
         CloudEditMode.PAINTED_MASK -> writeEditableMask(
             command.paintedMask ?: throw CloudSanitizationException("Missing painted mask"),
             width,
-            height
+            height,
+            maskDirectory
         )
         CloudEditMode.SUBJECT_BACKGROUND -> writeSubjectMask(
             command.subjectMask ?: throw CloudSanitizationException("Missing subject mask"),
@@ -270,12 +251,6 @@ class CloudEditService internal constructor(
         } ?: return null
         val feathered = CloudBlendMask.feather(coverage, width, height, featherPx)
         return CloudBlendMask.encode(feathered, width, height)
-    }
-
-    private fun writeEditableMask(mask: Bitmap, width: Int, height: Int): CloudUploadHandle {
-        val file = File(maskDirectory, "cloud_mask_${UUID.randomUUID()}.png")
-        CloudMaskPngEncoder.writePng(mask, width, height, file)
-        return CloudUploadHandle(file, width, height)
     }
 
     private fun writeSubjectMask(
@@ -307,7 +282,7 @@ class CloudEditService internal constructor(
     ): CloudEditOutcome {
         val decoded = codec.decodeImage(imageBytes)
             ?: return CloudEditOutcome.Failed(CloudEditError.MalformedResponse(null))
-        if (!aspectsMatch(command.source, decoded)) {
+        if (!matchesAspect(command.source, decoded)) {
             // A returned frame of another aspect would be stretched by the renderer; it must never be
             // persisted or reported as a successful edit.
             Timber.w("Cloud result rejected: returned frame aspect does not match the request")
@@ -347,16 +322,6 @@ class CloudEditService internal constructor(
         }
     }
 
-
-    /** True when the returned frame keeps the request's aspect within [MAX_ASPECT_DRIFT]. */
-    private fun aspectsMatch(source: Bitmap, result: Bitmap): Boolean {
-        val sourceAspect = source.width.toFloat() / source.height.toFloat()
-        val resultAspect = result.width.toFloat() / result.height.toFloat()
-        if (!sourceAspect.isFinite() || !resultAspect.isFinite()) return false
-        if (sourceAspect <= 0.0f || resultAspect <= 0.0f) return false
-        return abs(sourceAspect - resultAspect) / sourceAspect <= MAX_ASPECT_DRIFT
-    }
-
     private sealed interface Staging {
         class Ready(val edit: StagedEdit) : Staging
         class Rejected(val outcome: CloudEditOutcome) : Staging
@@ -367,15 +332,4 @@ class CloudEditService internal constructor(
         val blendMaskPng: ByteArray?,
         val featherPx: Float
     )
-
-    private companion object {
-        /** One upload mask staging folder under `cacheDir`. */
-        const val MASK_DIR_NAME = "cloud_masks"
-
-        /** A freshly generated layer is fully applied; the user may lower it with the slider. */
-        const val DEFAULT_OPACITY = 100
-
-        /** Relative aspect drift tolerated between the request frame and the returned image. */
-        const val MAX_ASPECT_DRIFT = 0.02f
-    }
 }

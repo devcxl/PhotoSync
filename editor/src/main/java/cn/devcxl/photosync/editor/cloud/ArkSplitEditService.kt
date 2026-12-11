@@ -342,6 +342,7 @@ class ArkSplitEditService internal constructor(
         return ArkSplitOutcome.Applied(subject, background, decisions)
     }
 
+    /** The base must keep the uploaded frame's aspect; a stretched base would make bounds lie. */
     private fun frameAspectMatches(
         decoded: ArkSplitDecode.Ok,
         frameWidth: Int,
@@ -349,8 +350,7 @@ class ArkSplitEditService internal constructor(
     ): Boolean {
         val baseAspect = decoded.base.sourceWidth.toFloat() / decoded.base.sourceHeight
         val frameAspect = frameWidth.toFloat() / frameHeight
-        if (!baseAspect.isFinite() || !frameAspect.isFinite() || frameAspect <= 0.0f) return false
-        return kotlin.math.abs(baseAspect - frameAspect) / frameAspect <= MAX_BASE_ASPECT_DRIFT
+        return relativeAspectDrift(baseAspect, frameAspect) <= ASPECT_DRIFT_TOLERANCE
     }
 
     private fun indexOf(u: Float, v: Float, width: Int, height: Int): Int {
@@ -373,13 +373,7 @@ class ArkSplitEditService internal constructor(
     }
 
     private companion object {
-        /** Ark split layers are fully applied; the panel opacity slider still applies. */
-        const val DEFAULT_OPACITY = 100
-
         /** Distinguishes native decomposition layers from ordinary single-image edits. */
         const val PROVIDER_TAG = "ark-split"
-
-        /** Accepted relative aspect drift between the uploaded frame and the returned base. */
-        const val MAX_BASE_ASPECT_DRIFT = 0.02f
     }
 }

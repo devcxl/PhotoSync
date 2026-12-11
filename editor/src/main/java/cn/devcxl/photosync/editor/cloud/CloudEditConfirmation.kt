@@ -1,7 +1,5 @@
 package cn.devcxl.photosync.editor.cloud
 
-import kotlin.math.roundToInt
-
 /**
  * What the user approves before any photo leaves the device.
  *
@@ -101,15 +99,12 @@ object CloudEditConfirmations {
     }
 
     /** Upright upload size after sanitization, matching [CloudUploadSanitizer]'s scaling. */
-    fun uploadSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
-        val maxEdge = CloudUploadSanitizer.DEFAULT_MAX_LONG_EDGE_PX
-        val longEdge = maxOf(sourceWidth, sourceHeight)
-        if (longEdge <= maxEdge) return sourceWidth to sourceHeight
-        val scale = maxEdge.toDouble() / longEdge
-        val width = (sourceWidth * scale).roundToInt().coerceIn(1, maxEdge)
-        val height = (sourceHeight * scale).roundToInt().coerceIn(1, maxEdge)
-        return width to height
-    }
+    fun uploadSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> =
+        UploadBitmapGeometry.scaledLongEdgeSize(
+            sourceWidth,
+            sourceHeight,
+            CloudUploadSanitizer.DEFAULT_MAX_LONG_EDGE_PX
+        )
 
     private fun selectedName(target: CloudModelTarget): String =
         target.modelName.ifBlank { target.displayName }

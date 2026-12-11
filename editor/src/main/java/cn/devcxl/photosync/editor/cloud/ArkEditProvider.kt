@@ -1,8 +1,6 @@
 package cn.devcxl.photosync.editor.cloud
 
-import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
 
 import android.util.Base64
 
@@ -39,7 +37,7 @@ class ArkEditProvider(
     private val credential: ByokCredential,
     private val networkPolicy: CloudNetworkPolicy,
     private val connectTimeoutMs: Int = CloudNetworkPolicy.DEFAULT_CONNECT_TIMEOUT_MS,
-    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS
+    private val readTimeoutMs: Int = CLOUD_DEFAULT_READ_TIMEOUT_MS
 ) : CloudEditProvider {
 
     override val kind: CloudProviderKind = CloudProviderKind.ARK
@@ -53,7 +51,7 @@ class ArkEditProvider(
     override val capabilities = CloudProviderCapabilities(
         maskMode = CloudMaskMode.SOFT,
         maxImages = 1,
-        maxUploadBytes = MAX_IMAGE_BYTES,
+        maxUploadBytes = ARK_MAX_IMAGE_BYTES,
         supportsNegativePrompt = false,
         supportsSeed = false,
         blocking = true
@@ -86,7 +84,7 @@ class ArkEditProvider(
         }
         val allowed = (endpoint as EndpointResolution.Allowed).check
         val startedAt = System.nanoTime()
-        val error = probeStatus(networkPolicy, allowed, authHeaders(), connectTimeoutMs, readTimeoutMs)
+        val error = probeStatus(networkPolicy, allowed, authHeaders(credential), connectTimeoutMs, readTimeoutMs)
         return if (error == null) {
             CloudConnectionResult.Reachable((System.nanoTime() - startedAt) / NANOS_PER_MILLI)
         } else {
@@ -125,12 +123,12 @@ class ArkEditProvider(
         val body = withPinnedConnection(
             policy = networkPolicy,
             endpoint = (endpoint as EndpointResolution.Allowed).check,
-            headers = authHeaders().plus("Content-Type" to "application/json"),
+            headers = authHeaders(credential).plus("Content-Type" to "application/json"),
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs
         ) { connection ->
-            writeJson(connection, payload)
-            readResponse(connection)
+            writeJsonBody(connection, payload)
+            readBoundedResponse(networkPolicy, connection)
         }
         return interpret(body)
     }
@@ -140,7 +138,7 @@ class ArkEditProvider(
         if (!image.isFile || !image.canRead()) {
             return CloudEditError.Invalid(CloudEditIssue.STAGED_UPLOAD_MISSING)
         }
-        if (image.length() > MAX_IMAGE_BYTES) return CloudEditError.TooLarge
+        if (image.length() > ARK_MAX_IMAGE_BYTES) return CloudEditError.TooLarge
         request.mask?.let { mask ->
             if (!mask.file.isFile || !mask.file.canRead()) {
                 return CloudEditError.Invalid(CloudEditIssue.STAGED_MASK_MISSING)
@@ -157,34 +155,10 @@ class ArkEditProvider(
         val payload = JSONObject()
             .put("model", model)
             .put("prompt", ArkRegionMarker.localizedPrompt(prompt, request))
-            .put("image", dataUrl(request.image.file))
-            .put("response_format", RESPONSE_FORMAT)
+            .put("image", jpegDataUrl(request.image.file))
+            .put("response_format", ARK_RESPONSE_FORMAT)
         request.size?.trim()?.takeIf { it.isNotEmpty() }?.let { payload.put("size", it) }
         return payload
-    }
-
-    private fun dataUrl(imageFile: File): String {
-        val encoded = Base64.encodeToString(imageFile.readBytes(), Base64.NO_WRAP)
-        return "data:$IMAGE_MIME;base64,$encoded"
-    }
-
-    private fun writeJson(connection: HttpURLConnection, payload: JSONObject) {
-        val body = payload.toString().toByteArray()
-        connection.doOutput = true
-        connection.requestMethod = "POST"
-        connection.setFixedLengthStreamingMode(body.size)
-        connection.outputStream.use { it.write(body) }
-    }
-
-    private fun readResponse(connection: HttpURLConnection): ByteArray {
-        val status = networkPolicy.requireNonRedirectResponse(connection)
-        if (status !in 200..299) {
-            val body = runCatching { networkPolicy.readResponseBody(connection) }.getOrNull()
-            throw CloudHttpFailure(
-                statusToCloudError(status, retryAfterSeconds(connection), providerErrorMessage(body))
-            )
-        }
-        return networkPolicy.readResponseBody(connection)
     }
 
     private suspend fun interpret(body: ByteArray): CloudEditResult {
@@ -232,19 +206,6 @@ class ArkEditProvider(
             )
         }
 
-    private fun authHeaders(): Map<String, String> {
-        val headers = LinkedHashMap<String, String>(2)
-        val customName = credential.customAuthHeaderName
-        val customValue = credential.customAuthHeaderValue
-        if (isSafeHeader(customName, customValue)) {
-            headers[checkNotNull(customName)] = checkNotNull(customValue)
-        } else if (credential.apiKey.isNotBlank()) {
-            headers["Authorization"] = "Bearer ${credential.apiKey.trim()}"
-        }
-        headers["Accept"] = "application/json"
-        return headers
-    }
-
     private companion object {
         /** Ark image generation route, appended to the host root. */
         const val IMAGES_PATH = "/api/v3/images/generations"
@@ -252,15 +213,7 @@ class ArkEditProvider(
         /** Read-only authenticated probe; proves the host and key, not the model entitlement. */
         const val MODELS_PATH = "/api/v3/models"
 
-        const val IMAGE_MIME = "image/jpeg"
-        const val RESPONSE_FORMAT = "b64_json"
         const val MAX_PROMPT_CHARS = 32_000
-
-        /** Ark accepts input images up to 30 MB. */
-        const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
         const val NANOS_PER_MILLI = 1_000_000L
-
-        /** Image generation is synchronous; a slow edit still needs a generous read timeout. */
-        const val DEFAULT_READ_TIMEOUT_MS = 120_000
     }
 }

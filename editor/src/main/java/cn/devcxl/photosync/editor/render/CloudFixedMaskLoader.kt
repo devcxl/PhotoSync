@@ -1,8 +1,10 @@
 package cn.devcxl.photosync.editor.render
 
+import cn.devcxl.photosync.editor.cloud.CloudBlendMask
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.GeometryOps
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
 
@@ -41,28 +43,12 @@ internal class CloudFixedMaskLoader(private val assets: AiAssetStore) {
         if (geometry.isIdentity()) return resample(subjectMask, width, height)
         val aspect = sourceAspect?.takeIf { it.isFinite() && it > 0.0f } ?: return null
         val inverse = GeometryMath.buildPassAInverseMatrix(geometry, aspect)
-        val coverage = FloatArray(width * height)
-        for (row in 0 until height) {
-            val v = (row + 0.5f) / height
-            for (column in 0 until width) {
-                val u = (column + 0.5f) / width
-                val source = inverse.map(u, v)
-                coverage[row * width + column] = subjectMask.sample(source.u, source.v)
-            }
-        }
-        return coverage
+        return CloudBlendMask.subjectCoverage(subjectMask, width, height, inverse)
     }
 
+    /** Same-size masks are copied as-is; any other size goes through the shared bilinear sampler. */
     private fun resample(mask: SubjectMask, width: Int, height: Int): FloatArray {
         if (mask.width == width && mask.height == height) return mask.alpha.copyOf()
-        val coverage = FloatArray(width * height)
-        for (row in 0 until height) {
-            val v = (row + 0.5f) / height
-            for (column in 0 until width) {
-                val u = (column + 0.5f) / width
-                coverage[row * width + column] = mask.sample(u, v)
-            }
-        }
-        return coverage
+        return CloudBlendMask.subjectCoverage(mask, width, height, Mat3.identity())
     }
 }

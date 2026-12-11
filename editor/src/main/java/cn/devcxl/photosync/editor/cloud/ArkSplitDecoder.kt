@@ -147,13 +147,8 @@ internal class ArkSplitDecoder(
         val layerAspect = layer.bitmap.width.toFloat() / layer.bitmap.height
         val baseAspect = base.sourceWidth.toFloat() / base.sourceHeight
         val boundsAspect = bounds.width.toFloat() / bounds.height
-        return drift(layerAspect, boundsAspect) <= MAX_LAYER_ASPECT_DRIFT ||
-            drift(layerAspect, baseAspect) <= MAX_LAYER_ASPECT_DRIFT
-    }
-
-    private fun drift(actual: Float, expected: Float): Float {
-        if (!actual.isFinite() || !expected.isFinite() || expected <= 0.0f) return Float.MAX_VALUE
-        return kotlin.math.abs(actual - expected) / expected
+        return relativeAspectDrift(layerAspect, boundsAspect) <= ASPECT_DRIFT_TOLERANCE ||
+            relativeAspectDrift(layerAspect, baseAspect) <= ASPECT_DRIFT_TOLERANCE
     }
 
     private fun sampleSizeFor(width: Int, height: Int): Int {
@@ -172,10 +167,5 @@ internal class ArkSplitDecoder(
         class Ok(val layer: ArkSplitDecodedLayer) : One
 
         class Failed(val defect: ArkSplitDefect) : One
-    }
-
-    private companion object {
-        /** Relative aspect drift between a layer image and its bounds. */
-        const val MAX_LAYER_ASPECT_DRIFT = 0.02f
     }
 }

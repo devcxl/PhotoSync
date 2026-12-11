@@ -1,10 +1,6 @@
 package cn.devcxl.photosync.editor.cloud
 
-import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-
-import android.util.Base64
 
 import kotlinx.coroutines.CancellationException
 
@@ -29,7 +25,7 @@ internal class ArkEditSplitProvider(
     private val credential: ByokCredential,
     private val networkPolicy: CloudNetworkPolicy,
     private val connectTimeoutMs: Int = CloudNetworkPolicy.DEFAULT_CONNECT_TIMEOUT_MS,
-    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    private val readTimeoutMs: Int = CLOUD_DEFAULT_READ_TIMEOUT_MS,
     /** Cumulative compressed-byte budget of base plus all layers; overridable in tests. */
     private val compressedBudgetBytes: Long = ArkSplitLimits.TOTAL_COMPRESSED_BYTES_BUDGET,
     /** Per-payload ceiling for one remote stream read; overridable in tests. */
@@ -77,7 +73,7 @@ internal class ArkEditSplitProvider(
                 CloudEditError.Invalid(CloudEditIssue.STAGED_UPLOAD_MISSING)
             )
         }
-        if (image.length() > MAX_IMAGE_BYTES) {
+        if (image.length() > ARK_MAX_IMAGE_BYTES) {
             return ArkSplitResult.Failure(CloudEditError.TooLarge)
         }
         val endpoint = resolveCloudEndpoint(networkPolicy, baseUrl, IMAGES_PATH)
@@ -95,12 +91,12 @@ internal class ArkEditSplitProvider(
         val body = withPinnedConnection(
             policy = networkPolicy,
             endpoint = (endpoint as EndpointResolution.Allowed).check,
-            headers = authHeaders().plus("Content-Type" to "application/json"),
+            headers = authHeaders(credential).plus("Content-Type" to "application/json"),
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs
         ) { connection ->
-            writeJson(connection, payload)
-            readResponse(connection)
+            writeJsonBody(connection, payload)
+            readBoundedResponse(networkPolicy, connection)
         }
         return when (val parsed = ArkSplitResponseParser.parse(body)) {
             is ArkSplitParse.Failed -> ArkSplitResult.Failure(defectError(parsed))
@@ -114,9 +110,9 @@ internal class ArkEditSplitProvider(
         val payload = JSONObject()
             .put("model", model)
             .put("prompt", text)
-            .put("image", dataUrl(request.image.file))
+            .put("image", jpegDataUrl(request.image.file))
             .put("layer_decomposition", true)
-            .put("response_format", RESPONSE_FORMAT)
+            .put("response_format", ARK_RESPONSE_FORMAT)
         // Only an explicitly declared layer cap is sent: the option belongs to the documented version
         // (§5.5 of the provider guide), not to "this model can decompose". Without a declaration the
         // server default rules, so a version that has no such option is never contradicted.
@@ -214,47 +210,8 @@ internal class ArkEditSplitProvider(
             else -> CloudEditError.MalformedResponse(parsed.message ?: parsed.defect.name)
         }
 
-    private fun dataUrl(imageFile: File): String =
-        "data:$IMAGE_MIME;base64," +
-            Base64.encodeToString(imageFile.readBytes(), Base64.NO_WRAP)
-
-    private fun writeJson(connection: HttpURLConnection, payload: JSONObject) {
-        val body = payload.toString().toByteArray()
-        connection.doOutput = true
-        connection.requestMethod = "POST"
-        connection.setFixedLengthStreamingMode(body.size)
-        connection.outputStream.use { it.write(body) }
-    }
-
-    private fun readResponse(connection: HttpURLConnection): ByteArray {
-        val status = networkPolicy.requireNonRedirectResponse(connection)
-        if (status !in 200..299) {
-            val body = runCatching { networkPolicy.readResponseBody(connection) }.getOrNull()
-            throw CloudHttpFailure(
-                statusToCloudError(status, retryAfterSeconds(connection), providerErrorMessage(body))
-            )
-        }
-        return networkPolicy.readResponseBody(connection)
-    }
-
-    private fun authHeaders(): Map<String, String> {
-        val headers = LinkedHashMap<String, String>(2)
-        val customName = credential.customAuthHeaderName
-        val customValue = credential.customAuthHeaderValue
-        if (isSafeHeader(customName, customValue)) {
-            headers[checkNotNull(customName)] = checkNotNull(customValue)
-        } else if (credential.apiKey.isNotBlank()) {
-            headers["Authorization"] = "Bearer ${credential.apiKey.trim()}"
-        }
-        headers["Accept"] = "application/json"
-        return headers
-    }
-
     private companion object {
         const val IMAGES_PATH = "/api/v3/images/generations"
-        const val IMAGE_MIME = "image/jpeg"
-        const val RESPONSE_FORMAT = "b64_json"
-        const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
 
         /** Within the documented `[2, 100]` range of `layer_decomposition_options.max_images`. */
         const val MAX_LAYERS_REQUESTED = ArkSplitLimits.MAX_LAYERS
@@ -266,7 +223,5 @@ internal class ArkEditSplitProvider(
         const val DECOMPOSITION_PROMPT =
             "将画面拆分为图层：把人物/主体整体作为一个图层拆出，其余内容保留在底图；" +
                 "保持输入图的构图、宽高比与透视不变。"
-
-        const val DEFAULT_READ_TIMEOUT_MS = 120_000
     }
 }
