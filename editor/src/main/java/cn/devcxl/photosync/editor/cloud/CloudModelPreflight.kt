@@ -97,23 +97,14 @@ object CloudModelPreflight {
      * only declares whole-image work, has no mask channel or returns no decodable format cannot be
      * asked for it, even when the background request that preceded it was allowed. Size, byte and
      * input-format limits are still enforced by the staged pre-flight.
+     *
+     * A relight upload size is only known after staging, so this gate passes `uploadLongEdgePx = 0`
+     * and no byte count: the long-edge ceiling cannot trip on a zero edge and `null` bytes skip the
+     * byte ceiling, leaving exactly the task/mask/format rules.
      */
-    fun relightIssueFor(capability: CloudModelCapability?): CloudEditInputIssue? {
-        if (capability == null) return CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY
-        if (!capability.supports(CloudModelTask.PAINTED_MASK_EDIT)) {
-            return CloudEditInputIssue.MODEL_TASK_NOT_SUPPORTED
-        }
-        if (capability.maskMode == CloudMaskMode.NONE) {
-            return CloudEditInputIssue.MASK_NOT_SUPPORTED
-        }
-        if (capability.outputFormats.intersect(DECODABLE_OUTPUT_FORMATS).isEmpty()) {
-            return CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED
-        }
-        if (capability.inputFormats.isNotEmpty() && SANITIZED_UPLOAD_MIME !in capability.inputFormats) {
-            return CloudEditInputIssue.MODEL_FORMAT_UNSUPPORTED
-        }
-        return null
-    }
+    fun relightIssueFor(capability: CloudModelCapability?): CloudEditInputIssue? = issueFor(
+        blockersOf(capability, CloudEditMode.PAINTED_MASK, uploadLongEdgePx = 0)
+    )
 
     /**
      * Maps the first blocker to the typed reason the editor localizes.
