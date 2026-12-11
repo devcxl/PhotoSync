@@ -150,6 +150,16 @@ class ArkSplitEditService internal constructor(
         assets = AiAssetStore(context.filesDir)
     )
 
+    /**
+     * Re-resolves the approved model against the live configuration, so a split can never be sent to
+     * a profile that was deleted, re-pointed or switched to another provider family.
+     *
+     * The re-resolution itself is [CloudRequestPreflight.checkTarget], shared with the ordinary edit
+     * and the extra relight, so the three send paths cannot drift apart on what "the approved target
+     * still holds" means.
+     */
+    private val preflight = CloudRequestPreflight(providers)
+
     override suspend fun execute(
         command: ArkSplitCommand,
         onStage: (CloudJobStage) -> Unit
@@ -161,9 +171,15 @@ class ArkSplitEditService internal constructor(
             ?: return@withContext ArkSplitOutcome.InvalidInput(
                 ArkSplitInputIssue.CAPABILITY_UNKNOWN
             )
-        val target = when (val checked = checkTarget(requested)) {
-            is TargetCheck.Rejected -> return@withContext ArkSplitOutcome.InvalidInput(checked.issue)
-            is TargetCheck.Ok -> checked.target
+        val target = when (val checked = preflight.checkTarget(requested)) {
+            is CloudTargetCheck.Rejected ->
+                return@withContext ArkSplitOutcome.InvalidInput(checked.issue.toSplitIssue())
+            // `requested` is non-null, so the shared gate resolves a live entry here; a null target
+            // would mean nothing was approved, which the split cannot run without.
+            is CloudTargetCheck.Ok -> checked.target
+                ?: return@withContext ArkSplitOutcome.InvalidInput(
+                    ArkSplitInputIssue.CAPABILITY_UNKNOWN
+                )
         }
         val capability = target.capability
             ?: return@withContext ArkSplitOutcome.InvalidInput(
@@ -233,21 +249,17 @@ class ArkSplitEditService internal constructor(
     }
 
     /**
-     * Re-resolves the approved model against the live configuration, so a split can never be sent to
-     * a profile that was deleted, re-pointed or switched to another provider family.
+     * Projects a shared pre-flight rejection onto the split's own UI issue.
+     *
+     * [CloudRequestPreflight.checkTarget] only rejects with `PROVIDER_CONFIG_CHANGED` today. The
+     * projection still enumerates the near neighbours instead of relying on a cast: if the shared
+     * gate ever reports an undeclared capability, the split must say so; any other rejection is
+     * about the approved target no longer holding, so the user is asked to re-pick the model rather
+     * than have the refusal dropped.
      */
-    private fun checkTarget(confirmed: CloudModelTarget): TargetCheck {
-        val profile = providers.profile(confirmed.profileId)
-            ?: return TargetCheck.Rejected(ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED)
-        if (profile.kind != confirmed.kind || profile.baseUrl != confirmed.baseUrl) {
-            return TargetCheck.Rejected(ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED)
-        }
-        val live = CloudModelCatalog.target(profile, confirmed.modelId)
-            ?: return TargetCheck.Rejected(ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED)
-        if (live.modelName != confirmed.modelName) {
-            return TargetCheck.Rejected(ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED)
-        }
-        return TargetCheck.Ok(live)
+    private fun CloudEditInputIssue.toSplitIssue(): ArkSplitInputIssue = when (this) {
+        CloudEditInputIssue.UNKNOWN_MODEL_CAPABILITY -> ArkSplitInputIssue.CAPABILITY_UNKNOWN
+        else -> ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED
     }
 
     private fun commit(
@@ -364,12 +376,6 @@ class ArkSplitEditService internal constructor(
         decoded.layers.forEach { layer ->
             if (!layer.bitmap.isRecycled) layer.bitmap.recycle()
         }
-    }
-
-    private sealed interface TargetCheck {
-        class Ok(val target: CloudModelTarget) : TargetCheck
-
-        class Rejected(val issue: ArkSplitInputIssue) : TargetCheck
     }
 
     private companion object {

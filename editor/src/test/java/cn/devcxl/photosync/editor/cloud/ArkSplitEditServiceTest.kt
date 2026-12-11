@@ -151,6 +151,20 @@ class ArkSplitEditServiceTest {
     }
 
     @Test
+    fun shouldRefuseTheSplit_whenTheApprovedProfileWasRepointed() = runBlocking {
+        val provider = FakeSplitProvider(ArkSplitResult.Success(successParse()))
+
+        val outcome = service(provider, profileBaseUrl = "https://ark.moved.test")
+            .execute(command(), {})
+
+        assertEquals(
+            ArkSplitInputIssue.PROVIDER_CONFIG_CHANGED,
+            (outcome as ArkSplitOutcome.InvalidInput).issue
+        )
+        assertEquals("A re-pointed endpoint must not receive the photo", 0, provider.calls.get())
+    }
+
+    @Test
     fun shouldReportAFailureWithoutRetrying_whenTheProviderFails() = runBlocking {
         val provider = FakeSplitProvider(
             result = ArkSplitResult.Failure(CloudEditError.Timeout())
@@ -209,10 +223,11 @@ class ArkSplitEditServiceTest {
         provider: ArkSplitProvider,
         tasks: Set<CloudModelTask> = SPLIT_TASKS,
         profileKind: CloudProviderKind = CloudProviderKind.ARK,
-        enabled: Boolean = true
+        enabled: Boolean = true,
+        profileBaseUrl: String = BASE_URL
     ): ArkSplitEditService = ArkSplitEditService(
         photoId = PHOTO_ID,
-        providers = FakeProviderSource(enabled, profileKind, tasks),
+        providers = FakeProviderSource(enabled, profileKind, tasks, profileBaseUrl),
         splitProviders = { Result.success(provider) },
         consent = consent,
         uploads = sanitizer,
@@ -245,7 +260,7 @@ class ArkSplitEditServiceTest {
         profileId = PROFILE_ID,
         profileName = "Ark",
         kind = kind,
-        baseUrl = "https://ark.example.test",
+        baseUrl = BASE_URL,
         model = modelOf(tasks)
     )
 
@@ -333,7 +348,8 @@ class ArkSplitEditServiceTest {
     private class FakeProviderSource(
         private val enabled: Boolean,
         private val kind: CloudProviderKind,
-        private val tasks: Set<CloudModelTask>
+        private val tasks: Set<CloudModelTask>,
+        private val baseUrl: String
     ) : CloudProviderSource {
 
         override fun isCloudEnabled(): Boolean = enabled
@@ -353,7 +369,7 @@ class ArkSplitEditServiceTest {
                 profileId = PROFILE_ID,
                 displayName = "Ark",
                 kind = kind,
-                baseUrl = "https://ark.example.test",
+                baseUrl = baseUrl,
                 model = MODEL_NAME,
                 models = listOf(
                     CloudModel(
@@ -381,6 +397,7 @@ class ArkSplitEditServiceTest {
 
         const val MODEL_ID = "model-ark"
         const val MODEL_NAME = "ark-split-model"
+        const val BASE_URL = "https://ark.example.test"
         const val PHOTO_ID = 21L
         const val PROFILE_ID = "ark-split-profile"
         const val FIXED_MASK_REF = "subject_mask_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png"
