@@ -2,12 +2,9 @@ package cn.devcxl.photosync.editor.ui
 
 import android.graphics.Bitmap
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -26,7 +23,6 @@ import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudEndpointDisplay
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
-import cn.devcxl.photosync.editor.cloud.CloudJobStage
 import cn.devcxl.photosync.editor.cloud.CloudModelTarget
 import cn.devcxl.photosync.editor.cloud.CloudModelTask
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
@@ -127,17 +123,20 @@ internal class ArkSplitController(
     private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
 
-    private var job: Job? = null
-
     /**
-     * Serial of the latest split request.
+     * Serial and job of the latest split request.
      *
      * Consent, confirmation and failure-sheet callbacks capture the ticket they were shown for and
-     * are inert once it is no longer [activeTicket]. A sheet confirmed after [cancel] or after the
-     * editor left must neither send a second request nor write a layer.
+     * are inert once it is no longer current. A sheet confirmed after [cancel] or after the editor
+     * left must neither send a second request nor write a layer.
      */
-    private var ticketSerial: Long = 0L
-    private var activeTicket: Long? = null
+    private val runner = CloudRequestRunner(
+        scope = scope,
+        dispatcher = Dispatchers.Main,
+        showProgress = host::showProgress,
+        updateProgress = host::updateProgress,
+        hideProgress = host::hideProgress
+    )
 
     /** True when the entry can run right now: cloud on, Ark model with an explicit split task. */
     fun isAvailable(): Boolean {
@@ -186,24 +185,18 @@ internal class ArkSplitController(
     fun cancel() {
         // Invalidating first makes every split callback and completion that is already in flight
         // ineligible before the job is torn down.
-        activeTicket = null
-        job?.cancel()
+        runner.invalidate()
+        runner.cancelJob()
         host.hideProgress()
-        job = null
     }
 
     /** Cancels jobs owned by this controller. */
     fun release() = cancel()
 
     /** Starts a new split ticket; only the newest one may send or commit. */
-    private fun beginTicket(): Long {
-        job?.cancel()
-        ticketSerial += 1
-        activeTicket = ticketSerial
-        return ticketSerial
-    }
+    private fun beginTicket(): Long = runner.begin()
 
-    private fun isTicketCurrent(ticket: Long): Boolean = activeTicket == ticket
+    private fun isTicketCurrent(ticket: Long): Boolean = runner.isCurrent(ticket)
 
     private fun confirm(ticket: Long, target: CloudModelTarget, graph: EditGraph) {
         if (!isTicketCurrent(ticket)) return
@@ -238,7 +231,7 @@ internal class ArkSplitController(
             host.showToast(changed)
             return
         }
-        job = scope.launch {
+        runner.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             val frame = withContext(frameDispatcher) { host.currentFrame() }
             val mask = withContext(frameDispatcher) { host.subjectMask() }
@@ -256,20 +249,14 @@ internal class ArkSplitController(
                 fixedMaskRef = snapshot.fixedMaskRef,
                 modelTarget = snapshot.target
             )
-            val outcome = try {
-                executor.execute(command) { stage ->
-                    launch(Dispatchers.Main) {
-                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                Timber.e(error, "Ark split failed")
-                ArkSplitOutcome.Failed(CloudEditError.Unknown(error))
-            } finally {
-                host.hideProgress()
-            }
+            val outcome = runner.run(
+                token = ticket,
+                progressRes = R.string.editor_cloud_progress_preparing,
+                logLabel = "Ark split failed",
+                onFailure = { ArkSplitOutcome.Failed(CloudEditError.Unknown(it)) }
+            ) { reportStage ->
+                executor.execute(command, reportStage)
+            } ?: return@launch
             handle(ticket, outcome, snapshot)
         }
     }
@@ -345,7 +332,7 @@ internal class ArkSplitController(
             host.showToast(R.string.editor_cloud_subject_mask_missing)
             return
         }
-        job = scope.launch {
+        runner.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             val command = CloudEditCommand(
                 mode = CloudEditMode.SUBJECT_BACKGROUND,
@@ -357,20 +344,14 @@ internal class ArkSplitController(
                 modelTarget = snapshot.target,
                 sourceAspect = snapshot.sourceAspect
             )
-            val outcome = try {
-                fallbackExecutor.execute(command) { stage ->
-                    launch(Dispatchers.Main) {
-                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                Timber.e(error, "Ark split fallback failed")
-                CloudEditOutcome.Failed(CloudEditError.Unknown(error))
-            } finally {
-                host.hideProgress()
-            }
+            val outcome = runner.run(
+                token = ticket,
+                progressRes = R.string.editor_cloud_progress_preparing,
+                logLabel = "Ark split fallback failed",
+                onFailure = { CloudEditOutcome.Failed(CloudEditError.Unknown(it)) }
+            ) { reportStage ->
+                fallbackExecutor.execute(command, reportStage)
+            } ?: return@launch
             handleFallback(ticket, outcome, snapshot)
         }
     }

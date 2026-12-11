@@ -1,13 +1,9 @@
 package cn.devcxl.photosync.editor.ui
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudBlendMask
@@ -15,7 +11,6 @@ import cn.devcxl.photosync.editor.cloud.CloudEditConfirmations
 import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditInputIssue
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
-import cn.devcxl.photosync.editor.cloud.CloudJobStage
 import cn.devcxl.photosync.editor.cloud.CloudModelCapability
 import cn.devcxl.photosync.editor.cloud.CloudModelPreflight
 import cn.devcxl.photosync.editor.cloud.CloudModelTarget
@@ -75,7 +70,13 @@ internal class EditorRelightFlow(
     private var requested = false
     private var candidate: Candidate? = null
     private var relightLayer: CloudEditLayerRef? = null
-    private var job: Job? = null
+    private val runner = CloudRequestRunner(
+        scope = scope,
+        dispatcher = Dispatchers.Main,
+        showProgress = host::showProgress,
+        updateProgress = host::updateProgress,
+        hideProgress = host::hideProgress
+    )
 
     /** True when this editor session can offer a relight at all. */
     fun isAvailable(): Boolean = executor != null
@@ -120,8 +121,7 @@ internal class EditorRelightFlow(
         if (current.fixedMaskRef.isEmpty()) return false
         if (CloudModelPreflight.relightIssueFor(current.modelTarget?.capability) != null) return false
         if (!stillValid(current, null)) return false
-        job?.cancel()
-        job = null
+        runner.cancelJob()
         candidate = current
         relightLayer = null
         preview(candidateGraph(current))
@@ -176,8 +176,8 @@ internal class EditorRelightFlow(
             showCandidateDecision()
             return
         }
-        job?.cancel()
-        job = scope.launch {
+        runner.cancelJob()
+        runner.launch {
             if (!stillValid(current, null)) {
                 discardCandidate()
                 report(R.string.editor_cloud_failed)
@@ -250,26 +250,16 @@ internal class EditorRelightFlow(
         command: CloudRelightCommand,
         current: Candidate
     ) {
-        job?.cancel()
-        job = scope.launch {
-            host.showProgress(R.string.editor_cloud_progress_preparing, 0)
-            val outcome = try {
-                flowExecutor.executeRelight(command) { stage ->
-                    // A provider may report from its own worker thread; keep the update on the main
-                    // thread and cancel it together with this job.
-                    launch(Dispatchers.Main) {
-                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                Timber.e(error, "Cloud relight failed")
-                CloudRelightOutcome.Failed(CloudEditError.Unknown(error))
-            } finally {
-                host.hideProgress()
-            }
-            handleRelightOutcome(outcome, current)
+        val token = runner.begin()
+        runner.launch {
+            runner.run(
+                token = token,
+                progressRes = R.string.editor_cloud_progress_preparing,
+                logLabel = "Cloud relight failed",
+                onFailure = { CloudRelightOutcome.Failed(CloudEditError.Unknown(it)) }
+            ) { reportStage ->
+                flowExecutor.executeRelight(command, reportStage)
+            }?.let { outcome -> handleRelightOutcome(outcome, current) }
         }
     }
 
@@ -372,28 +362,13 @@ internal class EditorRelightFlow(
     }
 
     private fun clear() {
-        job?.cancel()
-        job = null
+        runner.invalidate()
+        runner.cancelJob()
         candidate = null
         relightLayer = null
     }
 
     private fun report(messageRes: Int) = host.showToast(messageRes)
-}
-
-/** Localized progress label of one provider stage, shared by both cloud request paths. */
-internal fun cloudStageLabel(stage: CloudJobStage): Int = when (stage) {
-    CloudJobStage.SUBMITTING -> R.string.editor_cloud_progress_submitting
-    CloudJobStage.QUEUED, CloudJobStage.RUNNING -> R.string.editor_cloud_progress_generating
-    CloudJobStage.DOWNLOADING -> R.string.editor_cloud_progress_downloading
-}
-
-/** Progress percent of one provider stage, shared by both cloud request paths. */
-internal fun cloudStagePercent(stage: CloudJobStage): Int = when (stage) {
-    CloudJobStage.SUBMITTING -> 15
-    CloudJobStage.QUEUED -> 30
-    CloudJobStage.RUNNING -> 55
-    CloudJobStage.DOWNLOADING -> 85
 }
 
 /** Localized reason a local cloud task was refused before upload. */

@@ -1,6 +1,5 @@
 package cn.devcxl.photosync.editor.ui
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,20 +106,24 @@ internal class EditorCloudController(
      */
     private var layerTarget: LayerTarget? =
         if (providers.isLayeredEditingEnabled()) layerTargetStore.read() else null
-    private var job: Job? = null
     private var problemJob: Job? = null
     private var lastProblem: CloudLayerProblem? = null
 
     /**
-     * Serial of the latest user-initiated send.
+     * Serial and job of the latest user-initiated send.
      *
-     * Dialog callbacks (consent, pre-send confirmation) and provider completions capture the value
-     * they were created for and are ignored once it is no longer [activeGeneration]. Without this a
-     * sheet that completes after the user cancelled or left the editor could still start a request or
-     * write a layer, which is exactly what "cancel means nothing was sent" must exclude.
+     * Dialog callbacks (consent, pre-send confirmation) and provider completions capture the token
+     * they were created for and are ignored once it is no longer current. Without this a sheet that
+     * completes after the user cancelled or left the editor could still start a request or write a
+     * layer, which is exactly what "cancel means nothing was sent" must exclude.
      */
-    private var generationSerial: Long = 0L
-    private var activeGeneration: Long? = null
+    private val runner = CloudRequestRunner(
+        scope = scope,
+        dispatcher = Dispatchers.Main,
+        showProgress = host::showProgress,
+        updateProgress = host::updateProgress,
+        hideProgress = host::hideProgress
+    )
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
         host = { host },
@@ -178,11 +181,10 @@ internal class EditorCloudController(
         // Invalidating first makes every dialog callback and completion that is already in flight
         // ineligible before the jobs below are torn down.
         invalidateGeneration()
-        if (job?.isActive == true) {
-            job?.cancel()
+        if (runner.isRunning()) {
+            runner.cancelJob()
             host.hideProgress()
         }
-        job = null
         // A manual model pick lasts exactly one request: cancelling it returns to the stored default.
         providers.clearSessionModelSelection()
         relightFlow.cancel()
@@ -199,19 +201,12 @@ internal class EditorCloudController(
     }
 
     /** Starts a new generation serial; only the newest one may send or commit. */
-    private fun beginGeneration(): Long {
-        job?.cancel()
-        generationSerial += 1
-        activeGeneration = generationSerial
-        return generationSerial
-    }
+    private fun beginGeneration(): Long = runner.begin()
 
     /** Makes any pending consent/confirmation/completion ineligible. */
-    private fun invalidateGeneration() {
-        activeGeneration = null
-    }
+    private fun invalidateGeneration() = runner.invalidate()
 
-    private fun isGenerationCurrent(token: Long): Boolean = activeGeneration == token
+    private fun isGenerationCurrent(token: Long): Boolean = runner.isCurrent(token)
 
     override fun onCloudModeSelected(mode: CloudEditMode) {
         if (!providers.isCloudEnabled()) {
@@ -448,7 +443,7 @@ internal class EditorCloudController(
             invalidateGeneration()
             return
         }
-        job = scope.launch {
+        runner.launch {
             host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building the
             // command must never block the drawer and stages no upload yet.
@@ -478,24 +473,15 @@ internal class EditorCloudController(
 
     private fun execute(command: CloudEditCommand, snapshot: GenerationSnapshot, token: Long) {
         if (!isGenerationCurrent(token)) return
-        job = scope.launch {
-            host.showProgress(R.string.editor_cloud_progress_preparing, 0)
-            val outcome = try {
-                executor.execute(command) { stage ->
-                    // A provider may report from its own worker thread; the launch keeps the update
-                    // on the main thread and cancels it together with this job.
-                    launch(Dispatchers.Main) {
-                        host.updateProgress(cloudStageLabel(stage), cloudStagePercent(stage))
-                    }
-                }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                Timber.e(error, "Cloud edit failed")
-                CloudEditOutcome.Failed(CloudEditError.Unknown(error))
-            } finally {
-                host.hideProgress()
-            }
+        runner.launch {
+            val outcome = runner.run(
+                token = token,
+                progressRes = R.string.editor_cloud_progress_preparing,
+                logLabel = "Cloud edit failed",
+                onFailure = { CloudEditOutcome.Failed(CloudEditError.Unknown(it)) }
+            ) { reportStage ->
+                executor.execute(command, reportStage)
+            } ?: return@launch
             handleOutcome(outcome, snapshot, token)
         }
     }
