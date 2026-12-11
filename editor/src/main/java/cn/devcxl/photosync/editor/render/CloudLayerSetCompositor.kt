@@ -305,11 +305,15 @@ class CloudLayerSetResolver(private val assets: AiAssetStore) {
             return CloudLayerSetComposite(CloudLayerSetStatus.COMPOSED, pixels)
         }
         val statuses = listOfNotNull(subjectLoad.status, backgroundLoad.status, baseLoad.status)
+        // A transparent sibling is not a damage report: `inspectDetailed` does not record opacity in
+        // `problems` either, so counting it as a failure here would name ASSET_INVALID for a set the
+        // panel calls GEOMETRY_MISMATCH. Filter it out and decide on the real refusals.
+        val failures = statuses.filterNot { it == CloudBlendStatus.OPACITY_ZERO }
         val status = when {
+            failures.isNotEmpty() && failures.all { it == CloudBlendStatus.GEOMETRY_MISMATCH } ->
+                CloudLayerSetStatus.GEOMETRY_MISMATCH
             statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.OPACITY_ZERO } ->
                 CloudLayerSetStatus.OPACITY_ZERO
-            statuses.isNotEmpty() && statuses.all { it == CloudBlendStatus.GEOMETRY_MISMATCH } ->
-                CloudLayerSetStatus.GEOMETRY_MISMATCH
             else -> CloudLayerSetStatus.ASSET_INVALID
         }
         return CloudLayerSetComposite(status)

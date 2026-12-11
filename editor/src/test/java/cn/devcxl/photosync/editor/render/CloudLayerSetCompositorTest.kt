@@ -393,6 +393,38 @@ class CloudLayerSetCompositorTest {
     }
 
     @Test
+    fun shouldPreferTheGeometryRefusal_whenATransparentSiblingIsMixedIn() {
+        // The subject belongs to another framing and the background is fully transparent. The
+        // transparent sibling must not turn the real refusal into "asset broken": the panel reports
+        // only the geometry problem (opacity is not a problem there either), so resolve must agree.
+        val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
+        val graph = EditGraph(
+            subject = SubjectOps(maskRef = maskRef),
+            cloudLayers = listOf(
+                writeLayer(LayerRole.SUBJECT, SOLID_GREEN, maskRef)
+                    .copy(geometryDigest = CloudGeometryDigest.digest(GeometryOps(crop = CROPPED))),
+                writeLayer(LayerRole.BACKGROUND, SOLID_RED, maskRef, opacity = 0)
+            )
+        )
+        val resolver = CloudLayerSetResolver(assets)
+
+        val result = resolver.resolve(graph, WIDTH, HEIGHT)
+
+        assertEquals(
+            "a transparent sibling is not an asset failure",
+            CloudLayerSetStatus.GEOMETRY_MISMATCH,
+            result.status
+        )
+        assertNull(result.pixels)
+        val inspection = resolver.inspectDetailed(graph)
+        assertEquals(CloudLayerSetStatus.GEOMETRY_MISMATCH, inspection.status)
+        assertEquals(
+            mapOf(LayerRole.SUBJECT to CloudLayerSetStatus.GEOMETRY_MISMATCH),
+            inspection.problems
+        )
+    }
+
+    @Test
     fun shouldKeepTheBase_whenEveryRoleIsFullyTransparent() {
         val maskRef = writeMask(floatArrayOf(1f, 1f, 0f, 0f, 1f, 1f, 0f, 0f))
         val graph = EditGraph(
