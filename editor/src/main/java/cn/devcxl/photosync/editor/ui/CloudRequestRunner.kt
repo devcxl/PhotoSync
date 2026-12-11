@@ -22,8 +22,11 @@ import cn.devcxl.photosync.editor.cloud.CloudJobStage
  * after the user cancelled could still send or commit.
  *
  * ## Rules
- * - [begin] is the only way to make a token current: it cancels the previous job **before** bumping
- *   the serial, so an in-flight completion cannot observe itself as current.
+ * - [begin] is the only way to make a token current, and it does so in three ordered steps: it
+ *   invalidates every outstanding token, then cancels the previous job, then issues the new serial.
+ *   The invalidate step is what makes the claim hold: a cancelled job resumes its own `finally`
+ *   blocks (and a provider completion may observe the serial from there) *inside* `cancel()`, so
+ *   without it that completion would still see itself as current.
  * - [run] never touches the graph or the outcome mapping; it only guards, wraps and reports.
  * - A `CancellationException` is rethrown, never converted into a failure: cancelling is not a
  *   provider error and must stay observable to the caller's coroutine machinery.
@@ -51,9 +54,13 @@ internal class CloudRequestRunner(
     /**
      * Starts a new serial, making every token handed out before it stale.
      *
+     * The old token is invalidated **before** the old job is cancelled and before the new serial
+     * exists, so code that runs from the cancellation itself sees a stale token, never itself.
+     *
      * @return The token the new request must present to [run].
      */
     fun begin(): Long {
+        active = null
         job?.cancel()
         serial += 1
         active = serial

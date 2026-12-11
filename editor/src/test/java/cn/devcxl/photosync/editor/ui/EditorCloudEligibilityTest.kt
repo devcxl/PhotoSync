@@ -10,9 +10,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -256,6 +258,59 @@ class EditorCloudEligibilityTest {
             splitExecutor.calls
         )
         assertNull(undoController.currentGraph.layerForRole(LayerRole.SUBJECT))
+    }
+
+    @Test
+    fun shouldSeeAStaleToken_whenTheCancelledJobResumesInsideTheNextBegin() {
+        val runner = CloudRequestRunner(
+            scope = scope,
+            dispatcher = Dispatchers.Unconfined,
+            showProgress = { _, _ -> },
+            updateProgress = { _, _ -> },
+            hideProgress = {}
+        )
+        val first = runner.begin()
+        var observedDuringCancel: Boolean? = null
+        runner.launch {
+            try {
+                awaitCancellation()
+            } finally {
+                // Runs synchronously from inside the next begin()'s `job.cancel()`, i.e. before the
+                // new serial is assigned. A completion that gets here must not see the old token as
+                // current, or it would be free to commit or send for a request already superseded.
+                observedDuringCancel = runner.isCurrent(first)
+            }
+        }
+
+        val second = runner.begin()
+
+        assertEquals(
+            "a job resuming from its own cancellation must already see a stale token",
+            false,
+            observedDuringCancel
+        )
+        assertFalse(runner.isCurrent(first))
+        assertTrue(runner.isCurrent(second))
+    }
+
+    @Test
+    fun shouldNotCommitTheSupersededRequest_whenItResumesAfterANewerSend() {
+        val gate = CompletableDeferred<Unit>()
+        executor.gate = gate
+        val controller = controller()
+        controller.onCloudPromptChanged("make it cinematic")
+        controller.onCloudGenerateClicked()
+        controller.onCloudGenerateClicked()
+        assertEquals("both sends reached the provider", 2, executor.commands.size)
+
+        gate.complete(Unit)
+
+        assertEquals(
+            "only the newest send may write a layer; the superseded one must stay inert",
+            1,
+            undoController.currentGraph.cloudLayers.size
+        )
+        assertEquals(1, undoController.undoDepth)
     }
 
     private fun unacceptedConsent(): CloudConsentStore = CloudConsentStore(
