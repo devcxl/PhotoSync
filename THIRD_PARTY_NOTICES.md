@@ -28,6 +28,52 @@ LGPL-2.1 第 6 条要求：把该库组合进非 LGPL 应用分发二进制时�
 内部直方图（`get_internal_data_pointer()`），因此替换 `libraw.so` 时请使用 **0.21.x**
 兼容构建，以保证内部结构布局一致；后续会改为仅依赖公开 API。
 
+## libgphoto2 相机驱动包（仅测试包）
+
+- **版本**：libgphoto2 2.5.34、libusb 1.0.30、libtool / libltdl 2.5.4
+- **源码**：
+  - <https://github.com/gphoto/libgphoto2/releases/tag/v2.5.34>
+    （tarball `libgphoto2-2.5.34.tar.bz2`，SHA-256
+    `5df9e774eb4ab6087a193afff84dcafe9f666e3443fe29e73e6779f659ff7f28`）
+  - <https://github.com/libusb/libusb/releases/tag/v1.0.30>
+    （SHA-256 `fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf`）
+  - <https://ftp.gnu.org/gnu/libtool/libtool-2.5.4.tar.xz>
+    （SHA-256 `f81f5860666b0bc7d84baddefa60d1cb9fa6fceb2398cc3baca6afaa60266675`）
+- **构建脚本**：`gphoto2/scripts/build-gphoto-android.sh`（校验上述 SHA-256，使用
+  `gradle.properties` 固定的 NDK 版本交叉编译，不使用源码补丁）
+- **许可**：
+  - libgphoto2 核心与 `ptp2` 相机驱动：**LGPL-2.1-or-later**
+  - `libgphoto2_port` / `usb1` 端口驱动：**LGPL-2.0-or-later**（`COPYING.LIB` 为
+    Library GPL v2，文件头均含 “or later”）
+  - libusb：**LGPL-2.1-or-later**
+  - libltdl：**LGPL-2.1-or-later**
+  - 许可原文随仓库保存在 `gphoto2/licenses/`
+- **产物与文件名映射**：仅 **debug / 测试包** 携带下列独立共享库；正式包不含任何
+  `libgphoto2*` 或 `libusb-1.0` 条目。
+
+  | APK 内条目 | 上游模块 |
+  |---|---|
+  | `lib/<abi>/libgphoto2.so` | `libgphoto2.so` |
+  | `lib/<abi>/libgphoto2_port.so` | `libgphoto2_port.so` |
+  | `lib/<abi>/libltdl.so` | `libltdl.so` |
+  | `lib/<abi>/libusb-1.0.so` | `libusb-1.0.so` |
+  | `lib/<abi>/libgphoto2_camlib_ptp2.so` | `libgphoto2/2.5.34/ptp2.so` |
+  | `lib/<abi>/libgphoto2_iolib_usb1.so` | `libgphoto2_port/0.12.2/usb1.so` |
+  | `lib/<abi>/libgphoto2_driver_probe.so` | 本项目 JNI 探针（MIT） |
+
+- **只编入 PTP 与 USB 端口驱动**：`--with-camlibs=ptp2`，只打包 `ptp2` 与 `usb1`。
+  不包含 `canon`、`sony_dscf*`、`fuji`、`topfield`、`mustek`、`minolta-dimagev`、
+  `stv0680` 等 camlib，因此不引入上游仅 GPL 授权的历史驱动。
+- **是否修改上游**：未修改上游源码。产物仅执行 `llvm-strip --strip-unneeded`，并清空
+  libtool 写入的构建机 `RUNPATH`；SONAME 与导出符号不变。
+- **可替换方式（LGPL-2.1 §6）**：模块保持为独立 `.so`，JNI 探针只通过 libgphoto2 的公开
+  接口调用，不静态合并。任何人可按 `gphoto2/README.md` 重新编译，替换 APK 内
+  `lib/<abi>/` 下的同名文件（文件名与 SONAME 必须保持一致），重新签名后安装；替换驱动
+  不需要重编应用代码。同一 ABI 内的 7 个模块必须互相兼容。
+- **打包前提**：`libltdl` 用 `opendir` 枚举模块目录，因此测试包通过
+  `useLegacyPackaging=true` 把模块解压到真实 `nativeLibraryDir`；不能直接从 APK zip 加载。
+- **说明**：以上仅为构建与合规声明，尚未进行真机加载验收。
+
 ## Little-CMS (lcms2)
 
 - **版本**：2.18

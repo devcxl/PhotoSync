@@ -89,9 +89,22 @@ android {
         unitTests.includeAndroidResources = true
     }
 }
+
+// libgphoto2 loads its camera and port drivers by enumerating a real directory (libltdl uses
+// opendir). Debug/test builds therefore need the installer to extract jniLibs, while release
+// keeps the default compressed-from-APK behaviour for the existing native payload.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
 dependencies {
     implementation project(':editor')
     implementation project(':libraw')
+    // Test builds only: release deliberately has no classpath entry, no JNI libs and no
+    // driver catalog service implementation.
+    debugImplementation project(':gphoto2')
 
     implementation libs.androidx.core.ktx
     implementation libs.androidx.lifecycle.runtime.ktx

@@ -1,0 +1,89 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+android {
+    namespace = "cn.devcxl.photosync.gphoto"
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 24
+
+        ndk {
+            abiFilters "arm64-v8a", "armeabi-v7a"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    testImplementation libs.junit
+}
+
+def gphotoVersion = libs.versions.libgphoto2.get()
+def requireDrivers = providers.gradleProperty("photosync.gphoto2.requireDrivers")
+        .map { it.toBoolean() }
+        .orElse(false)
+
+// The native modules are produced by scripts/build-gphoto-android.sh and are intentionally not
+// committed. Normal CI can build the debug APK without them; a release gate that actually needs
+// the drivers opts in with -Pphotosync.gphoto2.requireDrivers=true.
+tasks.register("verifyDriverModules") {
+    description = "Validates that both ABI driver directories contain only the approved modules."
+    def jniRoot = layout.projectDirectory.dir("src/main/jniLibs")
+    doLast {
+        if (!requireDrivers.get()) {
+            return
+        }
+        def coreModules = [
+                "libgphoto2.so",
+                "libgphoto2_port.so",
+                "libltdl.so",
+                "libusb-1.0.so",
+                "libgphoto2_driver_probe.so",
+        ]
+        def driverModules = [
+                "libgphoto2_camlib_ptp2.so",
+                "libgphoto2_iolib_usb1.so",
+        ].sort()
+        def failures = []
+        ["arm64-v8a", "armeabi-v7a"].each { abi ->
+            def abiDir = new File(jniRoot.asFile, abi)
+            if (!abiDir.isDirectory()) {
+                failures << "missing ABI directory ${abi}"
+                return
+            }
+            (coreModules + driverModules).each { name ->
+                if (!new File(abiDir, name).isFile()) {
+                    failures << "${abi}: missing ${name}"
+                }
+            }
+            def actualDrivers = abiDir.listFiles()
+                    .findAll { it.name.startsWith("libgphoto2_camlib_") || it.name.startsWith("libgphoto2_iolib_") }
+                    .collect { it.name }
+                    .sort()
+            if (actualDrivers != driverModules) {
+                failures << "${abi}: expected ${driverModules}, found ${actualDrivers}"
+            }
+        }
+        if (!failures.isEmpty()) {
+            throw new GradleException(
+                    "libgphoto2 ${gphotoVersion} modules are not staged correctly:\n - " +
+                            failures.join("\n - ") +
+                            "\nRun gphoto2/scripts/build-gphoto-android.sh first."
+            )
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("verifyDriverModules")
+}

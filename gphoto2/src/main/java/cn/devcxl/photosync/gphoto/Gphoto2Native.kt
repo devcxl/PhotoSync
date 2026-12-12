@@ -1,0 +1,16 @@
+package cn.devcxl.photosync.gphoto
+
+/**
+ * JNI bridge to the probe built by `scripts/build-gphoto-android.sh`.
+ *
+ * The native call sets `CAMLIBS`/`CAMLIBS_PREFIX` and `IOLIBS`/`IOLIBS_PREFIX` before asking
+ * libgphoto2 to enumerate the flat `nativeLibraryDir`.
+ */
+internal object Gphoto2Native {
+    init {
+        System.loadLibrary("gphoto2_driver_probe")
+    }
+
+    @JvmStatic
+    external fun probe(camlibDirectory: String): String
+}
