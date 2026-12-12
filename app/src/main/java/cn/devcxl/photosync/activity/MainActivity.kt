@@ -111,6 +111,9 @@ class MainActivity : AppCompatActivity() {
         (application as App).usbPtpConnectionController
     }
 
+    /** The only lifecycle handle allowed to touch the process-owned camera session. */
+    private val cameraSessionLifecycle by lazy { CameraSessionLifecycle(connectionController) }
+
     private val gallerySink: GallerySink by lazy {
         MediaStoreGallerySink(contentResolver)
     }
@@ -242,7 +245,7 @@ class MainActivity : AppCompatActivity() {
         setupButtons()
         configureConnectionController()
         applySystemBarVisibility(showOverlays = true)
-        connectionController.refreshAvailableCameras()
+        cameraSessionLifecycle.onHostCreated()
     }
 
     /**
@@ -386,7 +389,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            connectionController.refreshAvailableCameras()
+            cameraSessionLifecycle.onHostReceivedAttachIntent()
         }
     }
 
@@ -397,7 +400,7 @@ class MainActivity : AppCompatActivity() {
         applyGalleryRuntimeSettings()
         // Attach broadcasts can be missed while the app is not running; the button state
         // is derived from what is actually plugged in.
-        connectionController.refreshAvailableCameras()
+        cameraSessionLifecycle.onHostResumed()
     }
 
     /**
@@ -1107,9 +1110,7 @@ class MainActivity : AppCompatActivity() {
         // The session belongs to the process, not to this activity (docs/adr/0001):
         // a system-driven recreate must not tear down a healthy session, so only a real
         // exit releases the camera.
-        if (shouldReleaseCameraSessionOnDestroy(isFinishing, isChangingConfigurations)) {
-            connectionController.disconnect("activity_finished")
-        }
+        cameraSessionLifecycle.onHostDestroyed(isFinishing, isChangingConfigurations)
         super.onDestroy()
     }
 
