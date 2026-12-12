@@ -242,6 +242,7 @@ class MainActivity : AppCompatActivity() {
         setupTetheredDarkroom()
         observeDatabase()
         observeConnectionState()
+        observePendingPhotos()
         setupButtons()
         configureConnectionController()
         applySystemBarVisibility(showOverlays = true)
@@ -793,6 +794,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun observePendingPhotos() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                connectionController.pendingPhotos.collect { pending ->
+                    renderPendingEntry(pending.size)
+                }
+            }
+        }
+    }
+
+    /** Shows the re-entrant count entry only while the queue has items; the old stack stays empty. */
+    private fun renderPendingEntry(count: Int) {
+        binding.pendingConfirmButton.visibility = if (count > 0) View.VISIBLE else View.GONE
+        binding.pendingConfirmLabel.text = getString(R.string.pending_confirm_entry, count)
+    }
+
     private fun renderRemoteShutter() {
         val available = connectionState is UsbPtpConnectionState.Connected &&
             connectionController.canRemoteCapture()
@@ -1034,6 +1051,9 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         binding.connectButton.setOnClickListener { onConnectButtonClick() }
+        binding.pendingConfirmButton.setOnClickListener {
+            startActivity(PendingPhotosActivity.newIntent(this))
+        }
         binding.emptyActionButton.setOnClickListener {
             if (connectionState is UsbPtpConnectionState.Connected &&
                 connectionController.canRemoteCapture()

@@ -3,6 +3,7 @@
     <!-- Suspected-photo batch confirmation queue (ticket 05) -->
     <string name="pending_photos_title">疑似照片待确认</string>
     <string name="pending_photos_back">返回</string>
+    <string name="pending_confirm_entry">待确认 %1$d</string>
     <string name="pending_photos_count">共 %1$d 张待确认 · 已选 %2$d 张</string>
     <string name="pending_photos_select_all">全选</string>
     <string name="pending_photos_import_selected">导入选中</string>
@@ -10,7 +11,7 @@
     <string name="pending_photos_later">稍后</string>
     <string name="pending_photos_no_delete_hint">这里只决定是否导入，不会删除相机上的原件。</string>
     <string name="pending_photos_retry">重试</string>
-    <string name="pending_photos_unavailable">暂时无法读取待确认清单，请重新连接相机后再试。</string>
+    <string name="pending_photos_selection_expired">清单已更新，请重新选择要处理的照片。</string>
     <string name="pending_photos_importing">正在导入选中的照片…</string>
     <string name="pending_photos_marking">正在标记已处理…</string>
     <string name="pending_photos_select_hint">请先勾选要处理的照片。</string>

@@ -1,10 +1,11 @@
 package cn.devcxl.photosync.activity
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 
 import cn.devcxl.photosync.R
+import cn.devcxl.photosync.ptp.manager.PendingPhoto
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,9 +21,11 @@ class PendingPhotosPresenterTest {
 
     @Test
     fun shouldCloseScreen_whenQueueBecomesEmpty() {
+        val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = FakeSource(), view = view)
+        val presenter = presenter(source, view)
 
+        source.publish(emptyList())
         presenter.onItemsChanged(emptyList())
 
         assertTrue(view.closed)
@@ -31,10 +34,11 @@ class PendingPhotosPresenterTest {
 
     @Test
     fun shouldRenderCountAndChrome_whenItemsArrive() {
+        val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = FakeSource(), view = view)
+        val presenter = presenter(source, view)
 
-        presenter.onItemsChanged(listOf(first, second))
+        present(presenter, source, listOf(first, second))
 
         assertEquals(listOf(first, second), view.items)
         assertEquals(0, view.selectedIds?.size)
@@ -46,9 +50,10 @@ class PendingPhotosPresenterTest {
 
     @Test
     fun shouldToggleOnlyTappedRow_whenRowTapped() {
+        val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = FakeSource(), view = view)
-        presenter.onItemsChanged(listOf(first, second))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
 
         presenter.onToggle(first.id)
 
@@ -59,9 +64,10 @@ class PendingPhotosPresenterTest {
 
     @Test
     fun shouldSelectAllThenClear_whenSelectAllTappedTwice() {
+        val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = FakeSource(), view = view)
-        presenter.onItemsChanged(listOf(first, second, third))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second, third))
 
         presenter.onSelectAll()
         assertEquals(setOf(first.id, second.id, third.id), view.selectedIds)
@@ -76,8 +82,8 @@ class PendingPhotosPresenterTest {
     fun shouldImportOnlySelectedIds_whenImportTapped() {
         val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first, second, third))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second, third))
         presenter.onToggle(second.id)
 
         runBlocking { presenter.importSelected() }
@@ -88,22 +94,24 @@ class PendingPhotosPresenterTest {
 
     @Test
     fun shouldClearSelectionAndStatus_whenBatchSucceeds() {
+        val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = FakeSource(), view = view)
-        presenter.onItemsChanged(listOf(first, second))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
         presenter.onSelectAll()
 
         runBlocking { presenter.importSelected() }
 
         assertEquals(emptySet<String>(), view.selectedIds)
-        assertEquals(null, view.status?.first)
+        assertNull(view.status?.first)
     }
 
     @Test
     fun shouldKeepUnselectedItems_whenSelectedBatchSucceeds() {
+        val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = FakeSource(), view = view)
-        presenter.onItemsChanged(listOf(first, second))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
         presenter.onToggle(first.id)
 
         runBlocking { presenter.importSelected() }
@@ -117,8 +125,8 @@ class PendingPhotosPresenterTest {
     fun shouldCloseImmediately_whenSuccessfulBatchEmptiesQueue() {
         val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first))
         presenter.onToggle(first.id)
 
         runBlocking { presenter.importSelected() }
@@ -128,31 +136,72 @@ class PendingPhotosPresenterTest {
     }
 
     @Test
-    fun shouldKeepUnsuccessfulItemsSelected_whenBatchFails() {
+    fun shouldKeepSelection_whenFailureLeavesIdsUnchanged() {
         val source = FakeSource(importResult = false)
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first, second))
-        presenter.onSelectAll()
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
+        presenter.onToggle(first.id)
 
         runBlocking { presenter.importSelected() }
 
-        assertFalse("failure keeps the retry set", view.selectedIds.isNullOrEmpty())
+        assertEquals("unchanged ids remain addressable", setOf(first.id), view.selectedIds)
         assertEquals(true, view.status?.second)
         assertEquals(true, view.status?.third)
 
-        // The sync layer drops the item it did process; the remaining one stays selected.
-        presenter.onItemsChanged(listOf(second))
+        source.importResult = true
+        runBlocking { presenter.retry() }
 
-        assertEquals(setOf(second.id), view.selectedIds)
+        assertEquals(2, source.imported.size)
+        assertEquals(setOf(first.id), source.imported.last())
+    }
+
+    @Test
+    fun shouldDropSelection_whenPartialFailureRegeneratesRemainingIds() {
+        val source = FakeSource(importResult = false)
+        val view = RecordingView()
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
+        presenter.onSelectAll()
+        // The controller regenerates ids on every successful update, so the remaining row is
+        // addressable only through its new id.
+        source.idsAfterOperation = setOf("b-regenerated")
+
+        runBlocking { presenter.importSelected() }
+
+        assertTrue("stale ids must be dropped", view.selectedIds.isNullOrEmpty())
+        assertEquals(true, view.status?.second)
+
+        runBlocking { presenter.retry() }
+
+        assertEquals("retry with no selection must not act", 1, source.imported.size)
+        assertEquals(R.string.pending_photos_select_hint, view.status?.first)
+    }
+
+    @Test
+    fun shouldRejectSelection_whenSnapshotIdsChangedBeforeSubmit() {
+        val source = FakeSource()
+        val view = RecordingView()
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
+        presenter.onToggle(first.id)
+        // A reconnect or a decision elsewhere republished the queue with fresh ids.
+        source.currentIds = setOf("a-regenerated", "b-regenerated")
+
+        runBlocking { presenter.importSelected() }
+
+        assertTrue(source.imported.isEmpty())
+        assertTrue(view.selectedIds.isNullOrEmpty())
+        assertEquals(R.string.pending_photos_selection_expired, view.status?.first)
+        assertEquals(2 to 0, view.count)
     }
 
     @Test
     fun shouldRetrySameAction_whenRetryTapped() {
         val source = FakeSource(importResult = false)
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first))
         presenter.onToggle(first.id)
         runBlocking { presenter.importSelected() }
 
@@ -168,8 +217,8 @@ class PendingPhotosPresenterTest {
     fun shouldNotTouchQueueOrSelection_whenLaterTapped() {
         val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first, second))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
         presenter.onToggle(first.id)
 
         presenter.onLater()
@@ -183,8 +232,8 @@ class PendingPhotosPresenterTest {
     fun shouldShowSelectHint_whenNothingSelected() {
         val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first))
 
         runBlocking { presenter.importSelected() }
 
@@ -196,8 +245,8 @@ class PendingPhotosPresenterTest {
     fun shouldMarkHandledSelectedIds_whenMarkTapped() {
         val source = FakeSource()
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first, second))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
         presenter.onToggle(second.id)
 
         runBlocking { presenter.markHandledSelected() }
@@ -210,8 +259,8 @@ class PendingPhotosPresenterTest {
     fun shouldTreatThrownSourceAsRetryable_whenBatchThrows() {
         val source = FakeSource(failWith = IllegalStateException("camera busy"))
         val view = RecordingView()
-        val presenter = presenter(source = source, view = view)
-        presenter.onItemsChanged(listOf(first))
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first))
         presenter.onToggle(first.id)
 
         runBlocking { presenter.importSelected() }
@@ -219,6 +268,21 @@ class PendingPhotosPresenterTest {
         assertEquals(true, view.status?.second)
         assertEquals(true, view.status?.third)
         assertEquals(setOf(first.id), view.selectedIds)
+    }
+
+    @Test
+    fun shouldMapManagerPendingPhoto_toPresentationItem() {
+        val photo = PendingPhoto(
+            id = "snapshot:row",
+            name = "DSC0001.ARW",
+            folder = "100CANON",
+            sizeBytes = 24L * 1024L * 1024L
+        )
+
+        assertEquals(
+            PendingPhotoItem("snapshot:row", "DSC0001.ARW", "100CANON", 24L * 1024L * 1024L),
+            toPendingPhotoItem(photo)
+        )
     }
 
     @Test
@@ -270,6 +334,15 @@ class PendingPhotosPresenterTest {
         view: PendingPhotosView
     ): PendingPhotosPresenter = PendingPhotosPresenter(source, view) { view.closeScreen() }
 
+    private fun present(
+        presenter: PendingPhotosPresenter,
+        source: FakeSource,
+        items: List<PendingPhotoItem>
+    ) {
+        source.publish(items)
+        presenter.onItemsChanged(items)
+    }
+
     private class RecordingView : PendingPhotosView {
         var items: List<PendingPhotoItem>? = null
         var selectedIds: Set<String>? = null
@@ -306,24 +379,37 @@ class PendingPhotosPresenterTest {
     }
 
     private class FakeSource(
-        override val pendingPhotos: Flow<List<PendingPhotoItem>> = flowOf(emptyList()),
         var importResult: Boolean = true,
         var markResult: Boolean = true,
         private val failWith: Exception? = null
     ) : PendingPhotosSource {
 
+        private val published = MutableStateFlow<List<PendingPhotoItem>>(emptyList())
+        override val pendingPhotos: Flow<List<PendingPhotoItem>> = published
+
+        var currentIds: Set<String> = emptySet()
+        var idsAfterOperation: Set<String>? = null
         val imported = mutableListOf<Set<String>>()
         val marked = mutableListOf<Set<String>>()
+
+        fun publish(items: List<PendingPhotoItem>) {
+            published.value = items
+            currentIds = items.mapTo(LinkedHashSet()) { it.id }
+        }
+
+        override fun currentPendingIds(): Set<String> = currentIds
 
         override suspend fun importPendingPhotos(ids: Set<String>): Boolean {
             imported += ids
             failWith?.let { throw it }
+            idsAfterOperation?.let { currentIds = it }
             return importResult
         }
 
         override suspend fun markPendingPhotosHandled(ids: Set<String>): Boolean {
             marked += ids
             failWith?.let { throw it }
+            idsAfterOperation?.let { currentIds = it }
             return markResult
         }
     }

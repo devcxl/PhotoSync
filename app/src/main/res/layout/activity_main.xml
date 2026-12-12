@@ -136,6 +136,34 @@
                 android:textStyle="bold"/>
         </LinearLayout>
 
+        <!-- Suspected-photo confirmation entry; hidden when the queue is empty (e.g. old stack) -->
+        <LinearLayout
+            android:id="@+id/pendingConfirmButton"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/top_bar_control_height"
+            android:layout_marginStart="10dp"
+            android:background="@drawable/bg_glass_pill_ready"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+            <TextView
+                android:id="@+id/pendingConfirmLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/darkroom_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                tools:text="待确认 3"/>
+        </LinearLayout>
+
         <!-- Photo metadata pill -->
         <LinearLayout
             android:id="@+id/photoMetaPill"

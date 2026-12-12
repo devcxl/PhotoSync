@@ -13,9 +13,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+import cn.devcxl.photosync.App
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.adapter.PendingPhotoRow
 import cn.devcxl.photosync.adapter.PendingPhotosAdapter
@@ -26,16 +26,14 @@ import cn.devcxl.photosync.databinding.ActivityPendingPhotosBinding
  *
  * The user can import, mark handled or leave with "later"; nothing here deletes a camera
  * original, and leaving never mutates the queue. An empty queue closes the screen, so no empty
- * page is left behind. The screen consumes [PendingPhotosSource] installed by the integration
- * (see [PendingPhotosSourceBinding]); until then it reports the queue as unavailable.
+ * page is left behind. The source is read directly from the process-owned
+ * [cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController] held by [App].
  */
 class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
 
     private lateinit var binding: ActivityPendingPhotosBinding
     private lateinit var adapter: PendingPhotosAdapter
-    private var presenter: PendingPhotosPresenter? = null
-    private var source: PendingPhotosSource? = null
-    private var collectJob: Job? = null
+    private lateinit var presenter: PendingPhotosPresenter
     private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,27 +45,32 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
         binding.pendingPhotoList.layoutManager = LinearLayoutManager(this)
         binding.pendingPhotoList.adapter = adapter
 
+        val source = ControllerPendingPhotosSource(
+            (application as App).usbPtpConnectionController
+        )
+        presenter = PendingPhotosPresenter(source = source, view = this, onClose = ::finish)
+
         wireActions()
         registerBackGuard()
-        attachBoundSource()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                source.pendingPhotos.collect { presenter.onItemsChanged(it) }
+            }
+        }
     }
 
     private fun wireActions() {
-        binding.pendingBackButton.setOnClickListener { presenter?.onLater() }
-        binding.pendingLaterButton.setOnClickListener { presenter?.onLater() }
-        binding.pendingSelectAllCheck.setOnClickListener { presenter?.onSelectAll() }
+        binding.pendingBackButton.setOnClickListener { presenter.onLater() }
+        binding.pendingLaterButton.setOnClickListener { presenter.onLater() }
+        binding.pendingSelectAllCheck.setOnClickListener { presenter.onSelectAll() }
         binding.pendingImportButton.setOnClickListener {
-            lifecycleScope.launch { presenter?.importSelected() }
+            lifecycleScope.launch { presenter.importSelected() }
         }
         binding.pendingMarkHandledButton.setOnClickListener {
-            lifecycleScope.launch { presenter?.markHandledSelected() }
+            lifecycleScope.launch { presenter.markHandledSelected() }
         }
         binding.pendingRetryButton.setOnClickListener {
-            if (presenter == null) {
-                attachBoundSource()
-            } else {
-                lifecycleScope.launch { presenter?.retry() }
-            }
+            lifecycleScope.launch { presenter.retry() }
         }
     }
 
@@ -75,37 +78,13 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // Leaving is always safe; it merely reads the queue again on re-entry.
-                if (busy) return
-                val active = presenter
-                if (active != null) active.onLater() else finish()
+                if (!busy) presenter.onLater()
             }
         })
     }
 
-    private fun attachBoundSource() {
-        if (source != null) return
-        val bound = PendingPhotosSourceBinding.obtain()
-        if (bound == null) {
-            showUnavailable()
-            return
-        }
-        source = bound
-        presenter = PendingPhotosPresenter(
-            source = bound,
-            view = this,
-            onClose = ::finish
-        )
-        hideStatus()
-        collectJob?.cancel()
-        collectJob = lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                bound.pendingPhotos.collect { presenter?.onItemsChanged(it) }
-            }
-        }
-    }
-
     private fun onItemToggled(id: String) {
-        presenter?.onToggle(id)
+        presenter.onToggle(id)
     }
 
     // region PendingPhotosView
@@ -164,16 +143,6 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
 
     // endregion
 
-    private fun showUnavailable() {
-        binding.pendingPhotoList.isVisible = false
-        binding.pendingCountText.text = getString(R.string.pending_photos_unavailable)
-        binding.pendingSelectAllCheck.isEnabled = false
-        binding.pendingImportButton.isEnabled = false
-        binding.pendingMarkHandledButton.isEnabled = false
-        binding.pendingStatusText.isVisible = false
-        binding.pendingRetryButton.isVisible = true
-    }
-
     private fun hideStatus() {
         binding.pendingStatusText.isVisible = false
         binding.pendingRetryButton.isVisible = false
@@ -181,8 +150,8 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
 
     companion object {
         /**
-         * Entry point for the integration to open the queue screen, e.g. from a count badge or
-         * the connected-camera affordance. Only launch it when the queue is non-empty.
+         * Entry point for the integration to open the queue screen, e.g. from the count badge in
+         * `MainActivity`. Only launch it when the queue is non-empty.
          */
         fun newIntent(context: Context): Intent =
             Intent(context, PendingPhotosActivity::class.java)
