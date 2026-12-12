@@ -51,11 +51,12 @@ internal class CameraSyncEnvironment(
     val transferListener: FileTransferListener,
     val downloadedListener: FileDownloadedListener,
     /**
-     * The new stack's record handling for this device, resolved by the controller at connect.
+     * The new stack's record handling for this device, resolved by the controller inside the
+     * session's own sync job before the loop starts.
      *
-     * Null when the device could not be identified. The old stack ignores it and keeps
-     * reading and writing the legacy `SyncDevice` row; a new-stack session reconciles against
-     * it before importing anything.
+     * Null for a session without an object catalogue (the old stack), which never consults
+     * the records provider and keeps reading and writing the legacy `SyncDevice` row itself.
+     * A new-stack session reconciles against this before importing anything.
      */
     val syncRecords: SessionSyncRecords? = null,
 )

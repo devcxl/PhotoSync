@@ -1,5 +1,6 @@
 package cn.devcxl.photosync.ptp.manager
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
@@ -102,7 +103,18 @@ class UpgradeFirstConnectTest {
         }
 
         fun latestSession(): ScriptedCameraSession = gateway.lastSession
+
+        fun detach() {
+            gateway.detach(camera)
+        }
     }
+
+    private fun terminalReason(harness: Harness): String? =
+        when (val state = harness.controller.connectionState.value) {
+            is UsbPtpConnectionState.Disconnected -> state.reason
+            is UsbPtpConnectionState.Error -> state.reason
+            else -> null
+        }
 
     @Test
     fun shouldReconcileRecordsInTheProductionPath_whenTheSessionCanEnumerate() = runBlocking {
@@ -241,14 +253,61 @@ class UpgradeFirstConnectTest {
     }
 
     @Test
-    fun shouldConnectNormally_whenNoRecordsProviderIsWired() = runBlocking {
-        val harness = Harness(legacy = legacyRecord(), withRecords = false)
+    fun shouldRunTheOldStackLoop_whenTheSessionHasNoCatalogue() = runBlocking {
+        val harness = Harness(legacy = legacyRecord(), withRecords = false, catalogue = null)
 
         harness.connect()
 
         assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
         assertNull(harness.environments.single().syncRecords)
+        assertEquals(0, harness.records.provided)
         assertEquals(0, store.loadCalls)
+    }
+
+    @Test
+    fun shouldFailClosed_whenASessionThatCanEnumerateHasNoProvider() = runBlocking {
+        val harness = Harness(legacy = legacyRecord(), withRecords = false)
+
+        harness.connect()
+
+        assertEquals("sync_records_failed", terminalReason(harness))
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+        assertEquals(0, harness.latestSession().syncCalls)
+        assertTrue(harness.latestSession().closed)
+    }
+
+    @Test
+    fun shouldFailClosed_whenTheProviderThrows() = runBlocking {
+        val harness = Harness(legacy = legacyRecord())
+        harness.records.failure = IllegalStateException("records db unavailable")
+
+        harness.connect()
+
+        assertEquals("sync_records_failed", terminalReason(harness))
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, harness.latestSession().syncCalls)
+        assertTrue(harness.latestSession().closed)
+    }
+
+    @Test
+    fun shouldNotWriteOrStartSync_whenTheCableIsPulledWhileResolvingRecords() = runBlocking {
+        val harness = Harness(legacy = legacyRecord())
+        val gate = CompletableDeferred<Unit>()
+        harness.records.gate = gate
+
+        harness.connect()
+        // The job is suspended inside the provider: the cable is pulled now.
+        harness.detach()
+        harness.controller.onCameraDetached(camera)
+        gate.complete(Unit)
+
+        assertEquals("usb_detached", terminalReason(harness))
+        assertTrue(harness.latestSession().closed)
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+        assertEquals(0, harness.latestSession().syncCalls)
+        assertEquals(1, harness.latestSession().catalogueCalls)
     }
 }
 
@@ -261,8 +320,16 @@ internal class ScriptedDeviceSyncRecords(
 ) : DeviceSyncRecords {
     var provided = 0
 
+    /** When set, `forDevice` suspends here so a test can unplug mid-preparation. */
+    var gate: CompletableDeferred<Unit>? = null
+
+    /** When set, `forDevice` fails after the gate. */
+    var failure: Exception? = null
+
     override suspend fun forDevice(deviceId: UsbPtpDeviceId): SessionSyncRecords {
         provided += 1
+        gate?.await()
+        failure?.let { throw it }
         return SessionSyncRecords(syncDeviceIdentity(deviceKey, serial), legacy, book)
     }
 }

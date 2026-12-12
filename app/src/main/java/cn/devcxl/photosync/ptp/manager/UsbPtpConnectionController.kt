@@ -418,7 +418,6 @@ class UsbPtpConnectionController internal constructor(
             return
         }
 
-        val records = resolveRecords(claim.deviceId)
         val jobToStart = stateMutex.withLock {
             if (epoch != claim.epoch || currentDeviceId != claim.deviceId) {
                 null
@@ -429,7 +428,7 @@ class UsbPtpConnectionController internal constructor(
                 // Publish Connected and register the loop in the same commit as the install,
                 // so a detach cannot slip in between and then be overwritten by Connected.
                 publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
-                val job = startSync(session, claim.epoch, records, CoroutineStart.LAZY)
+                val job = startSync(session, claim.deviceId, claim.epoch, CoroutineStart.LAZY)
                 syncJob = job
                 job
             }
@@ -439,57 +438,10 @@ class UsbPtpConnectionController internal constructor(
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close superseded camera") }
             return
         }
-        if (records != null) {
-            try {
-                // Only a session that can enumerate objects takes this path; the old stack
-                // returns null and pays nothing for it.
-                session.reconcileRecordsOnConnect(records)
-            } catch (e: CancellationException) {
-                jobToStart.cancel()
-                throw e
-            } catch (e: Exception) {
-                // Without a baseline and a queue the first import pass could download the
-                // whole card or skip it. Fail visibly and release the camera instead.
-                diagnosticSink.record(
-                    tag = "sync",
-                    event = "records_reconcile_failed",
-                    fields = mapOf(
-                        "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(session.deviceId.deviceName)
-                    ),
-                    error = e,
-                )
-                Timber.e(e, "First-connect record reconciliation failed")
-                jobToStart.cancel()
-                disconnectInternal(
-                    reason = "sync_records_failed",
-                    targetDeviceId = claim.deviceId,
-                    expectedSession = session,
-                    expectedEpoch = claim.epoch,
-                )
-                return
-            }
-        }
-        // Start outside the lock. If a detach already cancelled the lazy job, start() is a
-        // no-op and the loop never touches the released session.
+        // Start outside the lock. Preparation (catalogue, records, reconciliation) runs
+        // inside this job, so a detach cancels it too. If a detach already cancelled the lazy
+        // job, start() is a no-op and the loop never touches the released session.
         jobToStart.start()
-    }
-
-    /**
-     * Resolves the new stack's record handling for [deviceId], or null when it is unavailable.
-     *
-     * Runs before the install commit because it reads the database; a provider failure leaves
-     * the session working without records rather than failing the connection.
-     */
-    private suspend fun resolveRecords(deviceId: UsbPtpDeviceId): SessionSyncRecords? {
-        val provider = deviceSyncRecords ?: return null
-        return try {
-            provider.forDevice(deviceId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e, "Unable to resolve sync records for the connected camera")
-            null
-        }
     }
 
     /**
@@ -501,21 +453,81 @@ class UsbPtpConnectionController internal constructor(
      */
     private fun startSync(
         session: CameraSession,
+        deviceId: UsbPtpDeviceId,
         claimedEpoch: Long,
-        records: SessionSyncRecords?,
         start: CoroutineStart,
     ): Job = syncLoop.launch(
         scope = scope,
         session = session,
         claimedEpoch = claimedEpoch,
-        environment = CameraSyncEnvironment(
+        environment = { prepareEnvironment(session, deviceId, claimedEpoch) },
+        start = start,
+    )
+
+    /**
+     * Prepares one sync loop, inside the job that owns it.
+     *
+     * The catalogue is checked first: the old stack returns null and the provider is never
+     * consulted, so its connect path gains no database read. A session that can enumerate
+     * needs its records — a missing or failing provider throws [SyncRecordsUnavailableException]
+     * and the loop fails closed before anything is downloaded. Reconciliation happens here,
+     * so an unplug cancels it along with the loop.
+     *
+     * @return null when the session stopped being the current owner; the job then exits
+     *   without touching state, because the teardown that released it already published.
+     */
+    private suspend fun prepareEnvironment(
+        session: CameraSession,
+        deviceId: UsbPtpDeviceId,
+        claimedEpoch: Long,
+    ): CameraSyncEnvironment? {
+        val catalogue = session.objectCatalogue()
+        var records: SessionSyncRecords? = null
+        if (catalogue != null) {
+            val resolved = resolveRecordsOrFail(deviceId)
+            try {
+                resolved.prepare()
+                if (!isCurrentOwner(session, claimedEpoch)) return null
+                resolved.reconcile(catalogue)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncRecordsUnavailableException) {
+                throw e
+            } catch (e: Exception) {
+                // A records write that did not land leaves us unable to know the card; fail
+                // closed exactly like a missing provider.
+                throw SyncRecordsUnavailableException(e)
+            }
+            if (!isCurrentOwner(session, claimedEpoch)) return null
+            records = resolved
+        }
+        if (!isCurrentOwner(session, claimedEpoch)) return null
+        return CameraSyncEnvironment(
             downloadDirectory = { fileDownloadPath?.let(::File) },
             transferListener = transferProxy,
             downloadedListener = downloadedProxy,
             syncRecords = records,
-        ),
-        start = start,
-    )
+        )
+    }
+
+    /**
+     * Resolves the new stack's records for [deviceId], or fails the session.
+     *
+     * A provider that is absent, returns null or throws means "we cannot know what is on the
+     * card"; continuing would import blindly, so this throws instead of degrading.
+     */
+    private suspend fun resolveRecordsOrFail(deviceId: UsbPtpDeviceId): SessionSyncRecords {
+        val provider = deviceSyncRecords ?: throw SyncRecordsUnavailableException()
+        return try {
+            provider.forDevice(deviceId) ?: throw SyncRecordsUnavailableException()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SyncRecordsUnavailableException) {
+            throw e
+        } catch (e: Exception) {
+            throw SyncRecordsUnavailableException(e)
+        }
+    }
 
     private suspend fun isCurrentOwner(session: CameraSession, claimedEpoch: Long): Boolean =
         stateMutex.withLock { currentSession === session && epoch == claimedEpoch }
@@ -538,8 +550,13 @@ class UsbPtpConnectionController internal constructor(
         failure: Exception,
     ) {
         val storageUnavailable = failure as? PtpStorageUnavailableException
+        val recordsUnavailable = failure as? SyncRecordsUnavailableException
         disconnectInternal(
-            reason = if (storageUnavailable != null) "camera_storage_unavailable" else "sync_failed",
+            reason = when {
+                recordsUnavailable != null -> "sync_records_failed"
+                storageUnavailable != null -> "camera_storage_unavailable"
+                else -> "sync_failed"
+            },
             targetDeviceId = session.deviceId,
             cancelSync = false,
             errorDetail = storageUnavailable?.message,
