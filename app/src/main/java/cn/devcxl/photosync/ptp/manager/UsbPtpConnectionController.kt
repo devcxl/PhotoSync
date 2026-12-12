@@ -8,6 +8,7 @@ import android.hardware.usb.UsbDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -392,6 +393,11 @@ class UsbPtpConnectionController internal constructor(
                     currentDeviceId = null
                     connectedCameraSupportsDeletion = false
                     connectedCameraSupportsRemoteCapture = false
+                    // Commit the failure state under the same lock as the ownership check:
+                    // otherwise a detach/reconnect can land between them and be overwritten.
+                    publishConnectionState(
+                        UsbPtpConnectionState.Error(claim.deviceId, "connect_failed", e.message)
+                    )
                     true
                 }
             }
@@ -404,54 +410,58 @@ class UsbPtpConnectionController internal constructor(
                     ),
                     error = e
                 )
-                publishConnectionState(
-                    UsbPtpConnectionState.Error(claim.deviceId, "connect_failed", e.message)
-                )
             }
             Timber.e(e, "connectInternal failed")
             return
         }
 
-        val installed = stateMutex.withLock {
+        val jobToStart = stateMutex.withLock {
             if (epoch != claim.epoch || currentDeviceId != claim.deviceId) {
-                false
+                null
             } else {
                 currentSession = session
                 connectedCameraSupportsDeletion = session.supportsObjectDeletion
                 connectedCameraSupportsRemoteCapture = session.supportsRemoteCapture
-                true
+                // Publish Connected and register the loop in the same commit as the install,
+                // so a detach cannot slip in between and then be overwritten by Connected.
+                publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
+                val job = startSync(session, claim.epoch, CoroutineStart.LAZY)
+                syncJob = job
+                job
             }
         }
-        if (!installed) {
+        if (jobToStart == null) {
             runCatching { session.close() }
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close superseded camera") }
             return
         }
-        // Publish the state before the loop starts, so a listener installed on Connected
-        // cannot miss the first import.
-        publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
-        startSync(session, claim.epoch)
+        // Start outside the lock. If a detach already cancelled the lazy job, start() is a
+        // no-op and the loop never touches the released session.
+        jobToStart.start()
     }
 
     /**
-     * Starts the import loop for [session].
+     * Builds the import loop for [session] without running it.
      *
-     * The session owns the trigger decision; the controller only supplies the environment it
-     * runs in. Launching it after the state is published means a listener set from the UI
-     * right after `Connected` already sees the first import.
+     * The caller registers the returned job while holding the state lock and starts it
+     * outside the lock; a detach that cancels the job before `start()` prevents the loop
+     * from ever touching the released session.
      */
-    private fun startSync(session: CameraSession, claimedEpoch: Long) {
-        syncJob = syncLoop.launch(
-            scope = scope,
-            session = session,
-            claimedEpoch = claimedEpoch,
-            environment = CameraSyncEnvironment(
-                downloadDirectory = { fileDownloadPath?.let(::File) },
-                transferListener = transferProxy,
-                downloadedListener = downloadedProxy,
-            ),
-        )
-    }
+    private fun startSync(
+        session: CameraSession,
+        claimedEpoch: Long,
+        start: CoroutineStart,
+    ): Job = syncLoop.launch(
+        scope = scope,
+        session = session,
+        claimedEpoch = claimedEpoch,
+        environment = CameraSyncEnvironment(
+            downloadDirectory = { fileDownloadPath?.let(::File) },
+            transferListener = transferProxy,
+            downloadedListener = downloadedProxy,
+        ),
+        start = start,
+    )
 
     private suspend fun isCurrentOwner(session: CameraSession, claimedEpoch: Long): Boolean =
         stateMutex.withLock { currentSession === session && epoch == claimedEpoch }
@@ -556,9 +566,10 @@ class UsbPtpConnectionController internal constructor(
         }
 
         if (resetStateAfterDisconnect) {
-            val stillOwner = stateMutex.withLock { epoch == teardown.epoch }
-            if (stillOwner) {
-                publishConnectionState(terminalState(teardown.device, reason, errorDetail))
+            stateMutex.withLock {
+                if (epoch == teardown.epoch) {
+                    publishConnectionState(terminalState(teardown.device, reason, errorDetail))
+                }
             }
         }
     }
@@ -575,12 +586,14 @@ class UsbPtpConnectionController internal constructor(
                 false
             } else {
                 pendingPermissionDeviceId = null
+                // Clear the request and publish the failure as one state commit, so a
+                // detach cannot land between them and be overwritten by this error.
+                publishConnectionState(UsbPtpConnectionState.Error(pending.deviceId, reason))
                 true
             }
         }
         if (!stillPending) return
         gateway.recordPermissionResult(outcome, pending.deviceId)
-        publishConnectionState(UsbPtpConnectionState.Error(pending.deviceId, reason))
     }
 
     private fun terminalState(

@@ -2,6 +2,7 @@ package cn.devcxl.photosync.ptp.manager
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -25,7 +26,8 @@ internal class CameraSyncLoop(
         session: CameraSession,
         claimedEpoch: Long,
         environment: CameraSyncEnvironment,
-    ): Job = scope.launch {
+        start: CoroutineStart = CoroutineStart.DEFAULT,
+    ): Job = scope.launch(start = start) {
         // The camera may have been disconnected between publishing Connected and this job
         // starting; running the loop then would fight the teardown.
         if (!isCurrentOwner(session, claimedEpoch)) {

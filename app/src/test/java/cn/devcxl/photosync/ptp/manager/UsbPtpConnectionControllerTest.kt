@@ -553,4 +553,122 @@ class UsbPtpConnectionControllerTest {
         assertTrue(captured)
         assertEquals(1, session.remoteCaptureCalls)
     }
+
+    @Test
+    fun shouldNotStartSyncLoop_whenDisconnectedBetweenInstallAndStart() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val dispatcher = ManualDispatcher()
+        val controller = UsbPtpConnectionController(gateway, dispatcher, PtpDiagnosticSink.NoOp)
+
+        // Let the connect task install the session and queue the lazy loop, but not start it.
+        controller.connectToAvailableCamera()
+        dispatcher.runNext()
+        val session = gateway.lastSession
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+
+        // A detach arrives before the queued loop is allowed to run.
+        controller.onCameraDetached(camera)
+        dispatcher.runLast()
+        dispatcher.runAll()
+
+        assertEquals(
+            UsbPtpConnectionState.Disconnected(camera, "usb_detached"),
+            controller.connectionState.value,
+        )
+        assertEquals(0, session.syncCalls)
+        assertEquals(1, session.closeCalls)
+    }
+
+    @Test
+    fun shouldNotPublishConnectError_whenHandshakeFailsAfterUnplug() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val openGate = CompletableDeferred<Unit>()
+        gateway.configureSession = { session ->
+            session.openGate = openGate
+            session.openFailure = IllegalStateException("handshake refused")
+        }
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+
+        gateway.detach(camera)
+        controller.onCameraDetached(camera)
+        openGate.complete(Unit)
+
+        assertEquals(
+            UsbPtpConnectionState.Disconnected(camera, "usb_detached"),
+            controller.connectionState.value,
+        )
+        assertEquals(1, gateway.lastSession.closeCalls)
+    }
+
+    @Test
+    fun shouldPublishConnectedBeforeSyncLoopRuns() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        lateinit var controller: UsbPtpConnectionController
+        var stateDuringSync: UsbPtpConnectionState? = null
+        gateway.configureSession = { session ->
+            session.syncBody = { stateDuringSync = controller.connectionState.value }
+        }
+        controller = controller(gateway)
+
+        controller.connectToAvailableCamera()
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), stateDuringSync)
+    }
+
+    @Test
+    fun shouldKeepNewConnection_whenPermissionFailureIsRecordedAfterReconnect() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.attach(camera)
+        val dispatcher = ManualDispatcher()
+        val controller = UsbPtpConnectionController(gateway, dispatcher, PtpDiagnosticSink.NoOp)
+        controller.connectToAvailableCamera()
+        dispatcher.runAll()
+        assertEquals(
+            UsbPtpConnectionState.PermissionRequested(camera),
+            controller.connectionState.value,
+        )
+
+        // A reconnect lands while the denied result is being recorded, i.e. exactly in the
+        // gap between deciding the request failed and committing that failure.
+        gateway.onPermissionResult = {
+            gateway.onPermissionResult = null
+            gateway.grant(camera)
+            controller.connectToAvailableCamera()
+            dispatcher.runAll()
+        }
+        controller.onUsbPermissionResult()
+        dispatcher.runAll()
+
+        // The late "permission denied" must not overwrite the session that just connected.
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+        assertEquals(1, gateway.openCount)
+    }
+
+    @Test
+    fun shouldKeepNewConnection_whenConnectFailureIsRecordedAfterReconnect() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        gateway.openFailure = IllegalStateException("handshake refused")
+        val dispatcher = ManualDispatcher()
+        lateinit var controller: UsbPtpConnectionController
+        val sink = TriggeringDiagnosticSink { event ->
+            if (event == "connect_failed") {
+                gateway.openFailure = null
+                controller.connectToAvailableCamera()
+                dispatcher.runAll()
+            }
+        }
+        controller = UsbPtpConnectionController(gateway, dispatcher, sink)
+
+        controller.connectToAvailableCamera()
+        dispatcher.runAll()
+
+        // The failure outcome must be committed before the retry it triggered can connect.
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+        assertEquals(1, gateway.openCount)
+    }
 }

@@ -2,8 +2,12 @@ package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
 
-import kotlinx.coroutines.CompletableDeferred
+import kotlin.coroutines.CoroutineContext
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+
+import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 
@@ -32,6 +36,9 @@ internal class ScriptedUsbCameraGateway(
 
     /** Configures the session the next successful `openSession` returns. */
     var configureSession: (ScriptedCameraSession) -> Unit = {}
+
+    /** Runs once when a permission outcome is recorded; lets a test interleave a reconnect. */
+    var onPermissionResult: (() -> Unit)? = null
 
     val openCount: Int get() = sessions.size
     var openAttempts = 0
@@ -86,6 +93,7 @@ internal class ScriptedUsbCameraGateway(
 
     override fun recordPermissionResult(outcome: String, deviceId: UsbPtpDeviceId) {
         permissionOutcomes += outcome
+        onPermissionResult?.invoke()
     }
 }
 
@@ -175,6 +183,56 @@ internal class RecordingDownloadedListener : FileDownloadedListener {
 
     override fun onFileDownloaded(fileHandle: Int, localFile: File, durationMs: Long) {
         files += localFile
+    }
+}
+
+/**
+ * A dispatcher that only runs queued work when the test asks, so the gap between a
+ * connect being installed and its sync loop starting can be driven explicitly.
+ */
+internal class ManualDispatcher : CoroutineDispatcher() {
+    private val queue = ArrayDeque<Runnable>()
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        queue.addLast(block)
+    }
+
+    fun runNext() {
+        check(queue.isNotEmpty()) { "no queued task" }
+        queue.removeFirst().run()
+    }
+
+    /** Runs the most recently queued task first, to let a detach pre-empt a pending start. */
+    fun runLast() {
+        check(queue.isNotEmpty()) { "no queued task" }
+        queue.removeLast().run()
+    }
+
+    fun runAll() {
+        while (queue.isNotEmpty()) {
+            queue.removeFirst().run()
+        }
+    }
+}
+
+/**
+ * A diagnostic sink that runs a test hook for one event, so a reconnect can be injected
+ * exactly where production code records an outcome.
+ */
+internal class TriggeringDiagnosticSink(
+    private val onEvent: (String) -> Unit,
+) : PtpDiagnosticSink {
+    override val sanitizer = PtpDiagnosticSink.NoOp.sanitizer
+
+    override fun nextSessionTag(): String = "test-session"
+
+    override fun record(
+        tag: String,
+        event: String,
+        fields: Map<String, Any?>,
+        error: Throwable?,
+    ) {
+        onEvent(event)
     }
 }
 
