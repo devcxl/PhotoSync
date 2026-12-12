@@ -34,6 +34,7 @@ object GphotoDriverCatalog {
      * a [DriverCatalogReport] with a reason.
      */
     @JvmStatic
+    @Synchronized
     fun probe(context: Context): DriverCatalogReport {
         val directory = context.applicationInfo.nativeLibraryDir
             ?: return DriverCatalogReport(
@@ -46,6 +47,7 @@ object GphotoDriverCatalog {
 
     /** Inspects an explicit directory; used by tests and by the device diagnostics test. */
     @JvmStatic
+    @Synchronized
     fun probeDirectory(directory: String): DriverCatalogReport =
         probeDirectory(directory) { dir -> Gphoto2Native.probe(dir) }
 
@@ -63,6 +65,16 @@ object GphotoDriverCatalog {
                 camlibModules = camlibs,
                 iolibModules = iolibs,
                 detail = "missing modules: " + missing.joinToString(","),
+            )
+        }
+
+        val unexpected = camlibs.filter { it != CAMLIB_MODULE } + iolibs.filter { it != IOLIB_MODULE }
+        if (unexpected.isNotEmpty()) {
+            return DriverCatalogReport(
+                status = DriverCatalogReport.Status.LOAD_FAILED,
+                camlibModules = camlibs,
+                iolibModules = iolibs,
+                detail = "unexpected driver modules: " + unexpected.joinToString(","),
             )
         }
 
@@ -93,18 +105,20 @@ object GphotoDriverCatalog {
         camlibs: List<String>,
         iolibs: List<String>,
     ): DriverCatalogReport {
+        fun failure(detail: String) = DriverCatalogReport(
+            status = DriverCatalogReport.Status.LOAD_FAILED,
+            camlibModules = camlibs,
+            iolibModules = iolibs,
+            detail = detail,
+        )
+
         val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.firstOrNull() != "OK") {
             val reason = lines.firstOrNull { it.startsWith("reason=") }
                 ?.removePrefix("reason=")
                 ?.takeIf { it.isNotEmpty() }
                 ?: "native probe returned no usable result"
-            return DriverCatalogReport(
-                status = DriverCatalogReport.Status.LOAD_FAILED,
-                camlibModules = camlibs,
-                iolibModules = iolibs,
-                detail = reason,
-            )
+            return failure(reason)
         }
 
         val fields = lines.drop(1)
@@ -112,12 +126,29 @@ object GphotoDriverCatalog {
                 val separator = line.indexOf('=')
                 if (separator <= 0) null else line.substring(0, separator) to line.substring(separator + 1)
             }
+        if (fields.any { it.first == "port_error" }) {
+            return failure("native port driver load reported an error")
+        }
+
+        val version = fields.singleValue("version")?.takeIf { it.isNotBlank() }
+            ?: return failure("native probe omitted a usable library version")
+        val cameraCount = fields.singleValue("camera_count")?.toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?: return failure("native probe reported an empty or invalid camera driver table")
+        val portCount = fields.singleValue("port_count")?.toIntOrNull()
+            ?.takeIf { it >= 0 }
+            ?: return failure("native probe omitted an invalid port driver count")
+        if (fields.singleValue("iolib_loaded") != "usb1") {
+            return failure("native probe did not independently load the usb1 port driver")
+        }
 
         val models = fields.filter { it.first == "model" }.map { it.second }
-        val version = fields.firstOrNull { it.first == "version" }?.second
-        val cameraCount = fields.firstOrNull { it.first == "camera_count" }?.second?.toIntOrNull()
-            ?: models.size
-        val portCount = fields.firstOrNull { it.first == "port_count" }?.second?.toIntOrNull() ?: 0
+        if (models.size != cameraCount) {
+            return failure("native probe returned $cameraCount camera drivers but ${models.size} model rows")
+        }
+        if (camlibs != listOf(CAMLIB_MODULE) || iolibs != listOf(IOLIB_MODULE)) {
+            return failure("unexpected driver module set: camlibs=$camlibs iolibs=$iolibs")
+        }
 
         return DriverCatalogReport(
             status = DriverCatalogReport.Status.AVAILABLE,
@@ -127,6 +158,12 @@ object GphotoDriverCatalog {
             cameraModels = models,
             camlibModules = camlibs,
             iolibModules = iolibs,
+            iolibLoaded = true,
         )
+    }
+
+    private fun List<Pair<String, String>>.singleValue(name: String): String? {
+        val matches = filter { it.first == name }
+        return if (matches.size == 1) matches.single().second else null
     }
 }

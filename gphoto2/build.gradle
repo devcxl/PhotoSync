@@ -3,6 +3,11 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+def driversEnabled = providers.gradleProperty("photosync.gphoto2.requireDrivers")
+        .map { it.toBoolean() }
+        .orElse(false)
+def gphotoVersion = libs.versions.libgphoto2.get()
+
 android {
     namespace = "cn.devcxl.photosync.gphoto"
     compileSdk = 36
@@ -12,6 +17,14 @@ android {
 
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"
+        }
+    }
+
+    sourceSets {
+        main {
+            // Staged modules are only packaged when the driver test package is explicitly
+            // requested. Stale local jniLibs must not silently change an ordinary debug APK.
+            jniLibs.srcDirs = driversEnabled.get() ? ["src/main/jniLibs"] : []
         }
     }
 
@@ -28,19 +41,14 @@ dependencies {
     testImplementation libs.junit
 }
 
-def gphotoVersion = libs.versions.libgphoto2.get()
-def requireDrivers = providers.gradleProperty("photosync.gphoto2.requireDrivers")
-        .map { it.toBoolean() }
-        .orElse(false)
-
 // The native modules are produced by scripts/build-gphoto-android.sh and are intentionally not
-// committed. Normal CI can build the debug APK without them; a release gate that actually needs
-// the drivers opts in with -Pphotosync.gphoto2.requireDrivers=true.
+// committed. Normal CI can build the debug APK without them; a driver test package opts in with
+// -Pphotosync.gphoto2.requireDrivers=true and must carry the exact approved module set.
 tasks.register("verifyDriverModules") {
     description = "Validates that both ABI driver directories contain only the approved modules."
     def jniRoot = layout.projectDirectory.dir("src/main/jniLibs")
     doLast {
-        if (!requireDrivers.get()) {
+        if (!driversEnabled.get()) {
             return
         }
         def coreModules = [
@@ -54,6 +62,7 @@ tasks.register("verifyDriverModules") {
                 "libgphoto2_camlib_ptp2.so",
                 "libgphoto2_iolib_usb1.so",
         ].sort()
+        def expectedModules = (coreModules + driverModules).sort()
         def failures = []
         ["arm64-v8a", "armeabi-v7a"].each { abi ->
             def abiDir = new File(jniRoot.asFile, abi)
@@ -61,17 +70,12 @@ tasks.register("verifyDriverModules") {
                 failures << "missing ABI directory ${abi}"
                 return
             }
-            (coreModules + driverModules).each { name ->
-                if (!new File(abiDir, name).isFile()) {
-                    failures << "${abi}: missing ${name}"
-                }
-            }
-            def actualDrivers = abiDir.listFiles()
-                    .findAll { it.name.startsWith("libgphoto2_camlib_") || it.name.startsWith("libgphoto2_iolib_") }
+            def actualModules = abiDir.listFiles()
+                    .findAll { it.isFile() && it.name.endsWith(".so") }
                     .collect { it.name }
                     .sort()
-            if (actualDrivers != driverModules) {
-                failures << "${abi}: expected ${driverModules}, found ${actualDrivers}"
+            if (actualModules != expectedModules) {
+                failures << "${abi}: expected ${expectedModules}, found ${actualModules}"
             }
         }
         if (!failures.isEmpty()) {

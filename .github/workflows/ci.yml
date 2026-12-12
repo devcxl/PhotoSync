@@ -79,6 +79,9 @@ jobs:
             -   name: Run Android lint
                 run: ./gradlew --no-daemon lintDebug
 
+            -   name: Verify release excludes debug-only gphoto2 drivers
+                run: ./gradlew --no-daemon :app:verifyReleaseDriverIsolation
+
             -   name: Upload test report
                 if: always()
                 uses: actions/upload-artifact@v7

@@ -19,6 +19,7 @@ class GphotoDriverCatalogProbe : CameraDriverCatalogProbe {
             "version" to report.libraryVersion,
             "camera_drivers" to report.cameraDriverCount,
             "port_drivers" to report.portDriverCount,
+            "iolib_loaded" to report.iolibLoaded,
             "camlibs" to report.camlibModules.joinToString(","),
             "iolibs" to report.iolibModules.joinToString(","),
             "detail" to report.detail,

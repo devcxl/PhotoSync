@@ -65,7 +65,8 @@ LGPL-2.1 第 6 条要求：把该库组合进非 LGPL 应用分发二进制时�
   不包含 `canon`、`sony_dscf*`、`fuji`、`topfield`、`mustek`、`minolta-dimagev`、
   `stv0680` 等 camlib，因此不引入上游仅 GPL 授权的历史驱动。
 - **是否修改上游**：未修改上游源码。产物仅执行 `llvm-strip --strip-unneeded`，并清空
-  libtool 写入的构建机 `RUNPATH`；SONAME 与导出符号不变。
+  libtool 写入的构建机 `RUNPATH` 与构建根路径；SONAME 与导出符号不变。交叉编译使用
+  裸 `CC` 名称并逐个模块检查 `llvm-strings`，不允许嵌入构建机 home、用户名或 NDK 路径。
 - **可替换方式（LGPL-2.1 §6）**：模块保持为独立 `.so`，JNI 探针只通过 libgphoto2 的公开
   接口调用，不静态合并。任何人可按 `gphoto2/README.md` 重新编译，替换 APK 内
   `lib/<abi>/` 下的同名文件（文件名与 SONAME 必须保持一致），重新签名后安装；替换驱动

@@ -4,6 +4,12 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// The debug driver package is opt-in. Default unit-test/CI builds compile the probe seam but
+// package no native modules, and stale local jniLibs cannot leak into an ordinary APK.
+def gphotoDriversRequired = providers.gradleProperty("photosync.gphoto2.requireDrivers")
+        .map { it.toBoolean() }
+        .orElse(false)
+
 android {
     namespace = "cn.devcxl.photosync"
     compileSdk = 36
@@ -54,6 +60,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Device acceptance must be explicit; ordinary CI cannot mistake a skipped driver
+            // load for a pass. The same property also gates packaging the native modules.
+            buildConfigField "boolean", "GPHOTO2_DRIVERS_REQUIRED", "${gphotoDriversRequired.get()}"
+        }
         release {
             signingConfig = signingConfigs.release
             minifyEnabled = true
@@ -84,6 +95,7 @@ android {
     }
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
     testOptions {
         unitTests.includeAndroidResources = true
@@ -135,4 +147,25 @@ dependencies {
 }
 kotlin {
     jvmToolchain(21)
+}
+
+// Guards the release dependency direction even when a developer forgets the packaging check:
+// an accidental release dependency on :gphoto2 would put LGPL drivers into the production APK.
+tasks.register("verifyReleaseDriverIsolation") {
+    description = "Fails if the release runtime classpath contains the debug-only :gphoto2 module."
+    doLast {
+        def components = configurations.getByName("releaseRuntimeClasspath")
+                .incoming.resolutionResult.allComponents
+        def leaked = components.find { component ->
+            component.id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier &&
+                    component.id.projectPath == ":gphoto2"
+        }
+        if (leaked != null) {
+            throw new GradleException("release runtime classpath must not include project :gphoto2")
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn("verifyReleaseDriverIsolation")
 }

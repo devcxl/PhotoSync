@@ -14,6 +14,8 @@ data class DriverCatalogReport(
     val cameraModels: List<String> = emptyList(),
     val camlibModules: List<String> = emptyList(),
     val iolibModules: List<String> = emptyList(),
+    /** True only after the native probe independently loaded the approved usb1 iolib. */
+    val iolibLoaded: Boolean = false,
     val detail: String? = null,
 ) {
     enum class Status(val wireName: String) {

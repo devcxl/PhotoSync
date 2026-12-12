@@ -12,12 +12,11 @@
 #include <gphoto2/gphoto2-port-info-list.h>
 #include <gphoto2/gphoto2-version.h>
 
+#include <dlfcn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define MAX_MODELS 2000
 
 typedef struct {
     char *data;
@@ -115,6 +114,58 @@ static void set_driver_environment(const char *directory)
     setenv("IOLIBS_PREFIX", "libgphoto2_iolib_", 1);
 }
 
+static void append_error(text_buffer *output, int code, const char *reason)
+{
+    buffer_append(output, "ERROR\ncode=%d\n", code);
+    buffer_append_sanitised(output, "reason=", reason);
+}
+
+/*
+ * gp_port_info_list_load() returning zero ports is legitimate when no camera is attached.
+ * It is not evidence that usb1 loaded, so load the approved module directly and require the
+ * USB port type. This keeps a successful-but-empty port list from masking a broken iolib.
+ */
+static int verify_usb1_module(const char *directory, text_buffer *output)
+{
+    char path[4096];
+    void *handle;
+    void *type_symbol;
+    void *list_symbol;
+    GPPortType (*port_type)(void);
+    int written;
+
+    written = snprintf(path, sizeof(path), "%s/libgphoto2_iolib_usb1.so", directory);
+    if (written < 0 || (size_t)written >= sizeof(path)) {
+        append_error(output, GP_ERROR, "usb1 module path is too long");
+        return 0;
+    }
+
+    handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL) {
+        const char *error = dlerror();
+        append_error(output, GP_ERROR, error != NULL ? error : "usb1 module could not be loaded");
+        return 0;
+    }
+
+    type_symbol = dlsym(handle, "gp_port_library_type");
+    list_symbol = dlsym(handle, "gp_port_library_list");
+    if (type_symbol == NULL || list_symbol == NULL) {
+        dlclose(handle);
+        append_error(output, GP_ERROR, "usb1 module is missing the port library entry points");
+        return 0;
+    }
+
+    *(void **)(&port_type) = type_symbol;
+    if (port_type() != GP_PORT_USB) {
+        dlclose(handle);
+        append_error(output, GP_ERROR, "usb1 module did not report the USB port type");
+        return 0;
+    }
+
+    dlclose(handle);
+    return 1;
+}
+
 JNIEXPORT jstring JNICALL
 Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe(JNIEnv *env, jclass clazz, jstring j_directory)
 {
@@ -149,51 +200,61 @@ Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe(JNIEnv *env, jclass clazz, j
 
     result = gp_abilities_list_new(&abilities);
     if (result < GP_OK) {
-        buffer_append(&output, "ERROR\ncode=%d\n", result);
-        buffer_append_sanitised(&output, "reason=", gp_result_as_string(result));
+        append_error(&output, result, gp_result_as_string(result));
         goto done;
     }
     result = gp_abilities_list_load(abilities, context);
     if (result < GP_OK) {
-        buffer_append(&output, "ERROR\ncode=%d\n", result);
-        buffer_append_sanitised(&output, "reason=", gp_result_as_string(result));
+        append_error(&output, result, gp_result_as_string(result));
         goto done;
     }
     count = gp_abilities_list_count(abilities);
-    if (count < GP_OK) {
-        buffer_append(&output, "ERROR\ncode=%d\n", count);
-        buffer_append_sanitised(&output, "reason=", gp_result_as_string(count));
+    if (count <= 0) {
+        append_error(&output, count < 0 ? count : GP_ERROR,
+                     count < 0 ? gp_result_as_string(count) : "camera driver table is empty");
         goto done;
     }
 
     version = gp_library_version(GP_VERSION_SHORT);
-    buffer_append(&output, "OK\n");
-    buffer_append_sanitised(&output, "version=",
-                            (version != NULL && version[0] != NULL) ? version[0] : "unknown");
-    buffer_append(&output, "camera_count=%d\n", count);
+    if (version == NULL || version[0] == NULL || version[0][0] == '\0') {
+        append_error(&output, GP_ERROR, "library version is unavailable");
+        goto done;
+    }
+    result = gp_port_info_list_new(&ports);
+    if (result < GP_OK) {
+        append_error(&output, result, gp_result_as_string(result));
+        goto done;
+    }
+    result = gp_port_info_list_load(ports);
+    if (result < GP_OK) {
+        append_error(&output, result, gp_result_as_string(result));
+        goto done;
+    }
+    port_count = gp_port_info_list_count(ports);
+    if (port_count < 0) {
+        append_error(&output, port_count, gp_result_as_string(port_count));
+        goto done;
+    }
+    if (!verify_usb1_module(directory, &output)) {
+        goto done;
+    }
 
-    for (index = 0; index < count && index < MAX_MODELS; index++) {
+    buffer_append(&output, "OK\n");
+    buffer_append_sanitised(&output, "version=", version[0]);
+    buffer_append(&output, "camera_count=%d\n", count);
+    for (index = 0; index < count; index++) {
         CameraAbilities camera;
         memset(&camera, 0, sizeof(camera));
-        if (gp_abilities_list_get_abilities(abilities, index, &camera) < GP_OK) {
-            continue;
+        result = gp_abilities_list_get_abilities(abilities, index, &camera);
+        if (result < GP_OK) {
+            output.length = 0;
+            append_error(&output, result, gp_result_as_string(result));
+            goto done;
         }
         buffer_append_sanitised(&output, "model=", camera.model);
     }
-
-    result = gp_port_info_list_new(&ports);
-    if (result >= GP_OK) {
-        result = gp_port_info_list_load(ports);
-    }
-    if (result >= GP_OK) {
-        port_count = gp_port_info_list_count(ports);
-        if (port_count < GP_OK) {
-            port_count = 0;
-        }
-    } else {
-        buffer_append(&output, "port_error=%d\n", result);
-    }
     buffer_append(&output, "port_count=%d\n", port_count);
+    buffer_append(&output, "iolib_loaded=usb1\n");
 
 done:
     if (ports != NULL) {

@@ -11,10 +11,11 @@
 # in gradle.properties, and stages only the approved modules into gphoto2/src/main/jniLibs.
 # Nothing it produces is committed: the artifacts are build outputs.
 #
-# Host requirements: bash, curl, tar, make, sha256sum, find, sed. The NDK supplies clang,
-# llvm-strip and llvm-readelf. Python 3 is optional and used only to remove the host RUNPATH
-# that libtool embeds in the modules.
+# Host requirements: bash, curl, tar, make, sha256sum, find, sed, python3. The NDK supplies
+# clang, llvm-strip, llvm-readelf and llvm-strings. Python 3 is mandatory because every module
+# must have its build-host RUNPATH removed and the result verified before staging.
 set -euo pipefail
+export LC_ALL=C
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "${ROOT}/.." && pwd)"
@@ -75,15 +76,17 @@ fi
 grep -q "Pkg.Revision[[:space:]]*=[[:space:]]*${NDK_VERSION}" "${NDK}/source.properties" \
     || fail "NDK revision at ${NDK} does not match android.ndkVersion=${NDK_VERSION}"
 
-for tool in curl tar make sha256sum find sed; do
+for tool in curl tar make sha256sum find sed python3; do
     command -v "${tool}" >/dev/null 2>&1 || fail "missing host tool: ${tool}"
 done
 
 TOOLCHAIN="${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 READELF="${TOOLCHAIN}/llvm-readelf"
 STRIP="${TOOLCHAIN}/llvm-strip"
+STRINGS="${TOOLCHAIN}/llvm-strings"
 [ -x "${READELF}" ] || fail "missing llvm-readelf in ${TOOLCHAIN}"
 [ -x "${STRIP}" ] || fail "missing llvm-strip in ${TOOLCHAIN}"
+[ -x "${STRINGS}" ] || fail "missing llvm-strings in ${TOOLCHAIN}"
 
 mkdir -p "${CACHE_DIR}"
 
@@ -116,12 +119,8 @@ fetch "${LIBTOOL_TARBALL}" \
     "https://ftp.gnu.org/gnu/libtool/${LIBTOOL_TARBALL}" \
     "$(checksum_for "libtool:${LIBTOOL_VERSION}")"
 
-scrub_host_runpath() {
+scrub_build_root() {
     local file="$1" prefix="$2"
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "warning: python3 is unavailable; ${file} keeps the build-host RUNPATH" >&2
-        return 0
-    fi
     python3 - "${file}" "${prefix}" <<'PY'
 import sys
 
@@ -133,8 +132,25 @@ if count == 0:
     sys.exit(0)
 with open(file_path, "wb") as handle:
     handle.write(data.replace(prefix, b"\0" * len(prefix)))
-print(f"scrubbed {count} host RUNPATH occurrence(s) from {file_path}")
+print(f"scrubbed {count} build-root occurrence(s) from {file_path}")
 PY
+}
+
+assert_no_host_strings() {
+    local module="$1"
+    local hits
+    hits="$("${STRINGS}" "${module}" | grep -F \
+        -e "${REPO_ROOT}" \
+        -e "${WORK_DIR}" \
+        -e "${CACHE_DIR}" \
+        -e "${NDK}" \
+        -e "${HOME}" \
+        -e "/home/" \
+        -e "/Users/" \
+        -e "/home/${USER:-__no_user__}" || true)"
+    if [ -n "${hits}" ]; then
+        fail "$(basename "${module}") embeds a host build path: $(printf '%s' "${hits}" | head -n 1)"
+    fi
 }
 
 install_module() {
@@ -157,12 +173,15 @@ build_abi() {
     rm -rf "${build_dir}" "${stage}" "${log_dir}" "${output}"
     mkdir -p "${build_dir}" "${stage}" "${log_dir}" "${output}"
 
-    export CC="${TOOLCHAIN}/${triple}${API}-clang"
-    export CXX="${TOOLCHAIN}/${triple}${API}-clang++"
-    export AR="${TOOLCHAIN}/llvm-ar"
-    export RANLIB="${TOOLCHAIN}/llvm-ranlib"
-    export NM="${TOOLCHAIN}/llvm-nm"
-    export LD="${TOOLCHAIN}/ld.lld"
+    # Keep the compiler name path-neutral: configure records $CC in HAVE_CC, which otherwise
+    # embeds the builder's NDK path (and username) into libgphoto2.so / libgphoto2_port.so.
+    export PATH="${TOOLCHAIN}:${PATH}"
+    export CC="${triple}${API}-clang"
+    export CXX="${triple}${API}-clang++"
+    export AR="llvm-ar"
+    export RANLIB="llvm-ranlib"
+    export NM="llvm-nm"
+    export LD="ld.lld"
     export CFLAGS="-O2 -fPIC"
     export CPPFLAGS="-I${stage}/include"
     export LDFLAGS="-L${stage}/lib"
@@ -217,7 +236,7 @@ build_abi() {
     [ -z "${unexpected}" ] || fail "[${abi}] unexpected camlib(s) built: ${unexpected}"
 
     echo "[${abi}] compiling JNI probe"
-    "${CC}" -shared -fPIC -O2 \
+    "${CC}" -shared -fPIC -O2 -Wall -Wextra -Werror \
         -o "${output}/libgphoto2_driver_probe.so" \
         "${ROOT}/src/main/cpp/gphoto2_driver_probe.c" \
         -I"${stage}/include" -L"${stage}/lib" \
@@ -233,7 +252,8 @@ build_abi() {
     "${STRIP}" --strip-unneeded "${output}/libgphoto2_driver_probe.so"
 
     for module in "${output}"/*.so; do
-        scrub_host_runpath "${module}" "${stage}/"
+        scrub_build_root "${module}" "${stage}/"
+        assert_no_host_strings "${module}"
     done
 
     local module_count
