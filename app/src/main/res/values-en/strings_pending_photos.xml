@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Suspected-photo batch confirmation queue (ticket 05) -->
+    <string name="pending_photos_title">Confirm photos</string>
+    <string name="pending_photos_back">Back</string>
+    <string name="pending_confirm_entry">To confirm: %1$d</string>
+    <string name="pending_photos_count">Pending: %1$d · Selected: %2$d</string>
+    <string name="pending_photos_select_all">Select all</string>
+    <string name="pending_photos_import_selected">Import selected</string>
+    <string name="pending_photos_record_only">Backfill records</string>
+    <string name="pending_photos_import_and_record">Import + backfill</string>
+    <string name="pending_photos_mark_handled">Mark handled</string>
+    <string name="pending_photos_later">Later</string>
+    <string name="pending_photos_no_delete_hint">This only decides whether to import; camera originals are never deleted.</string>
+    <string name="pending_photos_retry">Retry</string>
+    <string name="pending_photos_cancel_batch">Cancel</string>
+    <string name="pending_photos_selection_expired">The list changed; select the photos again.</string>
+    <string name="pending_photos_importing">Importing the selected photos…</string>
+    <string name="pending_photos_recording">Backfilling the downloaded photos…</string>
+    <string name="pending_photos_importing_and_recording">Importing and backfilling…</string>
+    <string name="pending_photos_marking">Marking as handled…</string>
+    <string name="pending_photos_select_hint">Select at least one photo first.</string>
+    <string name="pending_photos_batch_failed">Some photos could not be processed; the unsuccessful ones remain in the list.</string>
+    <string name="pending_photos_batch_cancelled">Cancelled; unfinished photos remain in the list.</string>
+    <string name="pending_photos_record_pending_hint">Some selected photos are already downloaded and need their record: backfill only, marking handled is unavailable.</string>
+    <string name="pending_photos_read_only_hint">This session is read-only: photos cannot be imported or marked handled; the list is for reference only.</string>
+    <string name="pending_photos_state_read_only">Read-only · cannot process</string>
+    <string name="pending_photos_state_record_pending">Downloaded · record pending</string>
+    <string name="pending_photos_state_read_only_record_pending">Read-only · record pending</string>
+    <string name="pending_photos_item_check">Select %1$s</string>
+    <string name="pending_photos_description_separator">",\u0020"</string>
+    <string name="pending_photos_meta_separator">%1$s · %2$s</string>
+    <string name="pending_photos_size_bytes">%1$d B</string>
+    <string name="pending_photos_size_kilobytes">%1$s KB</string>
+    <string name="pending_photos_size_megabytes">%1$s MB</string>
+    <string name="pending_photos_unknown">—</string>
+</resources>

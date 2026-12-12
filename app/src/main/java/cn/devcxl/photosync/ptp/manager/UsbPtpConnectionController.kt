@@ -118,6 +118,24 @@ class UsbPtpConnectionController internal constructor(
      */
     val availableCameras: StateFlow<List<UsbPtpDeviceId>> = _availableCameras.asStateFlow()
 
+    /**
+     * Suspected photos waiting for the user's decision, empty when there are none.
+     *
+     * Filled from the records after the connected session's first reconciliation and cleared
+     * on disconnect. Each id is only valid for the session snapshot that published it; a new
+     * publish regenerates ids, so a stale screen cannot act on a different object.
+     */
+    val pendingPhotos: StateFlow<List<PendingPhoto>>
+        get() = pendingPhotoChannel.pendingPhotos
+
+    /** Serializes import/mark, re-reads the latest snapshot and keeps the flow in step. */
+    private val pendingPhotoChannel = PendingPhotoChannel(
+        ioDispatcher = ioDispatcher,
+        isCurrentOwner = ::isCurrentOwner,
+        downloadDirectory = { fileDownloadPath?.let(::File) },
+        diagnosticSink = diagnosticSink,
+    )
+
     /** Forwards progress to whichever listener is set now, not the one set at connect. */
     private val transferProxy = FileTransferListener { handle, total, transferred ->
         transferListener?.onFileTransfer(handle, total, transferred)
@@ -262,6 +280,27 @@ class UsbPtpConnectionController internal constructor(
     /** Deletes one photo from the camera; see [CameraSessionActions.deleteOnCamera]. */
     suspend fun deleteOnCamera(objectHandle: Int): CameraDeleteResult = actions.deleteOnCamera(objectHandle)
 
+    /**
+     * Imports the selected suspected photos and removes only the ones that succeeded.
+     *
+     * Serialized with [markPendingPhotosHandled]: concurrent taps cannot download the same
+     * instance twice. Only instances the current enumeration shows are acted on; anything
+     * else stays queued. A stale id returns false without touching the camera.
+     *
+     * @return true only when every requested id was imported and recorded
+     */
+    suspend fun importPendingPhotos(ids: Set<String>): Boolean = pendingPhotoChannel.importSelected(ids)
+
+    /**
+     * Marks the selected suspected photos as handled in the current snapshot.
+     *
+     * Nothing is downloaded and no camera original is touched. Instances the snapshot no
+     * longer shows stay queued and make this return false.
+     *
+     * @return true only when every requested id was visible and resolved
+     */
+    suspend fun markPendingPhotosHandled(ids: Set<String>): Boolean = pendingPhotoChannel.markHandled(ids)
+
     /** Sets where imported photos are written; resolved per import, so it may change mid-session. */
     fun setFileDownloadPath(path: String?) {
         fileDownloadPath = path
@@ -321,7 +360,8 @@ class UsbPtpConnectionController internal constructor(
     private suspend fun claimConnection(
         deviceId: UsbPtpDeviceId,
         requirePending: PendingPermission?,
-    ): ConnectionClaim? = stateMutex.withLock {
+    ): ConnectionClaim? {
+        val claim = stateMutex.withLock {
             if (requirePending != null) {
                 if (pendingPermissionDeviceId != requirePending.deviceId ||
                     pendingPermissionAttempt != requirePending.attempt
@@ -353,6 +393,9 @@ class UsbPtpConnectionController internal constructor(
                 previousSession = previousSession,
             )
         }
+        claim?.previousSession?.let { previous -> pendingPhotoChannel.clear(previous) }
+        return claim
+    }
 
     /** Closes the session a claim displaced, outside the state lock. */
     private suspend fun dismissPrevious(claim: ConnectionClaim) {
@@ -488,7 +531,9 @@ class UsbPtpConnectionController internal constructor(
             try {
                 resolved.prepare()
                 if (!isCurrentOwner(session, claimedEpoch)) return null
-                resolved.reconcile(catalogue)
+                val plan = resolved.reconcile(catalogue)
+                if (!isCurrentOwner(session, claimedEpoch)) return null
+                pendingPhotoChannel.publish(session, claimedEpoch, resolved, catalogue, plan)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SyncRecordsUnavailableException) {
@@ -623,6 +668,7 @@ class UsbPtpConnectionController internal constructor(
             )
         }
 
+        teardown.session?.let { released -> pendingPhotoChannel.clear(released) }
         if (cancelSync) {
             teardown.job?.cancel()
         }

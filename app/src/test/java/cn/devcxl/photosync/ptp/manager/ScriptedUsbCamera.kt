@@ -7,6 +7,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 
+import cn.devcxl.photosync.data.sync.SyncRecordKey
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
@@ -127,6 +128,21 @@ internal class ScriptedCameraSession(
     var catalogue: CameraEnumeration? = null
     var catalogueCalls = 0
 
+    /** Whether this session can download an object on request. */
+    var importSupported = false
+    var importResult: Boolean = true
+    var importFailure: Exception? = null
+
+    /** Per-key outcome; falls back to [importResult]. */
+    var importResults: ((SyncRecordKey) -> Boolean)? = null
+
+    /** When set, `importObject` suspends here so a test can unplug mid-import. */
+    var importGate: CompletableDeferred<Unit>? = null
+
+    /** Test-controlled suspension point just before an import is counted as attempted. */
+    var onImport: suspend (SyncRecordKey) -> Unit = {}
+    val importedKeys = mutableListOf<SyncRecordKey>()
+
     var remoteCaptureResult: Boolean = false
     var remoteCaptureCalls = 0
     var objectSnapshotResult: CameraObjectSnapshot? = null
@@ -154,6 +170,15 @@ internal class ScriptedCameraSession(
     override suspend fun objectCatalogue(): CameraEnumeration? {
         catalogueCalls += 1
         return catalogue
+    }
+
+    override suspend fun importObject(key: SyncRecordKey, destination: File?): Boolean? {
+        if (!importSupported) return null
+        importGate?.await()
+        onImport(key)
+        importFailure?.let { throw it }
+        importedKeys += key
+        return importResults?.invoke(key) ?: importResult
     }
 
     override suspend fun remoteCapture(): Boolean {

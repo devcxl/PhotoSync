@@ -2,7 +2,9 @@ package cn.devcxl.photosync.ptp.camera
 
 import cn.devcxl.photosync.data.sync.LegacySyncRecord
 import cn.devcxl.photosync.data.sync.SyncDeviceIdentity
+import cn.devcxl.photosync.data.sync.SyncPendingEntry
 import cn.devcxl.photosync.data.sync.SyncPendingResolution
+import cn.devcxl.photosync.data.sync.SyncRecordKey
 
 /**
  * The new stack's record handling for one connected device.
@@ -34,5 +36,8 @@ internal class SessionSyncRecords(
     suspend fun resolvePending(
         resolutions: List<SyncPendingResolution>,
         snapshot: CameraEnumeration?,
-    ): Int = book.resolvePending(deviceKey, resolutions, snapshot, identityStable)
+    ): List<SyncRecordKey> = book.resolvePending(deviceKey, resolutions, snapshot, identityStable)
+
+    /** The persisted pending queue for this device; listing it never decides anything. */
+    suspend fun pendingEntries(): List<SyncPendingEntry> = book.pendingEntries(deviceKey, identityStable)
 }

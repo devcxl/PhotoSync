@@ -126,7 +126,7 @@ class UpgradeFirstConnectTest {
         assertEquals(1, harness.records.provided)
         assertEquals(1, harness.latestSession().catalogueCalls)
         assertNotNull(harness.environments.single().syncRecords)
-        // prepare + reconcile both went through the store, in production code.
+        // prepare + reconcile; the confirmation list comes from the reconcile plan.
         assertEquals(2, store.loadCalls)
         assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
     }
@@ -179,7 +179,7 @@ class UpgradeFirstConnectTest {
         harness.connect()
 
         assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
-        // The second connect prepared and reconciled again, and did not grow the queue.
+        // The second connect prepared and reconciled again; the queue did not grow.
         assertEquals(4, store.loadCalls)
     }
 

@@ -2,6 +2,7 @@ package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
 
+import cn.devcxl.photosync.data.sync.SyncRecordKey
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
@@ -80,6 +81,18 @@ internal interface CameraSession {
 
     /** Sends `DeleteObject`; returns the raw PTP response code for the caller to map. */
     suspend fun deleteObject(handle: Int): Int
+
+    /**
+     * Downloads one object this session's catalogue exposed.
+     *
+     * Returns null when the session has no import capability. The old stack keeps its own
+     * handle-based loop and returns null; the new driver will implement this later. A false
+     * result means the object could not be imported and its pending row must stay queued.
+     *
+     * @param key the instance key from the catalogue this session produced
+     * @param destination where to write the object, or null when no directory is configured
+     */
+    suspend fun importObject(key: SyncRecordKey, destination: File?): Boolean? = null
 
     /**
      * The objects this session can enumerate, or null when it has no such capability.

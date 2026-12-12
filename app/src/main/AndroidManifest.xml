@@ -54,6 +54,11 @@
                   android:label="@string/cloud_settings_title"
                   android:theme="@style/Theme.PhotoSync"/>
 
+        <activity android:name=".activity.PendingPhotosActivity"
+                  android:exported="false"
+                  android:label="@string/pending_photos_title"
+                  android:theme="@style/Theme.PhotoSync"/>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.ptp_diag_fileprovider"
