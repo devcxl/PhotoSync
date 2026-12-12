@@ -1107,7 +1107,7 @@ class MainActivity : AppCompatActivity() {
         // The session belongs to the process, not to this activity (docs/adr/0001):
         // a system-driven recreate must not tear down a healthy session, so only a real
         // exit releases the camera.
-        if (isFinishing && !isChangingConfigurations) {
+        if (shouldReleaseCameraSessionOnDestroy(isFinishing, isChangingConfigurations)) {
             connectionController.disconnect("activity_finished")
         }
         super.onDestroy()
