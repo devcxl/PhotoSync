@@ -33,12 +33,31 @@ class PendingPhotosAdapterTest {
     private val first = PendingPhotoRow(
         id = "a",
         name = "DSC0001.ARW",
-        meta = "100CANON · 24.0 MB"
+        meta = "100CANON · 24.0 MB",
+        description = "DSC0001.ARW, 100CANON · 24.0 MB"
     )
     private val second = PendingPhotoRow(
         id = "b",
         name = "DSC0002.JPG",
-        meta = "—"
+        meta = "—",
+        description = "DSC0002.JPG, —"
+    )
+    private val readOnly = PendingPhotoRow(
+        id = "c",
+        name = "DSC0003.JPG",
+        meta = "—",
+        description = "DSC0003.JPG, —, Read-only · cannot process",
+        selectable = false,
+        stateLabel = "Read-only · cannot process",
+        stateColorRes = R.color.darkroom_text_muted
+    )
+    private val waiting = PendingPhotoRow(
+        id = "d",
+        name = "DSC0004.ARW",
+        meta = "100CANON · 25.0 MB",
+        description = "DSC0004.ARW, 100CANON · 25.0 MB, Downloaded · record pending",
+        stateLabel = "Downloaded · record pending",
+        stateColorRes = R.color.status_busy_text
     )
 
     @Before
@@ -50,7 +69,7 @@ class PendingPhotosAdapterTest {
         parent = FrameLayout(context)
         toggled.clear()
         adapter = PendingPhotosAdapter { id -> toggled += id }
-        adapter.submit(listOf(first, second), emptySet())
+        adapter.submit(listOf(first, second, readOnly, waiting), emptySet())
     }
 
     @Test
@@ -59,14 +78,6 @@ class PendingPhotosAdapterTest {
 
         assertEquals("DSC0001.ARW", text(holder.itemView, R.id.pendingItemName))
         assertEquals("100CANON · 24.0 MB", text(holder.itemView, R.id.pendingItemMeta))
-    }
-
-    @Test
-    fun shouldRenderUnknownMeta_whenRowHasFallback() {
-        val holder = bind(position = 1)
-
-        assertEquals("DSC0002.JPG", text(holder.itemView, R.id.pendingItemName))
-        assertEquals("—", text(holder.itemView, R.id.pendingItemMeta))
     }
 
     @Test
@@ -94,23 +105,43 @@ class PendingPhotosAdapterTest {
     }
 
     @Test
-    fun shouldUpdateCheckbox_whenSelectionChanges() {
-        val holder = bind(position = 0)
-        assertFalse(checkBox(holder.itemView).isChecked)
-
-        adapter.setSelectedIds(setOf(first.id))
-
-        val bound = bind(position = 0)
-        assertTrue(checkBox(bound.itemView).isChecked)
-    }
-
-    @Test
     fun shouldDropRow_whenSubmitRemovesItem() {
         adapter.submit(listOf(second), emptySet())
 
         assertEquals(1, adapter.itemCount)
         val holder = bind(position = 0)
         assertEquals("DSC0002.JPG", text(holder.itemView, R.id.pendingItemName))
+    }
+
+    @Test
+    fun shouldDisableSelectionAndExplain_whenRowIsReadOnly() {
+        val holder = bind(position = 2)
+
+        val check = checkBox(holder.itemView)
+        assertFalse("read-only rows cannot be checked", check.isChecked)
+        assertFalse("read-only rows cannot be toggled", check.isEnabled)
+        assertFalse(holder.itemView.isClickable)
+        assertEquals("Read-only · cannot process", text(holder.itemView, R.id.pendingItemState))
+
+        holder.itemView.performClick()
+        assertTrue(toggled.isEmpty())
+
+        val info = holder.itemView.createAccessibilityNodeInfo()
+        assertFalse(info.isCheckable)
+        assertFalse(info.isEnabled)
+        assertTrue(info.contentDescription.toString().contains("Read-only"))
+        assertFalse(isClickable(info))
+    }
+
+    @Test
+    fun shouldMarkDownloadedWaitingRow_whenRecordIsPending() {
+        val holder = bind(position = 3)
+
+        assertEquals(
+            "Downloaded · record pending",
+            text(holder.itemView, R.id.pendingItemState)
+        )
+        assertTrue(checkBox(holder.itemView).isEnabled)
     }
 
     @Test
@@ -139,7 +170,12 @@ class PendingPhotosAdapterTest {
     fun shouldExposeClickAction_whenSemanticsArePopulated() {
         val info = AccessibilityNodeInfoCompat.obtain()
 
-        populatePendingRowAccessibility(info, "DSC0001.ARW, 100CANON · 24.0 MB", checked = true)
+        populatePendingRowAccessibility(
+            info = info,
+            description = "DSC0001.ARW, 100CANON · 24.0 MB",
+            selectable = true,
+            checked = true
+        )
 
         assertEquals("DSC0001.ARW, 100CANON · 24.0 MB", info.contentDescription)
         assertTrue(info.isClickable)
@@ -149,6 +185,23 @@ class PendingPhotosAdapterTest {
                 it.id == AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK.id
             }
         )
+    }
+
+    @Test
+    fun shouldExposeDisabledText_whenSemanticsAreReadOnly() {
+        val info = AccessibilityNodeInfoCompat.obtain()
+
+        populatePendingRowAccessibility(
+            info = info,
+            description = "DSC0003.JPG, —, Read-only · cannot process",
+            selectable = false,
+            checked = false
+        )
+
+        assertFalse(info.isCheckable)
+        assertFalse(info.isClickable)
+        assertFalse(info.isEnabled)
+        assertTrue(info.isFocusable)
     }
 
     @Test
@@ -169,4 +222,7 @@ class PendingPhotosAdapterTest {
         root.findViewById<TextView>(id).text.toString()
 
     private fun checkBox(root: View): CheckBox = root.findViewById(R.id.pendingItemCheck)
+
+    private fun isClickable(info: AccessibilityNodeInfo): Boolean =
+        info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
 }

@@ -56,6 +56,20 @@
         android:textColor="@color/darkroom_text_secondary"
         android:textSize="13sp" />
 
+    <TextView
+        android:id="@+id/pendingReadOnlyHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:paddingStart="16dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="16dp"
+        android:text="@string/pending_photos_read_only_hint"
+        android:textColor="@color/badge_raw_text"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:visibility="visible" />
+
     <CheckBox
         android:id="@+id/pendingSelectAllCheck"
         android:layout_width="match_parent"
@@ -132,6 +146,20 @@
             android:textStyle="bold"
             android:visibility="gone" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/pendingSelectionHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:paddingStart="16dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="16dp"
+        android:textColor="@color/status_busy_text"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:text="含已下载待补登记的照片：只能补登记，不能标记已处理。"
+        tools:visibility="visible" />
 
     <TextView
         android:layout_width="match_parent"

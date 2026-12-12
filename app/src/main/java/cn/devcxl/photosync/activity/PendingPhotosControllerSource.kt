@@ -34,5 +34,7 @@ internal fun toPendingPhotoItem(photo: PendingPhoto): PendingPhotoItem = Pending
     id = photo.id,
     name = photo.name,
     folder = photo.folder,
-    sizeBytes = photo.sizeBytes
+    sizeBytes = photo.sizeBytes,
+    actionable = photo.actionable,
+    downloadedWaitingForRecord = photo.downloadedWaitingForRecord
 )

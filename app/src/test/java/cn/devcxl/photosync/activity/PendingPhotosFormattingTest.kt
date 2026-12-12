@@ -5,6 +5,8 @@ import java.util.Locale
 import cn.devcxl.photosync.ptp.manager.PendingPhoto
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PendingPhotosFormattingTest {
@@ -86,5 +88,22 @@ class PendingPhotosFormattingTest {
             PendingPhotoItem("snapshot:row", "DSC0001.ARW", "100CANON", 24L * 1024L * 1024L),
             toPendingPhotoItem(photo)
         )
+    }
+
+    @Test
+    fun shouldMapActionableAndRecordPendingFlags() {
+        val photo = PendingPhoto(
+            id = "snapshot:row",
+            name = "DSC0001.ARW",
+            folder = "100CANON",
+            sizeBytes = null,
+            actionable = false,
+            downloadedWaitingForRecord = true
+        )
+
+        val item = toPendingPhotoItem(photo)
+
+        assertFalse(item.actionable)
+        assertTrue(item.downloadedWaitingForRecord)
     }
 }

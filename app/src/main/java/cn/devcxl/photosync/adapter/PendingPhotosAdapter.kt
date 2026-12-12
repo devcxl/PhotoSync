@@ -4,10 +4,14 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
+import android.widget.TextView
 
+import androidx.annotation.ColorRes
+import androidx.core.content.ContextCompat
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 
@@ -17,37 +21,52 @@ import cn.devcxl.photosync.databinding.ItemPendingPhotoBinding
 /**
  * Display row for one suspected photo.
  *
- * [meta] is pre-formatted by the screen so the adapter carries no formatting or identity rules.
+ * The screen supplies all localized strings so the adapter carries no formatting rules.
+ * [selectable] is false for a read-only row; [stateLabel] explains a read-only or
+ * downloaded-waiting record state.
  */
 internal data class PendingPhotoRow(
     val id: String,
     val name: String,
-    val meta: String
+    val meta: String,
+    val description: String,
+    val selectable: Boolean = true,
+    val stateLabel: String? = null,
+    @ColorRes val stateColorRes: Int = 0
 )
 
 /**
- * Applies checkbox semantics to a row so TalkBack announces the selected state and can toggle it
- * with the standard control. Kept as a standalone function so it is testable without a window.
+ * Applies checkbox semantics to a selectable row so TalkBack announces the selected state and
+ * can toggle it with the standard control. A read-only row is exposed as disabled text with no
+ * click action. Kept standalone for testing without a window.
  */
 internal fun populatePendingRowAccessibility(
     info: AccessibilityNodeInfoCompat,
     description: String,
+    selectable: Boolean,
     checked: Boolean
 ) {
-    info.className = CheckBox::class.java.name
     info.contentDescription = description
-    info.isCheckable = true
-    info.isChecked = checked
-    info.isClickable = true
+    info.isEnabled = selectable
+    info.isClickable = selectable
     info.isFocusable = true
-    info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+    if (selectable) {
+        info.className = CheckBox::class.java.name
+        info.isCheckable = true
+        info.isChecked = checked
+        info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+    } else {
+        info.className = TextView::class.java.name
+        info.isCheckable = false
+    }
 }
 
 /**
  * Renders the suspected-photo queue with one checkbox per row.
  *
  * The row (not the checkbox) owns the tap so a checkbox tap can never desync from the modeled
- * selection. There is no delete affordance by design.
+ * selection. Read-only rows are not clickable and their checkbox is disabled. There is no delete
+ * affordance by design.
  */
 class PendingPhotosAdapter(
     private val onToggle: (String) -> Unit
@@ -117,16 +136,29 @@ class PendingPhotosAdapter(
         internal fun bind(row: PendingPhotoRow, selected: Boolean) {
             binding.pendingItemName.text = row.name
             binding.pendingItemMeta.text = row.meta
-            binding.pendingItemCheck.isChecked = selected
+            binding.pendingItemCheck.isEnabled = row.selectable
+            binding.pendingItemCheck.isChecked = row.selectable && selected
             binding.pendingItemCheck.contentDescription = binding.root.context.getString(
                 R.string.pending_photos_item_check,
                 row.name
             )
-            val description = binding.root.context.getString(
-                R.string.pending_photos_row_description,
-                row.name,
-                row.meta
+            binding.pendingItemState.isVisible = row.stateLabel != null
+            row.stateLabel?.let { binding.pendingItemState.text = it }
+            if (row.stateColorRes != 0) {
+                binding.pendingItemState.setTextColor(
+                    ContextCompat.getColor(binding.root.context, row.stateColorRes)
+                )
+            }
+            binding.root.setOnClickListener(
+                if (row.selectable) {
+                    { onToggle(row.id) }
+                } else {
+                    null
+                }
             )
+            binding.root.isClickable = row.selectable
+            binding.root.isFocusable = row.selectable
+            binding.root.alpha = if (row.selectable) 1f else 0.65f
             ViewCompat.setAccessibilityDelegate(
                 binding.root,
                 object : AccessibilityDelegateCompat() {
@@ -135,11 +167,15 @@ class PendingPhotosAdapter(
                         info: AccessibilityNodeInfoCompat
                     ) {
                         super.onInitializeAccessibilityNodeInfo(host, info)
-                        populatePendingRowAccessibility(info, description, selected)
+                        populatePendingRowAccessibility(
+                            info = info,
+                            description = row.description,
+                            selectable = row.selectable,
+                            checked = selected
+                        )
                     }
                 }
             )
-            binding.root.setOnClickListener { onToggle(row.id) }
         }
     }
 }

@@ -5,10 +5,9 @@
     android:layout_height="wrap_content"
     android:layout_marginBottom="8dp"
     android:background="@drawable/bg_glass_card"
-    android:clickable="true"
-    android:focusable="true"
     android:foreground="?attr/selectableItemBackground"
     android:gravity="center_vertical"
+    android:importantForAccessibility="yes"
     android:minHeight="56dp"
     android:orientation="horizontal"
     android:padding="12dp">
@@ -48,5 +47,15 @@
             android:singleLine="true"
             android:textColor="@color/darkroom_text_muted"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/pendingItemState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

@@ -17,16 +17,23 @@ import cn.devcxl.photosync.R
  * maps `cn.devcxl.photosync.ptp.manager.PendingPhoto` into it so this screen compiles and is
  * testable without the sync stack.
  *
- * @property id Opaque, stable identity supplied by the sync layer; never a file path.
+ * @property id Opaque identity supplied by the sync layer; stable within one snapshot, never
+ *   a file path.
  * @property name User-visible file name (no full path, see the diagnostics boundary).
  * @property folder User-visible camera folder label; may be blank.
  * @property sizeBytes Object size when known; never used as identity proof.
+ * @property actionable False when the session is a read-only migration view; neither decision
+ *   may download or write, so the row cannot be selected.
+ * @property downloadedWaitingForRecord The file is already on disk but its record write has not
+ *   succeeded; retrying it backfills the record instead of downloading again.
  */
 data class PendingPhotoItem(
     val id: String,
     val name: String,
     val folder: String,
-    val sizeBytes: Long?
+    val sizeBytes: Long?,
+    val actionable: Boolean = true,
+    val downloadedWaitingForRecord: Boolean = false
 )
 
 /**
@@ -45,12 +52,13 @@ interface PendingPhotosSource {
     /**
      * Ids present in the latest published snapshot.
      *
-     * Successful decisions regenerate every remaining id, so this lets the screen drop a
-     * selection that is no longer addressable before it submits anything.
+     * Ids stay stable for items that remain in the same snapshot, so a successful decision only
+     * filters the list. A reconnect or a new enumeration publishes a new snapshot and rejects
+     * the old ids; this screen drops any selection that is no longer addressable.
      */
     fun currentPendingIds(): Set<String>
 
-    /** Imports only [ids]; returns true when the whole batch succeeded. */
+    /** Imports only [ids]; also backfills already-downloaded rows without downloading again. */
     suspend fun importPendingPhotos(ids: Set<String>): Boolean
 
     /** Marks only [ids] as handled without downloading them. */
@@ -63,6 +71,13 @@ internal enum class PendingBatchAction {
     MARK_HANDLED
 }
 
+/** What the current import selection will actually do, used for the action label. */
+enum class PendingImportSelection {
+    SELECTED,
+    RECORD_ONLY,
+    MIXED
+}
+
 /** Reacts to queue, selection and batch actions; the activity only renders and forwards taps. */
 internal interface PendingPhotosView {
 
@@ -72,7 +87,15 @@ internal interface PendingPhotosView {
 
     fun renderSelectAll(checked: Boolean, enabled: Boolean)
 
-    fun renderActions(busy: Boolean, hasSelection: Boolean)
+    fun renderActions(
+        busy: Boolean,
+        hasSelection: Boolean,
+        canMarkHandled: Boolean,
+        importSelection: PendingImportSelection
+    )
+
+    /** Read-only explanation plus the record-pending selection hint, when either applies. */
+    fun renderQueueHints(readOnlyVisible: Boolean, @StringRes selectionHintRes: Int?)
 
     /** Passing a null [messageRes] clears the status row. */
     fun renderStatus(@StringRes messageRes: Int?, isError: Boolean, retryable: Boolean)
@@ -109,12 +132,12 @@ internal class PendingSelectionState {
 
     fun clear() = selected.clear()
 
-    /** Drops ids that are no longer pending, leaving the rest selected. */
+    /** Drops ids that are no longer selectable, leaving the rest selected. */
     fun retainOnly(pendingIds: Set<String>) {
         selected.retainAll(pendingIds)
     }
 
-    /** True only when every pending id is selected and the queue is not empty. */
+    /** True only when every selectable id is selected and the queue is not empty. */
     fun allSelected(pendingIds: Collection<String>): Boolean =
         pendingIds.isNotEmpty() && selected.containsAll(pendingIds)
 }
@@ -184,10 +207,13 @@ internal fun formatPendingPhotoMeta(
 /**
  * Drives [PendingPhotosView] from a [PendingPhotosSource].
  *
- * A failed batch shows a retry action only while the failed selection is unchanged and still
- * addressable. Any selection edit, any regenerated id set or an invalidated snapshot clears the
- * failure and asks the user to select again. Cancellation clears the busy state and leaves the
- * persisted queue to the source.
+ * Read-only rows are never selected, and "select all" covers only actionable rows. A batch that
+ * includes a downloaded-but-unrecorded row may only be imported (record backfill); marking it
+ * handled is refused. A failed batch keeps a retry action only for the rows that are still
+ * selected, still actionable and whose ids survived in the same snapshot. Any selection edit
+ * clears the old failure; a new snapshot clears the selection and asks for a reselect.
+ *
+ * Cancellation clears the busy state and leaves the persisted queue to the source.
  */
 internal class PendingPhotosPresenter(
     private val source: PendingPhotosSource,
@@ -203,7 +229,7 @@ internal class PendingPhotosPresenter(
 
     fun onItemsChanged(newItems: List<PendingPhotoItem>) {
         items = newItems
-        selection.retainOnly(newItems.mapTo(LinkedHashSet()) { it.id })
+        selection.retainOnly(selectableIds())
         if (shouldClosePendingScreen(newItems.size)) {
             onClose()
             return
@@ -215,6 +241,8 @@ internal class PendingPhotosPresenter(
 
     fun onToggle(id: String) {
         if (busy) return
+        val item = items.firstOrNull { it.id == id } ?: return
+        if (!item.actionable) return
         clearFailure()
         selection.toggle(id)
         view.renderItems(items, selection.selectedIds())
@@ -223,9 +251,10 @@ internal class PendingPhotosPresenter(
 
     fun onSelectAll() {
         if (busy) return
+        val selectable = selectableIds()
+        if (selectable.isEmpty()) return
         clearFailure()
-        val pendingIds = items.map { it.id }
-        selection.replaceAll(resolveSelectAllTarget(selection.allSelected(pendingIds), pendingIds))
+        selection.replaceAll(resolveSelectAllTarget(selection.allSelected(selectable), selectable))
         view.renderItems(items, selection.selectedIds())
         renderChrome()
     }
@@ -256,17 +285,26 @@ internal class PendingPhotosPresenter(
             view.renderStatus(R.string.pending_photos_select_hint, isError = false, retryable = false)
             return
         }
-        // A successful decision regenerates every remaining id. Refuse to send a selection the
-        // current snapshot no longer addresses, so a stale tap can never act on a different item.
-        if (!source.currentPendingIds().containsAll(selected)) {
+        val selectedItems = items.filter { it.id in selected }
+        if (selectedItems.any { !it.actionable } || !source.currentPendingIds().containsAll(selected)) {
             invalidateFailure()
+            return
+        }
+        if (action == PendingBatchAction.MARK_HANDLED &&
+            selectedItems.any { it.downloadedWaitingForRecord }
+        ) {
+            view.renderStatus(
+                R.string.pending_photos_record_pending_hint,
+                isError = false,
+                retryable = false
+            )
             return
         }
         val requested = selected
         busy = true
         failedAction = null
         failedIds = emptySet()
-        view.renderStatus(progressMessage(action), isError = false, retryable = false)
+        view.renderStatus(progressMessage(action, selectedItems), isError = false, retryable = false)
         renderChrome()
 
         val success = try {
@@ -294,8 +332,8 @@ internal class PendingPhotosPresenter(
         busy = false
         if (success) {
             selection.clear()
-            // The contract says a true result removed exactly the requested ids; drop them now so
-            // the last batch closes the screen even if the flow emission is still in flight.
+            // A true result removed exactly the requested rows; remaining ids are stable, but
+            // dropping them now closes the screen even if the flow emission is still in flight.
             items = items.filterNot { it.id in requested }
             view.renderStatus(messageRes = null, isError = false, retryable = false)
             if (shouldClosePendingScreen(items.size)) {
@@ -303,16 +341,20 @@ internal class PendingPhotosPresenter(
                 onClose()
                 return
             }
-        } else if (source.currentPendingIds().containsAll(requested)) {
-            // Ids survived: the same selection is safe to retry.
-            selection.replaceAll(requested)
-            failedAction = action
-            failedIds = requested
-            view.renderStatus(R.string.pending_photos_batch_failed, isError = true, retryable = true)
         } else {
-            // Some or all remaining ids were regenerated; a retry would address different rows.
-            invalidateFailure()
-            return
+            // The same snapshot keeps the ids of rows that remain. Retry only those that are
+            // still selected, still actionable, and still addressable.
+            val failed = requested
+                .intersect(source.currentPendingIds())
+                .intersect(selectableIds())
+            selection.replaceAll(failed)
+            if (failed.isEmpty()) {
+                invalidateFailure()
+                return
+            }
+            failedAction = action
+            failedIds = failed
+            view.renderStatus(R.string.pending_photos_batch_failed, isError = true, retryable = true)
         }
         view.renderItems(items, selection.selectedIds())
         renderChrome()
@@ -333,6 +375,7 @@ internal class PendingPhotosPresenter(
         val ids = failedIds
         return ids.isNotEmpty() &&
             selection.selectedIds() == ids &&
+            selectableIds().containsAll(ids) &&
             source.currentPendingIds().containsAll(ids)
     }
 
@@ -356,19 +399,47 @@ internal class PendingPhotosPresenter(
         view.renderStatus(messageRes = null, isError = false, retryable = false)
     }
 
+    private fun selectableIds(): Set<String> =
+        items.filter { it.actionable }.mapTo(LinkedHashSet()) { it.id }
+
     private fun renderChrome() {
-        val pendingIds = items.map { it.id }
+        val selectable = selectableIds()
+        val selectedItems = items.filter { selection.isSelected(it.id) }
+        val hasWaiting = selectedItems.any { it.downloadedWaitingForRecord }
+        val hasNormal = selectedItems.any { !it.downloadedWaitingForRecord }
+        val importSelection = when {
+            !hasWaiting -> PendingImportSelection.SELECTED
+            hasNormal -> PendingImportSelection.MIXED
+            else -> PendingImportSelection.RECORD_ONLY
+        }
         view.renderCount(items.size, selection.size())
         view.renderSelectAll(
-            checked = selection.allSelected(pendingIds),
-            enabled = !busy && items.isNotEmpty()
+            checked = selection.allSelected(selectable),
+            enabled = !busy && selectable.isNotEmpty()
         )
-        view.renderActions(busy = busy, hasSelection = selection.size() > 0)
+        view.renderActions(
+            busy = busy,
+            hasSelection = selection.size() > 0,
+            canMarkHandled = selection.size() > 0 && !hasWaiting,
+            importSelection = importSelection
+        )
+        view.renderQueueHints(
+            readOnlyVisible = items.any { !it.actionable },
+            selectionHintRes = if (hasWaiting) R.string.pending_photos_record_pending_hint else null
+        )
     }
 
     @StringRes
-    private fun progressMessage(action: PendingBatchAction): Int = when (action) {
-        PendingBatchAction.IMPORT -> R.string.pending_photos_importing
-        PendingBatchAction.MARK_HANDLED -> R.string.pending_photos_marking
+    private fun progressMessage(
+        action: PendingBatchAction,
+        selectedItems: List<PendingPhotoItem>
+    ): Int {
+        if (action == PendingBatchAction.MARK_HANDLED) return R.string.pending_photos_marking
+        val waiting = selectedItems.count { it.downloadedWaitingForRecord }
+        return when {
+            waiting == 0 -> R.string.pending_photos_importing
+            waiting == selectedItems.size -> R.string.pending_photos_recording
+            else -> R.string.pending_photos_importing_and_recording
+        }
     }
 }

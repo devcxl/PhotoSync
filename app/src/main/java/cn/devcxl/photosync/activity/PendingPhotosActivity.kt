@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Bundle
 
 import androidx.activity.OnBackPressedCallback
+import androidx.annotation.ColorRes
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
@@ -25,9 +27,9 @@ import cn.devcxl.photosync.databinding.ActivityPendingPhotosBinding
 /**
  * Batch decision screen for suspected photos the new sync stack could not confirm on its own.
  *
- * The user can import, mark handled or leave with "later"; nothing here deletes a camera
- * original, and leaving never mutates the queue. An empty queue closes the screen, so no empty
- * page is left behind. The source is read directly from the process-owned
+ * The user can import, backfill records, mark handled or leave with "later"; nothing here
+ * deletes a camera original, and leaving never mutates the queue. An empty queue closes the
+ * screen. The source is read directly from the process-owned
  * [cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController] held by [App].
  *
  * A running batch can be cancelled explicitly (or by leaving), but the screen waits for the
@@ -137,16 +139,7 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
     // region PendingPhotosView
 
     override fun renderItems(items: List<PendingPhotoItem>, selectedIds: Set<String>) {
-        adapter.submit(
-            items.map { item ->
-                PendingPhotoRow(
-                    id = item.id,
-                    name = item.name,
-                    meta = formatPendingPhotoMeta(item.folder, item.sizeBytes, metaLabels)
-                )
-            },
-            selectedIds
-        )
+        adapter.submit(items.map(::toRow), selectedIds)
         binding.pendingPhotoList.isVisible = items.isNotEmpty()
     }
 
@@ -159,15 +152,37 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
         binding.pendingSelectAllCheck.isEnabled = enabled
     }
 
-    override fun renderActions(busy: Boolean, hasSelection: Boolean) {
+    override fun renderActions(
+        busy: Boolean,
+        hasSelection: Boolean,
+        canMarkHandled: Boolean,
+        importSelection: PendingImportSelection
+    ) {
         this.busy = busy
         // Leaving is always possible; while busy it cancels and waits for cleanup first.
         binding.pendingBackButton.isEnabled = true
         binding.pendingLaterButton.isEnabled = !busy
         binding.pendingCancelButton.isVisible = busy
         binding.pendingImportButton.isEnabled = !busy && hasSelection
-        binding.pendingMarkHandledButton.isEnabled = !busy && hasSelection
+        binding.pendingImportButton.setText(
+            when (importSelection) {
+                PendingImportSelection.SELECTED -> R.string.pending_photos_import_selected
+                PendingImportSelection.RECORD_ONLY -> R.string.pending_photos_record_only
+                PendingImportSelection.MIXED -> R.string.pending_photos_import_and_record
+            }
+        )
+        binding.pendingMarkHandledButton.isEnabled = !busy && canMarkHandled
         binding.pendingProgress.isVisible = busy
+    }
+
+    override fun renderQueueHints(readOnlyVisible: Boolean, selectionHintRes: Int?) {
+        binding.pendingReadOnlyHint.isVisible = readOnlyVisible
+        if (selectionHintRes != null) {
+            binding.pendingSelectionHint.setText(selectionHintRes)
+            binding.pendingSelectionHint.isVisible = true
+        } else {
+            binding.pendingSelectionHint.isVisible = false
+        }
     }
 
     override fun renderStatus(messageRes: Int?, isError: Boolean, retryable: Boolean) {
@@ -192,10 +207,47 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
 
     // endregion
 
+    private fun toRow(item: PendingPhotoItem): PendingPhotoRow {
+        val meta = formatPendingPhotoMeta(item.folder, item.sizeBytes, metaLabels)
+        val state = resolveRowState(item)
+        val description = listOfNotNull(
+            item.name,
+            meta,
+            state?.let { getString(it.labelRes) }
+        ).joinToString(getString(R.string.pending_photos_description_separator))
+        return PendingPhotoRow(
+            id = item.id,
+            name = item.name,
+            meta = meta,
+            description = description,
+            selectable = item.actionable,
+            stateLabel = state?.let { getString(it.labelRes) },
+            stateColorRes = state?.colorRes ?: 0
+        )
+    }
+
+    private fun resolveRowState(item: PendingPhotoItem): PendingRowState? = when {
+        !item.actionable && item.downloadedWaitingForRecord -> PendingRowState(
+            R.string.pending_photos_state_read_only_record_pending,
+            R.color.darkroom_text_muted
+        )
+        !item.actionable -> PendingRowState(
+            R.string.pending_photos_state_read_only,
+            R.color.darkroom_text_muted
+        )
+        item.downloadedWaitingForRecord -> PendingRowState(
+            R.string.pending_photos_state_record_pending,
+            R.color.status_busy_text
+        )
+        else -> null
+    }
+
     private fun hideStatus() {
         binding.pendingStatusText.isVisible = false
         binding.pendingRetryButton.isVisible = false
     }
+
+    private data class PendingRowState(@StringRes val labelRes: Int, @ColorRes val colorRes: Int)
 
     companion object {
         /**
