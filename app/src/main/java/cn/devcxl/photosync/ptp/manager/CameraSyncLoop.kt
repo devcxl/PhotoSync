@@ -10,11 +10,16 @@ import timber.log.Timber
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 
 /**
- * Runs one session's import loop and reports a failure back to the owner.
+ * Runs one session's preparation and import loop, and reports a failure back to the owner.
  *
- * Kept out of [UsbPtpConnectionController] so the controller stays about connection
- * ownership. [isCurrentOwner] and [onFailed] are evaluated at failure time, so a loop that
- * dies after its session was replaced neither records for the new session nor tears it down.
+ * Everything runs inside the job the controller registered as the session's sync job, so an
+ * unplug cancels preparation together with the loop. [environment] builds the loop's
+ * environment and is where the controller resolves records and reconciles them against the
+ * first enumeration; returning null means "the session is no longer mine", not a failure.
+ *
+ * [isCurrentOwner] and [onFailed] are evaluated at failure time, so a loop that dies after its
+ * session was replaced neither records for the new session nor tears it down. Failures call
+ * [onFailed] from inside this job, which is why the owner tears down without cancelling it.
  */
 internal class CameraSyncLoop(
     private val diagnosticSink: PtpDiagnosticSink,
@@ -25,7 +30,7 @@ internal class CameraSyncLoop(
         scope: CoroutineScope,
         session: CameraSession,
         claimedEpoch: Long,
-        environment: CameraSyncEnvironment,
+        environment: suspend () -> CameraSyncEnvironment?,
         start: CoroutineStart = CoroutineStart.DEFAULT,
     ): Job = scope.launch(start = start) {
         // The camera may have been disconnected between publishing Connected and this job
@@ -36,7 +41,12 @@ internal class CameraSyncLoop(
         }
         var failure: Exception? = null
         try {
-            session.runSync(environment)
+            val prepared = environment() ?: return@launch
+            if (!isCurrentOwner(session, claimedEpoch)) {
+                Timber.d("Sync loop skipped, camera was released while preparing")
+                return@launch
+            }
+            session.runSync(prepared)
         } catch (e: CancellationException) {
             Timber.d("Sync loop cancelled")
             throw e
