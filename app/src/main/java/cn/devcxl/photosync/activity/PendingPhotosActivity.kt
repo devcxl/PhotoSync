@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 import cn.devcxl.photosync.App
@@ -28,13 +29,27 @@ import cn.devcxl.photosync.databinding.ActivityPendingPhotosBinding
  * original, and leaving never mutates the queue. An empty queue closes the screen, so no empty
  * page is left behind. The source is read directly from the process-owned
  * [cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController] held by [App].
+ *
+ * A running batch can be cancelled explicitly (or by leaving), but the screen waits for the
+ * operation to finish its cleanup before it acts, and never starts a second batch meanwhile.
  */
 class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
 
     private lateinit var binding: ActivityPendingPhotosBinding
     private lateinit var adapter: PendingPhotosAdapter
     private lateinit var presenter: PendingPhotosPresenter
+    private var batchJob: Job? = null
     private var busy = false
+
+    private val metaLabels: PendingPhotoMetaLabels by lazy {
+        PendingPhotoMetaLabels(
+            separator = getString(R.string.pending_photos_meta_separator),
+            bytes = getString(R.string.pending_photos_size_bytes),
+            kilobytes = getString(R.string.pending_photos_size_kilobytes),
+            megabytes = getString(R.string.pending_photos_size_megabytes),
+            unknown = getString(R.string.pending_photos_unknown)
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,27 +75,59 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
     }
 
     private fun wireActions() {
-        binding.pendingBackButton.setOnClickListener { presenter.onLater() }
+        binding.pendingBackButton.setOnClickListener { leaveOrCancel() }
         binding.pendingLaterButton.setOnClickListener { presenter.onLater() }
         binding.pendingSelectAllCheck.setOnClickListener { presenter.onSelectAll() }
         binding.pendingImportButton.setOnClickListener {
-            lifecycleScope.launch { presenter.importSelected() }
+            launchBatch { presenter.importSelected() }
         }
         binding.pendingMarkHandledButton.setOnClickListener {
-            lifecycleScope.launch { presenter.markHandledSelected() }
+            launchBatch { presenter.markHandledSelected() }
         }
         binding.pendingRetryButton.setOnClickListener {
-            lifecycleScope.launch { presenter.retry() }
+            launchBatch { presenter.retry() }
         }
+        binding.pendingCancelButton.setOnClickListener { cancelBatch(closeAfter = false) }
     }
 
     private fun registerBackGuard() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                // Leaving is always safe; it merely reads the queue again on re-entry.
-                if (!busy) presenter.onLater()
+                leaveOrCancel()
             }
         })
+    }
+
+    private fun leaveOrCancel() {
+        val job = batchJob
+        if (busy || job?.isActive == true) {
+            cancelBatch(closeAfter = true)
+        } else {
+            presenter.onLater()
+        }
+    }
+
+    /** Starts a batch only when no batch is in flight, so a double tap cannot start another. */
+    private fun launchBatch(block: suspend () -> Unit) {
+        if (batchJob?.isActive == true) return
+        batchJob = lifecycleScope.launch { block() }
+    }
+
+    /**
+     * Cancels the in-flight batch and waits for its cleanup before leaving or allowing another
+     * action. Successful items and the unfinished queue stay with the process-owned source.
+     */
+    private fun cancelBatch(closeAfter: Boolean) {
+        val job = batchJob
+        if (job == null || !job.isActive) {
+            if (closeAfter) finish()
+            return
+        }
+        job.cancel()
+        lifecycleScope.launch {
+            job.join()
+            if (closeAfter) finish()
+        }
     }
 
     private fun onItemToggled(id: String) {
@@ -95,7 +142,7 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
                 PendingPhotoRow(
                     id = item.id,
                     name = item.name,
-                    meta = formatPendingPhotoMeta(item.folder, item.sizeBytes)
+                    meta = formatPendingPhotoMeta(item.folder, item.sizeBytes, metaLabels)
                 )
             },
             selectedIds
@@ -114,8 +161,10 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
 
     override fun renderActions(busy: Boolean, hasSelection: Boolean) {
         this.busy = busy
-        binding.pendingBackButton.isEnabled = !busy
+        // Leaving is always possible; while busy it cancels and waits for cleanup first.
+        binding.pendingBackButton.isEnabled = true
         binding.pendingLaterButton.isEnabled = !busy
+        binding.pendingCancelButton.isVisible = busy
         binding.pendingImportButton.isEnabled = !busy && hasSelection
         binding.pendingMarkHandledButton.isEnabled = !busy && hasSelection
         binding.pendingProgress.isVisible = busy
@@ -126,7 +175,6 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
             hideStatus()
             return
         }
-        binding.pendingStatusText.isVisible = true
         binding.pendingStatusText.text = getString(messageRes)
         binding.pendingStatusText.setTextColor(
             ContextCompat.getColor(
@@ -134,6 +182,7 @@ class PendingPhotosActivity : AppCompatActivity(), PendingPhotosView {
                 if (isError) R.color.danger_text else R.color.darkroom_text_secondary
             )
         )
+        binding.pendingStatusText.isVisible = true
         binding.pendingRetryButton.isVisible = retryable
     }
 

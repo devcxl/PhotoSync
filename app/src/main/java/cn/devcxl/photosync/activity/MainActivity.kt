@@ -807,7 +807,7 @@ class MainActivity : AppCompatActivity() {
     /** Shows the re-entrant count entry only while the queue has items; the old stack stays empty. */
     private fun renderPendingEntry(count: Int) {
         binding.pendingConfirmButton.visibility = if (count > 0) View.VISIBLE else View.GONE
-        binding.pendingConfirmLabel.text = getString(R.string.pending_confirm_entry, count)
+        binding.pendingConfirmButton.text = getString(R.string.pending_confirm_entry, count)
     }
 
     private fun renderRemoteShutter() {

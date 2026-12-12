@@ -1,5 +1,6 @@
 package cn.devcxl.photosync.activity
 
+import java.text.NumberFormat
 import java.util.Locale
 
 import androidx.annotation.StringRes
@@ -126,43 +127,67 @@ internal fun resolveSelectAllTarget(
     pendingIds: Collection<String>
 ): Set<String> = if (allSelected) emptySet() else pendingIds.toSet()
 
-/**
- * Reconciles selection after a batch.
- *
- * On success everything requested is gone; on failure only the ids still pending stay selected,
- * which is exactly the retry set.
- */
-internal fun reconcileSelectionAfterBatch(
-    requested: Set<String>,
-    remainingIds: Set<String>,
-    success: Boolean
-): Set<String> = if (success) emptySet() else requested.intersect(remainingIds)
-
 /** The queue disappears once nothing is left to decide; no empty page remains. */
 internal fun shouldClosePendingScreen(pendingCount: Int): Boolean = pendingCount <= 0
+
+/**
+ * Localized labels for the folder · size line, resolved from resources by the screen.
+ *
+ * [separator] takes the folder and size, the size patterns take the already formatted number so
+ * the decimal separator follows the device locale.
+ */
+internal data class PendingPhotoMetaLabels(
+    val separator: String,
+    val bytes: String,
+    val kilobytes: String,
+    val megabytes: String,
+    val unknown: String
+)
 
 /**
  * Formats the folder · size line for a pending row.
  *
  * Size is display-only and never used as identity proof; unknown values collapse to the folder
- * label alone or an em dash.
+ * label alone or a localized placeholder.
  */
-internal fun formatPendingPhotoMeta(folder: String, sizeBytes: Long?): String {
-    val folderText = folder.ifBlank { "—" }
+internal fun formatPendingPhotoMeta(
+    folder: String,
+    sizeBytes: Long?,
+    labels: PendingPhotoMetaLabels,
+    locale: Locale = Locale.getDefault()
+): String {
+    val folderText = folder.ifBlank { labels.unknown }
+    val numberFormat = NumberFormat.getNumberInstance(locale).apply {
+        minimumFractionDigits = 1
+        maximumFractionDigits = 1
+        isGroupingUsed = false
+    }
     val sizeText = when {
         sizeBytes == null || sizeBytes <= 0L -> ""
-        sizeBytes < 1024L -> "$sizeBytes B"
-        sizeBytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", sizeBytes / 1024.0)
-        else -> String.format(Locale.US, "%.1f MB", sizeBytes / (1024.0 * 1024.0))
+        sizeBytes < 1024L -> String.format(locale, labels.bytes, sizeBytes)
+        sizeBytes < 1024L * 1024L ->
+            String.format(locale, labels.kilobytes, numberFormat.format(sizeBytes / 1024.0))
+        else ->
+            String.format(
+                locale,
+                labels.megabytes,
+                numberFormat.format(sizeBytes / (1024.0 * 1024.0))
+            )
     }
-    return if (sizeText.isEmpty()) folderText else "$folderText · $sizeText"
+    return if (sizeText.isEmpty()) {
+        folderText
+    } else {
+        String.format(locale, labels.separator, folderText, sizeText)
+    }
 }
 
 /**
  * Drives [PendingPhotosView] from a [PendingPhotosSource].
  *
- * All state transitions are synchronous and testable on the JVM; [submit] suspends only while the
- * source is working, so a cancelled scope leaves the queue and selection untouched.
+ * A failed batch shows a retry action only while the failed selection is unchanged and still
+ * addressable. Any selection edit, any regenerated id set or an invalidated snapshot clears the
+ * failure and asks the user to select again. Cancellation clears the busy state and leaves the
+ * persisted queue to the source.
  */
 internal class PendingPhotosPresenter(
     private val source: PendingPhotosSource,
@@ -173,6 +198,7 @@ internal class PendingPhotosPresenter(
     private var items: List<PendingPhotoItem> = emptyList()
     private var busy = false
     private var failedAction: PendingBatchAction? = null
+    private var failedIds: Set<String> = emptySet()
     private val selection = PendingSelectionState()
 
     fun onItemsChanged(newItems: List<PendingPhotoItem>) {
@@ -182,12 +208,14 @@ internal class PendingPhotosPresenter(
             onClose()
             return
         }
+        reconcileFailureWithQueue()
         view.renderItems(newItems, selection.selectedIds())
         renderChrome()
     }
 
     fun onToggle(id: String) {
         if (busy) return
+        clearFailure()
         selection.toggle(id)
         view.renderItems(items, selection.selectedIds())
         renderChrome()
@@ -195,6 +223,7 @@ internal class PendingPhotosPresenter(
 
     fun onSelectAll() {
         if (busy) return
+        clearFailure()
         val pendingIds = items.map { it.id }
         selection.replaceAll(resolveSelectAllTarget(selection.allSelected(pendingIds), pendingIds))
         view.renderItems(items, selection.selectedIds())
@@ -211,7 +240,12 @@ internal class PendingPhotosPresenter(
     suspend fun markHandledSelected() = submit(PendingBatchAction.MARK_HANDLED)
 
     suspend fun retry() {
+        if (busy) return
         val action = failedAction ?: return
+        if (!failureStillAddressable()) {
+            invalidateFailure()
+            return
+        }
         submit(action)
     }
 
@@ -225,20 +259,13 @@ internal class PendingPhotosPresenter(
         // A successful decision regenerates every remaining id. Refuse to send a selection the
         // current snapshot no longer addresses, so a stale tap can never act on a different item.
         if (!source.currentPendingIds().containsAll(selected)) {
-            selection.clear()
-            failedAction = null
-            view.renderItems(items, emptySet())
-            renderChrome()
-            view.renderStatus(
-                R.string.pending_photos_selection_expired,
-                isError = false,
-                retryable = false
-            )
+            invalidateFailure()
             return
         }
         val requested = selected
         busy = true
         failedAction = null
+        failedIds = emptySet()
         view.renderStatus(progressMessage(action), isError = false, retryable = false)
         renderChrome()
 
@@ -249,9 +276,18 @@ internal class PendingPhotosPresenter(
             }
         } catch (cancelled: CancellationException) {
             busy = false
+            failedAction = null
+            failedIds = emptySet()
+            view.renderStatus(
+                R.string.pending_photos_batch_cancelled,
+                isError = false,
+                retryable = false
+            )
+            view.renderItems(items, selection.selectedIds())
+            renderChrome()
             throw cancelled
         } catch (failure: Exception) {
-            // A thrown source is treated like an unsuccessful batch so the user can retry.
+            // A thrown source is treated like an unsuccessful batch.
             false
         }
 
@@ -267,21 +303,57 @@ internal class PendingPhotosPresenter(
                 onClose()
                 return
             }
-        } else {
-            // Remaining ids may have been regenerated by the items that did succeed; keep only
-            // ids that are still addressable, otherwise the user reselects from the fresh list.
-            selection.replaceAll(
-                reconcileSelectionAfterBatch(
-                    requested = requested,
-                    remainingIds = source.currentPendingIds(),
-                    success = false
-                )
-            )
+        } else if (source.currentPendingIds().containsAll(requested)) {
+            // Ids survived: the same selection is safe to retry.
+            selection.replaceAll(requested)
             failedAction = action
+            failedIds = requested
             view.renderStatus(R.string.pending_photos_batch_failed, isError = true, retryable = true)
+        } else {
+            // Some or all remaining ids were regenerated; a retry would address different rows.
+            invalidateFailure()
+            return
         }
         view.renderItems(items, selection.selectedIds())
         renderChrome()
+    }
+
+    /**
+     * Drops the failure when the queue or selection moved away from it; a stale retry must never
+     * act on a different row.
+     */
+    private fun reconcileFailureWithQueue() {
+        if (failedAction == null) return
+        if (!failureStillAddressable()) {
+            invalidateFailure()
+        }
+    }
+
+    private fun failureStillAddressable(): Boolean {
+        val ids = failedIds
+        return ids.isNotEmpty() &&
+            selection.selectedIds() == ids &&
+            source.currentPendingIds().containsAll(ids)
+    }
+
+    private fun invalidateFailure() {
+        failedAction = null
+        failedIds = emptySet()
+        selection.clear()
+        view.renderItems(items, emptySet())
+        renderChrome()
+        view.renderStatus(
+            R.string.pending_photos_selection_expired,
+            isError = false,
+            retryable = false
+        )
+    }
+
+    private fun clearFailure() {
+        if (failedAction == null && failedIds.isEmpty()) return
+        failedAction = null
+        failedIds = emptySet()
+        view.renderStatus(messageRes = null, isError = false, retryable = false)
     }
 
     private fun renderChrome() {

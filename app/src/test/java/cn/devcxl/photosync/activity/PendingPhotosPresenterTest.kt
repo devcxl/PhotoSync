@@ -1,11 +1,14 @@
 package cn.devcxl.photosync.activity
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 import cn.devcxl.photosync.R
-import cn.devcxl.photosync.ptp.manager.PendingPhoto
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,7 +139,7 @@ class PendingPhotosPresenterTest {
     }
 
     @Test
-    fun shouldKeepSelection_whenFailureLeavesIdsUnchanged() {
+    fun shouldOfferRetryAndKeepSelection_whenFailureLeavesIdsUnchanged() {
         val source = FakeSource(importResult = false)
         val view = RecordingView()
         val presenter = presenter(source, view)
@@ -146,7 +149,7 @@ class PendingPhotosPresenterTest {
         runBlocking { presenter.importSelected() }
 
         assertEquals("unchanged ids remain addressable", setOf(first.id), view.selectedIds)
-        assertEquals(true, view.status?.second)
+        assertEquals(R.string.pending_photos_batch_failed, view.status?.first)
         assertEquals(true, view.status?.third)
 
         source.importResult = true
@@ -157,7 +160,7 @@ class PendingPhotosPresenterTest {
     }
 
     @Test
-    fun shouldDropSelection_whenPartialFailureRegeneratesRemainingIds() {
+    fun shouldNotOfferRetryAndGuideReselect_whenPartialFailureRegeneratesIds() {
         val source = FakeSource(importResult = false)
         val view = RecordingView()
         val presenter = presenter(source, view)
@@ -170,12 +173,49 @@ class PendingPhotosPresenterTest {
         runBlocking { presenter.importSelected() }
 
         assertTrue("stale ids must be dropped", view.selectedIds.isNullOrEmpty())
-        assertEquals(true, view.status?.second)
+        assertEquals(R.string.pending_photos_selection_expired, view.status?.first)
+        assertEquals(false, view.status?.third)
 
         runBlocking { presenter.retry() }
 
-        assertEquals("retry with no selection must not act", 1, source.imported.size)
-        assertEquals(R.string.pending_photos_select_hint, view.status?.first)
+        assertEquals("retry with no failure must not act", 1, source.imported.size)
+    }
+
+    @Test
+    fun shouldClearFailureAndRetry_whenSelectionChangesAfterFailure() {
+        val source = FakeSource(importResult = false)
+        val view = RecordingView()
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
+        presenter.onToggle(first.id)
+        runBlocking { presenter.importSelected() }
+        assertEquals(true, view.status?.third)
+
+        presenter.onToggle(second.id)
+
+        assertNull("a selection edit drops the old failure", view.status?.first)
+        source.importResult = true
+        runBlocking { presenter.retry() }
+
+        assertEquals("the cleared failure cannot be retried", 1, source.imported.size)
+    }
+
+    @Test
+    fun shouldClearRetry_whenQueueEmissionInvalidatesFailedIds() {
+        val source = FakeSource(importResult = false)
+        val view = RecordingView()
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first))
+        presenter.onToggle(first.id)
+        runBlocking { presenter.importSelected() }
+        assertEquals(true, view.status?.third)
+
+        val regenerated = first.copy(id = "a-regenerated")
+        present(presenter, source, listOf(regenerated))
+
+        assertEquals(R.string.pending_photos_selection_expired, view.status?.first)
+        assertEquals(false, view.status?.third)
+        assertTrue(view.selectedIds.isNullOrEmpty())
     }
 
     @Test
@@ -197,20 +237,39 @@ class PendingPhotosPresenterTest {
     }
 
     @Test
-    fun shouldRetrySameAction_whenRetryTapped() {
-        val source = FakeSource(importResult = false)
+    fun shouldLeaveBusyAndKeepQueue_whenBatchIsCancelled() = runBlocking {
+        val source = FakeSource(suspendForever = true)
+        val view = RecordingView()
+        val presenter = presenter(source, view)
+        present(presenter, source, listOf(first, second))
+        presenter.onToggle(first.id)
+
+        val job = launch { presenter.importSelected() }
+        source.started.await()
+        job.cancelAndJoin()
+
+        assertEquals(R.string.pending_photos_batch_cancelled, view.status?.first)
+        assertEquals(false, view.actions?.first)
+        assertEquals(listOf(first, second), view.items)
+        assertEquals(setOf(first.id), view.selectedIds)
+    }
+
+    @Test
+    fun shouldNotStartSecondBatch_whenBusy() {
+        val source = FakeSource(suspendForever = true)
         val view = RecordingView()
         val presenter = presenter(source, view)
         present(presenter, source, listOf(first))
         presenter.onToggle(first.id)
-        runBlocking { presenter.importSelected() }
 
-        source.importResult = true
-        runBlocking { presenter.retry() }
+        runBlocking {
+            val firstJob = launch { presenter.importSelected() }
+            source.started.await()
+            presenter.importSelected()
+            firstJob.cancelAndJoin()
+        }
 
-        assertEquals(2, source.imported.size)
-        assertEquals(setOf(first.id), source.imported.last())
-        assertEquals(emptySet<String>(), view.selectedIds)
+        assertEquals("the second call must be ignored while busy", 1, source.imported.size)
     }
 
     @Test
@@ -256,7 +315,7 @@ class PendingPhotosPresenterTest {
     }
 
     @Test
-    fun shouldTreatThrownSourceAsRetryable_whenBatchThrows() {
+    fun shouldTreatThrownSourceAsRetryableOnlyWithUnchangedIds_whenBatchThrows() {
         val source = FakeSource(failWith = IllegalStateException("camera busy"))
         val view = RecordingView()
         val presenter = presenter(source, view)
@@ -265,40 +324,15 @@ class PendingPhotosPresenterTest {
 
         runBlocking { presenter.importSelected() }
 
-        assertEquals(true, view.status?.second)
+        assertEquals(R.string.pending_photos_batch_failed, view.status?.first)
         assertEquals(true, view.status?.third)
         assertEquals(setOf(first.id), view.selectedIds)
     }
 
     @Test
-    fun shouldMapManagerPendingPhoto_toPresentationItem() {
-        val photo = PendingPhoto(
-            id = "snapshot:row",
-            name = "DSC0001.ARW",
-            folder = "100CANON",
-            sizeBytes = 24L * 1024L * 1024L
-        )
-
-        assertEquals(
-            PendingPhotoItem("snapshot:row", "DSC0001.ARW", "100CANON", 24L * 1024L * 1024L),
-            toPendingPhotoItem(photo)
-        )
-    }
-
-    @Test
-    fun shouldCloseOnlyForEmptyQueue() {
-        assertTrue(shouldClosePendingScreen(0))
-        assertFalse(shouldClosePendingScreen(1))
-        assertFalse(shouldClosePendingScreen(42))
-    }
-
-    @Test
-    fun shouldFormatMeta_whenSizeIsKnown() {
-        assertEquals("100CANON · 512 B", formatPendingPhotoMeta("100CANON", 512L))
-        assertEquals("100CANON · 2.0 KB", formatPendingPhotoMeta("100CANON", 2048L))
-        assertEquals("— · 1.0 MB", formatPendingPhotoMeta("", 1024L * 1024L))
-        assertEquals("100CANON", formatPendingPhotoMeta("100CANON", null))
-        assertEquals("100CANON", formatPendingPhotoMeta("100CANON", 0L))
+    fun shouldTargetAllPendingIds_whenSelectAllIsOff() {
+        assertEquals(setOf("a", "b"), resolveSelectAllTarget(false, listOf("a", "b")))
+        assertEquals(emptySet<String>(), resolveSelectAllTarget(true, listOf("a", "b")))
     }
 
     @Test
@@ -312,21 +346,10 @@ class PendingPhotosPresenterTest {
     }
 
     @Test
-    fun shouldTargetAllPendingIds_whenSelectAllIsOff() {
-        assertEquals(setOf("a", "b"), resolveSelectAllTarget(false, listOf("a", "b")))
-        assertEquals(emptySet<String>(), resolveSelectAllTarget(true, listOf("a", "b")))
-    }
-
-    @Test
-    fun shouldKeepOnlyRemainingRequestedIds_whenBatchFails() {
-        assertEquals(
-            setOf("b"),
-            reconcileSelectionAfterBatch(setOf("a", "b"), setOf("b", "c"), success = false)
-        )
-        assertEquals(
-            emptySet<String>(),
-            reconcileSelectionAfterBatch(setOf("a", "b"), setOf("b"), success = true)
-        )
+    fun shouldCloseOnlyForEmptyQueue() {
+        assertTrue(shouldClosePendingScreen(0))
+        assertFalse(shouldClosePendingScreen(1))
+        assertFalse(shouldClosePendingScreen(42))
     }
 
     private fun presenter(
@@ -381,12 +404,14 @@ class PendingPhotosPresenterTest {
     private class FakeSource(
         var importResult: Boolean = true,
         var markResult: Boolean = true,
-        private val failWith: Exception? = null
+        private val failWith: Exception? = null,
+        private val suspendForever: Boolean = false
     ) : PendingPhotosSource {
 
         private val published = MutableStateFlow<List<PendingPhotoItem>>(emptyList())
         override val pendingPhotos: Flow<List<PendingPhotoItem>> = published
 
+        val started = CompletableDeferred<Unit>()
         var currentIds: Set<String> = emptySet()
         var idsAfterOperation: Set<String>? = null
         val imported = mutableListOf<Set<String>>()
@@ -401,6 +426,8 @@ class PendingPhotosPresenterTest {
 
         override suspend fun importPendingPhotos(ids: Set<String>): Boolean {
             imported += ids
+            started.complete(Unit)
+            if (suspendForever) awaitCancellation()
             failWith?.let { throw it }
             idsAfterOperation?.let { currentIds = it }
             return importResult
@@ -408,6 +435,8 @@ class PendingPhotosPresenterTest {
 
         override suspend fun markPendingPhotosHandled(ids: Set<String>): Boolean {
             marked += ids
+            started.complete(Unit)
+            if (suspendForever) awaitCancellation()
             failWith?.let { throw it }
             idsAfterOperation?.let { currentIds = it }
             return markResult

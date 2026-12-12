@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Suspected-photo batch confirmation queue (ticket 05) -->
-    <string name="pending_photos_title">疑似照片待确认</string>
+    <string name="pending_photos_title">待确认照片</string>
     <string name="pending_photos_back">返回</string>
     <string name="pending_confirm_entry">待确认 %1$d</string>
     <string name="pending_photos_count">共 %1$d 张待确认 · 已选 %2$d 张</string>
@@ -11,10 +11,18 @@
     <string name="pending_photos_later">稍后</string>
     <string name="pending_photos_no_delete_hint">这里只决定是否导入，不会删除相机上的原件。</string>
     <string name="pending_photos_retry">重试</string>
+    <string name="pending_photos_cancel_batch">取消处理</string>
     <string name="pending_photos_selection_expired">清单已更新，请重新选择要处理的照片。</string>
     <string name="pending_photos_importing">正在导入选中的照片…</string>
     <string name="pending_photos_marking">正在标记已处理…</string>
     <string name="pending_photos_select_hint">请先勾选要处理的照片。</string>
-    <string name="pending_photos_batch_failed">处理失败，未成功的照片仍留在清单中，可重试。</string>
+    <string name="pending_photos_batch_failed">部分照片未能处理，未成功的照片仍在清单中。</string>
+    <string name="pending_photos_batch_cancelled">已取消当前处理，未完成的照片仍在清单中。</string>
     <string name="pending_photos_item_check">勾选 %1$s</string>
+    <string name="pending_photos_row_description">%1$s，%2$s</string>
+    <string name="pending_photos_meta_separator">%1$s · %2$s</string>
+    <string name="pending_photos_size_bytes">%1$d B</string>
+    <string name="pending_photos_size_kilobytes">%1$s KB</string>
+    <string name="pending_photos_size_megabytes">%1$s MB</string>
+    <string name="pending_photos_unknown">—</string>
 </resources>

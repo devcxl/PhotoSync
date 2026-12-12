@@ -18,11 +18,11 @@
 
         <ImageButton
             android:id="@+id/pendingBackButton"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/pending_photos_back"
-            android:padding="9dp"
+            android:padding="12dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_arrow_back_24"
             app:tint="@color/darkroom_text_primary" />
@@ -50,6 +50,7 @@
         android:id="@+id/pendingCountText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
         android:textColor="@color/darkroom_text_secondary"
@@ -63,6 +64,7 @@
         android:layout_marginTop="4dp"
         android:layout_marginEnd="16dp"
         android:buttonTint="@color/accent_blue"
+        android:minHeight="48dp"
         android:text="@string/pending_photos_select_all"
         android:textColor="@color/darkroom_text_primary"
         android:textSize="13sp" />
@@ -84,14 +86,32 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="16dp"
-        android:paddingEnd="16dp">
+        android:paddingEnd="16dp"
+        tools:ignore="ButtonOrder">
+        <!-- Cancel and retry are mutually exclusive: cancel while busy, retry after a failure. -->
 
         <TextView
             android:id="@+id/pendingStatusText"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:accessibilityLiveRegion="polite"
             android:minHeight="20dp"
+            android:textColor="@color/darkroom_text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/pendingCancelButton"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_glass_pill"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/pending_photos_cancel_batch"
+            android:textAllCaps="false"
             android:textColor="@color/darkroom_text_secondary"
             android:textSize="12sp"
             android:visibility="gone" />
@@ -99,7 +119,7 @@
         <Button
             android:id="@+id/pendingRetryButton"
             android:layout_width="wrap_content"
-            android:layout_height="34dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_glass_pill"
             android:minWidth="0dp"
             android:minHeight="0dp"
@@ -135,7 +155,7 @@
         <Button
             android:id="@+id/pendingImportButton"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="@drawable/bg_primary_cta"
             android:minWidth="0dp"
@@ -153,7 +173,7 @@
         <Button
             android:id="@+id/pendingMarkHandledButton"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="@drawable/bg_glass_pill"
             android:minWidth="0dp"
@@ -171,7 +191,7 @@
         <Button
             android:id="@+id/pendingLaterButton"
             android:layout_width="wrap_content"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:background="@drawable/bg_glass_pill"
             android:minWidth="0dp"
             android:minHeight="0dp"

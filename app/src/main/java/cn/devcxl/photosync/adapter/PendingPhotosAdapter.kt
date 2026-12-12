@@ -1,8 +1,13 @@
 package cn.devcxl.photosync.adapter
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 
@@ -19,6 +24,24 @@ internal data class PendingPhotoRow(
     val name: String,
     val meta: String
 )
+
+/**
+ * Applies checkbox semantics to a row so TalkBack announces the selected state and can toggle it
+ * with the standard control. Kept as a standalone function so it is testable without a window.
+ */
+internal fun populatePendingRowAccessibility(
+    info: AccessibilityNodeInfoCompat,
+    description: String,
+    checked: Boolean
+) {
+    info.className = CheckBox::class.java.name
+    info.contentDescription = description
+    info.isCheckable = true
+    info.isChecked = checked
+    info.isClickable = true
+    info.isFocusable = true
+    info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+}
 
 /**
  * Renders the suspected-photo queue with one checkbox per row.
@@ -98,6 +121,23 @@ class PendingPhotosAdapter(
             binding.pendingItemCheck.contentDescription = binding.root.context.getString(
                 R.string.pending_photos_item_check,
                 row.name
+            )
+            val description = binding.root.context.getString(
+                R.string.pending_photos_row_description,
+                row.name,
+                row.meta
+            )
+            ViewCompat.setAccessibilityDelegate(
+                binding.root,
+                object : AccessibilityDelegateCompat() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: AccessibilityNodeInfoCompat
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        populatePendingRowAccessibility(info, description, selected)
+                    }
+                }
             )
             binding.root.setOnClickListener { onToggle(row.id) }
         }
