@@ -2,6 +2,7 @@ package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
 
+import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 
@@ -48,6 +49,14 @@ internal class CameraSyncEnvironment(
     val downloadDirectory: () -> File?,
     val transferListener: FileTransferListener,
     val downloadedListener: FileDownloadedListener,
+    /**
+     * The new stack's record handling for this device, resolved by the controller at connect.
+     *
+     * Null when the device could not be identified. The old stack ignores it and keeps
+     * reading and writing the legacy `SyncDevice` row; a new-stack session reconciles against
+     * it before importing anything.
+     */
+    val syncRecords: SessionSyncRecords? = null,
 )
 
 /**

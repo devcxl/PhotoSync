@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
+import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
@@ -50,6 +51,7 @@ class UsbPtpConnectionController internal constructor(
     private val gateway: UsbCameraGateway,
     private val ioDispatcher: CoroutineDispatcher,
     private val diagnosticSink: PtpDiagnosticSink,
+    private val deviceSyncRecords: DeviceSyncRecords? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val stateMutex = Mutex()
@@ -102,6 +104,7 @@ class UsbPtpConnectionController internal constructor(
         gateway = AndroidUsbCameraGateway(context.applicationContext, ioDispatcher, diagnosticSink),
         ioDispatcher = ioDispatcher,
         diagnosticSink = diagnosticSink,
+        deviceSyncRecords = AndroidDeviceSyncRecords(context.applicationContext, ioDispatcher),
     )
 
     /** Current connection state, rendered by the UI without polling. */
@@ -415,6 +418,7 @@ class UsbPtpConnectionController internal constructor(
             return
         }
 
+        val records = resolveRecords(claim.deviceId)
         val jobToStart = stateMutex.withLock {
             if (epoch != claim.epoch || currentDeviceId != claim.deviceId) {
                 null
@@ -425,7 +429,7 @@ class UsbPtpConnectionController internal constructor(
                 // Publish Connected and register the loop in the same commit as the install,
                 // so a detach cannot slip in between and then be overwritten by Connected.
                 publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
-                val job = startSync(session, claim.epoch, CoroutineStart.LAZY)
+                val job = startSync(session, claim.epoch, records, CoroutineStart.LAZY)
                 syncJob = job
                 job
             }
@@ -435,9 +439,32 @@ class UsbPtpConnectionController internal constructor(
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close superseded camera") }
             return
         }
+        // Prepare outside the lock and before the loop starts: the first enumeration then
+        // already knows what the old stack left behind and whether the new rows are readable.
+        // A failure here must not cost the session — the records simply stay unprepared.
+        runCatching { records?.prepare() }
+            .onFailure { prepErr -> Timber.w(prepErr, "Sync record preparation failed") }
         // Start outside the lock. If a detach already cancelled the lazy job, start() is a
         // no-op and the loop never touches the released session.
         jobToStart.start()
+    }
+
+    /**
+     * Resolves the new stack's record handling for [deviceId], or null when it is unavailable.
+     *
+     * Runs before the install commit because it reads the database; a provider failure leaves
+     * the session working without records rather than failing the connection.
+     */
+    private suspend fun resolveRecords(deviceId: UsbPtpDeviceId): SessionSyncRecords? {
+        val provider = deviceSyncRecords ?: return null
+        return try {
+            provider.forDevice(deviceId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Unable to resolve sync records for the connected camera")
+            null
+        }
     }
 
     /**
@@ -450,6 +477,7 @@ class UsbPtpConnectionController internal constructor(
     private fun startSync(
         session: CameraSession,
         claimedEpoch: Long,
+        records: SessionSyncRecords?,
         start: CoroutineStart,
     ): Job = syncLoop.launch(
         scope = scope,
@@ -459,6 +487,7 @@ class UsbPtpConnectionController internal constructor(
             downloadDirectory = { fileDownloadPath?.let(::File) },
             transferListener = transferProxy,
             downloadedListener = downloadedProxy,
+            syncRecords = records,
         ),
         start = start,
     )
