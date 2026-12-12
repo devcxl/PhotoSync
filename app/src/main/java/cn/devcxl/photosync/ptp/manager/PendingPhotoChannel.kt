@@ -14,13 +14,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
-import cn.devcxl.photosync.data.sync.SyncPendingEntry
 import cn.devcxl.photosync.data.sync.SyncPendingResolution
 import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
 import cn.devcxl.photosync.data.sync.SyncRecordKey
-import cn.devcxl.photosync.data.sync.SyncRecordKeys
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
+import cn.devcxl.photosync.ptp.camera.SyncReconcilePlan
 import cn.devcxl.photosync.ptp.camera.occurrenceKeys
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 
@@ -28,16 +27,20 @@ import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
  * The batch-confirmation channel: the published suspected photo list and the two decisions a
  * screen can take on it.
  *
+ * The list is exactly what this connect's reconciliation queued for the objects the camera
+ * currently shows. Persisted rows that are no longer visible stay in the database but are
+ * not displayed or counted here. When the records cannot be read or the device identity is
+ * not stable, the same visible objects are still shown, but read-only: [PendingPhoto.actionable]
+ * is false and neither decision is allowed to download or write anything.
+ *
  * Import and mark are serialized, so a double tap or an import racing a mark can never act on
  * the same instance twice. Each operation re-reads the latest snapshot and only acts on
- * instances the current enumeration actually shows; a persisted row that is no longer visible
- * stays queued instead of being downloaded or cleared. Ids are regenerated on every publish,
- * so an old id can never address a newer object.
+ * instances the current enumeration actually shows. A file downloaded before its record write
+ * failed stays listed with [PendingPhoto.downloadedWaitingForRecord]; retrying it only records
+ * the file. Ids are assigned once per publish and stay stable for the items that remain, so a
+ * success does not rehash or resort the whole card; an id that left the snapshot is rejected.
  *
- * All camera/database work runs on [ioDispatcher], never on the caller's thread. A successful
- * import is reflected immediately; if the record write fails after the file was downloaded,
- * the row is hidden for the rest of this session (it stays persisted) so the same session
- * cannot download it twice — real ingest atomicity belongs to a later issue.
+ * All camera/database work runs on [ioDispatcher], never on the caller's thread.
  */
 internal class PendingPhotoChannel(
     private val ioDispatcher: CoroutineDispatcher,
@@ -53,21 +56,46 @@ internal class PendingPhotoChannel(
 
     private var snapshot: PendingSnapshot? = null
 
-    /** Keys downloaded in this session whose record write failed; hidden but still persisted. */
-    private var suppressed: Set<SyncRecordKey> = emptySet()
+    /** Downloaded this session but not recorded yet; a retry must not download again. */
+    private var unrecorded: Set<SyncRecordKey> = emptySet()
 
-    /** Reads the persisted queue and publishes it for a freshly prepared session. */
+    /**
+     * Publishes the visible pending instances of one reconciled session.
+     *
+     * @param plan the reconciliation result; its [SyncReconcilePlan.pending] is the visible
+     *   queue this connect produced, and its unreadable flag selects read-only mode
+     */
     suspend fun publish(
         session: CameraSession,
         epoch: Long,
         records: SessionSyncRecords,
         catalogue: CameraEnumeration,
+        plan: SyncReconcilePlan,
     ) = withContext(ioDispatcher) {
-        val entries = records.pendingEntries()
+        val writable = !plan.ledgerUnreadable && records.identityStable
+        val token = UUID.randomUUID().toString()
+        val visible = occurrenceKeys(catalogue.objects).toSet()
+        val items = plan.pending
+            .asSequence()
+            .filter { it.key in visible }
+            .distinctBy { it.key }
+            .map { entry -> VisiblePending(idOf(token, records.deviceKey, entry), entry, writable) }
+            .sortedWith(compareBy({ it.photo.folder }, { it.photo.name }, { it.photo.sizeBytes ?: 0L }))
+            .toList()
         stateLock.withLock {
             if (!isCurrentOwner(session, epoch)) return@withLock
-            suppressed = emptySet()
-            applyLocked(PendingSnapshot(UUID.randomUUID().toString(), session, epoch, records, catalogue, entries))
+            unrecorded = emptySet()
+            applyLocked(
+                PendingSnapshot(
+                    token = token,
+                    session = session,
+                    epoch = epoch,
+                    records = records,
+                    catalogue = catalogue,
+                    writable = writable,
+                    items = items,
+                )
+            )
         }
     }
 
@@ -76,7 +104,7 @@ internal class PendingPhotoChannel(
         stateLock.withLock {
             if (snapshot?.session !== session) return@withLock
             snapshot = null
-            suppressed = emptySet()
+            unrecorded = emptySet()
             _pendingPhotos.value = emptyList()
         }
     }
@@ -90,17 +118,17 @@ internal class PendingPhotoChannel(
         if (ids.isEmpty()) return@withContext false
         operationLock.withLock {
             val current = stateLock.withLock { snapshot } ?: return@withLock false
-            if (!isCurrentOwner(current.session, current.epoch)) return@withLock false
-            val byId = current.entriesById()
+            if (!current.writable || !isCurrentOwner(current.session, current.epoch)) return@withLock false
+            val byId = current.items.associateBy { it.id }
             val requested = ids.map { id -> byId[id] }
             if (requested.all { it == null }) return@withLock false
 
             var allSucceeded = requested.all { it != null }
             val removed = mutableSetOf<SyncRecordKey>()
             try {
-                for (entry in requested) {
-                    if (entry == null) continue
-                    if (entry.key !in current.visibleKeys) {
+                for (item in requested) {
+                    if (item == null) continue
+                    if (item.entry.key !in current.visibleKeys) {
                         // The snapshot no longer shows it: leave the row queued, do nothing.
                         allSucceeded = false
                         continue
@@ -109,17 +137,26 @@ internal class PendingPhotoChannel(
                         reconcileQuietly(current)
                         return@withLock false
                     }
-                    val imported = try {
-                        current.session.importObject(entry.key, downloadDirectory())
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.w(e, "Importing a suspected photo failed")
-                        null
-                    }
-                    if (imported != true) {
-                        allSucceeded = false
-                        continue
+                    val alreadyDownloaded = stateLock.withLock { item.entry.key in unrecorded }
+                    if (!alreadyDownloaded) {
+                        val imported = try {
+                            current.session.importObject(item.entry.key, downloadDirectory())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Timber.w(e, "Importing a suspected photo failed")
+                            null
+                        }
+                        if (imported != true) {
+                            allSucceeded = false
+                            continue
+                        }
+                        // From here on the file exists: a retry must only record it. The
+                        // bookkeeping is not cancellable so a cancel cannot make a retry
+                        // download the file again.
+                        withContext(NonCancellable) {
+                            stateLock.withLock { unrecorded = unrecorded + item.entry.key }
+                        }
                     }
                     if (!isCurrentOwner(current.session, current.epoch)) {
                         reconcileQuietly(current)
@@ -127,7 +164,7 @@ internal class PendingPhotoChannel(
                     }
                     val recorded = try {
                         current.records.resolvePending(
-                            listOf(SyncPendingResolution(entry, SyncRecordEntryKind.IMPORTED)),
+                            listOf(SyncPendingResolution(item.entry, SyncRecordEntryKind.IMPORTED)),
                             current.catalogue,
                         )
                     } catch (e: CancellationException) {
@@ -137,14 +174,13 @@ internal class PendingPhotoChannel(
                         emptyList()
                     }
                     if (recorded.isEmpty()) {
-                        // Downloaded but not recorded: hide it for this session so the same
-                        // file is not fetched again, while the row stays persisted.
-                        stateLock.withLock { suppressed = suppressed + entry.key }
                         allSucceeded = false
-                    } else {
-                        removed += recorded
+                        publishState(current, removed)
+                        continue
                     }
-                    updatePublished(current, removed)
+                    stateLock.withLock { unrecorded = unrecorded - item.entry.key }
+                    removed += item.entry.key
+                    publishState(current, removed)
                 }
             } catch (e: CancellationException) {
                 // A cancelled batch must still reflect what already happened.
@@ -158,22 +194,28 @@ internal class PendingPhotoChannel(
     /**
      * Marks the selected instances handled in this snapshot.
      *
-     * @return true only when every requested id was visible and resolved
+     * Instances downloaded but not recorded are refused here: they are already on disk and the
+     * user should retry the record, not hide them. Invisible instances and stale ids are
+     * refused too.
+     *
+     * @return true only when every requested id was visible, not awaiting its record, and resolved
      */
     suspend fun markHandled(ids: Set<String>): Boolean = withContext(ioDispatcher) {
         if (ids.isEmpty()) return@withContext false
         operationLock.withLock {
             val current = stateLock.withLock { snapshot } ?: return@withLock false
-            if (!isCurrentOwner(current.session, current.epoch)) return@withLock false
-            val byId = current.entriesById()
+            if (!current.writable || !isCurrentOwner(current.session, current.epoch)) return@withLock false
+            val byId = current.items.associateBy { it.id }
             val selected = ids.mapNotNull { id -> byId[id] }
             if (selected.isEmpty()) return@withLock false
-            val visible = selected.filter { it.key in current.visibleKeys }
-            if (visible.isEmpty()) return@withLock false
+            val eligible = selected.filter {
+                it.entry.key in current.visibleKeys && it.entry.key !in unrecorded
+            }
+            if (eligible.isEmpty()) return@withLock false
 
             val resolved = try {
                 current.records.resolvePending(
-                    visible.map { SyncPendingResolution(it, SyncRecordEntryKind.MARKED_HANDLED) },
+                    eligible.map { SyncPendingResolution(it.entry, SyncRecordEntryKind.MARKED_HANDLED) },
                     current.catalogue,
                 )
             } catch (e: CancellationException) {
@@ -182,25 +224,28 @@ internal class PendingPhotoChannel(
                 Timber.w(e, "Marking suspected photos handled failed")
                 return@withLock false
             }
-            updatePublished(current, resolved.toSet())
+            publishState(current, resolved.toSet())
             resolved.size == ids.size
         }
     }
 
-    /** Applies a completed item list with a fresh token, so removed ids are never reused. */
-    private suspend fun updatePublished(base: PendingSnapshot, removed: Set<SyncRecordKey>) {
+    /** Applies removals and download-only flags with a fresh token for new entries only. */
+    private suspend fun publishState(base: PendingSnapshot, removed: Set<SyncRecordKey>) {
         stateLock.withLock {
             val current = snapshot ?: return@withLock
             if (current.session !== base.session) return@withLock
             if (!isCurrentOwner(current.session, current.epoch)) return@withLock
-            val entries = base.entries.filterNot { it.key in removed || it.key in suppressed }
-            applyLocked(base.copy(token = UUID.randomUUID().toString(), entries = entries))
+            applyLocked(current.copy(items = current.items.filterNot { it.entry.key in removed }))
         }
     }
 
-    /** Re-reads the store after a cancelled operation so the list matches what was decided. */
+    /**
+     * Re-reads the store after a cancelled operation and republishes the visible queue.
+     *
+     * Ids of instances that stayed are reused, so a cancelled batch does not churn every id.
+     */
     private suspend fun reconcileQuietly(base: PendingSnapshot) {
-        if (!isCurrentOwner(base.session, base.epoch)) return
+        if (!base.writable || !isCurrentOwner(base.session, base.epoch)) return
         val entries = try {
             base.records.pendingEntries()
         } catch (e: CancellationException) {
@@ -208,51 +253,38 @@ internal class PendingPhotoChannel(
         } catch (e: Exception) {
             return
         }
+        val visible = base.visibleKeys
         stateLock.withLock {
             val current = snapshot ?: return@withLock
             if (current.session !== base.session) return@withLock
             if (!isCurrentOwner(current.session, current.epoch)) return@withLock
-            applyLocked(base.copy(token = UUID.randomUUID().toString(), entries = entries))
+            val knownIds = current.items.associate { it.entry.key to it.id }
+            val items = entries
+                .asSequence()
+                .filter { it.key in visible }
+                .distinctBy { it.key }
+                .map { entry ->
+                    VisiblePending(
+                        knownIds[entry.key] ?: idOf(current.token, current.records.deviceKey, entry),
+                        entry,
+                        current.writable,
+                    )
+                }
+                .sortedWith(compareBy({ it.photo.folder }, { it.photo.name }, { it.photo.sizeBytes ?: 0L }))
+                .toList()
+            applyLocked(current.copy(items = items))
         }
     }
 
     private fun applyLocked(next: PendingSnapshot) {
         snapshot = next
-        _pendingPhotos.value = next.photos(suppressed)
-    }
-
-    private data class PendingSnapshot(
-        val token: String,
-        val session: CameraSession,
-        val epoch: Long,
-        val records: SessionSyncRecords,
-        val catalogue: CameraEnumeration,
-        val entries: List<SyncPendingEntry>,
-    ) {
-        /** Instance keys the current enumeration actually shows. */
-        val visibleKeys: Set<SyncRecordKey> = occurrenceKeys(catalogue.objects).toSet()
-
-        fun entriesById(): Map<String, SyncPendingEntry> =
-            entries.associateBy { pendingPhotoId(token, records.deviceKey, it) }
-
-        fun photos(suppressed: Set<SyncRecordKey>): List<PendingPhoto> = entries
-            .asSequence()
-            .filterNot { it.key in suppressed }
-            .map { entry ->
-                val descriptor = entry.key.descriptor
-                PendingPhoto(
-                    id = pendingPhotoId(token, records.deviceKey, entry),
-                    name = descriptor.fileName.orEmpty(),
-                    folder = descriptor.folder.orEmpty(),
-                    sizeBytes = descriptor.sizeBytes,
-                )
+        _pendingPhotos.value = next.items.map { item ->
+            if (item.entry.key in unrecorded) {
+                item.photo.copy(downloadedWaitingForRecord = true)
+            } else {
+                item.photo
             }
-            .sortedWith(compareBy({ it.folder }, { it.name }, { it.sizeBytes ?: 0L }))
-            .toList()
+        }
     }
 
 }
-
-/** Opaque id for one queue instance inside one published snapshot. */
-private fun pendingPhotoId(token: String, deviceKey: String, entry: SyncPendingEntry): String =
-    "$token:${SyncRecordKeys.rowKey(deviceKey, entry.key)}"

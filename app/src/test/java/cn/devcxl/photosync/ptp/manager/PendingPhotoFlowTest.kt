@@ -21,6 +21,7 @@ import cn.devcxl.photosync.data.sync.SyncPendingEntry
 import cn.devcxl.photosync.data.sync.SyncPendingReason
 import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
 import cn.devcxl.photosync.data.sync.SyncRecordKey
+import cn.devcxl.photosync.data.sync.SyncRecordsUnreadableReason
 import cn.devcxl.photosync.data.sync.classifyLegacySyncRecord
 import cn.devcxl.photosync.data.sync.syncDeviceIdentity
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
@@ -69,9 +70,13 @@ class PendingPhotoFlowTest {
         createdAt = 40,
     )
 
-    private fun provider(legacy: SyncDevice? = legacyRecord()) = PendingRecordsProvider(
+    private fun provider(
+        legacy: SyncDevice? = legacyRecord(),
+        serial: String? = "4839201137",
+    ) = PendingRecordsProvider(
         book = SyncRecordBook(store, clock = { 1_000L }),
         deviceKey = deviceKey,
+        serial = serial,
         legacy = classifyLegacySyncRecord(legacy),
     )
 
@@ -82,8 +87,9 @@ class PendingPhotoFlowTest {
             complete = true,
         ),
         importSupported: Boolean = true,
+        serial: String? = "4839201137",
     ) {
-        val records = provider(legacy)
+        val records = provider(legacy, serial)
         val gateway = ScriptedUsbCameraGateway()
         val controller = UsbPtpConnectionController(
             gateway,
@@ -322,7 +328,7 @@ class PendingPhotoFlowTest {
     }
 
     @Test
-    fun shouldRefuseAWeakDecision_whenItsSnapshotNoLongerShowsIt() = runBlocking {
+    fun shouldShowOnlyVisiblePendingItems_whenTheQueueHoldsInvisibleRows() = runBlocking {
         store.seed(
             SyncLedger(
                 deviceKey = deviceKey,
@@ -338,13 +344,14 @@ class PendingPhotoFlowTest {
         val harness = Harness()
         harness.connect()
 
-        val stale = pendingOf(harness).first { it.name == "IMG_0999.JPG" }
-        assertFalse(harness.controller.markPendingPhotosHandled(setOf(stale.id)))
-        assertEquals(3, pendingOf(harness).size)
+        // The persisted row that is not on the card now is neither displayed nor counted.
+        assertEquals(listOf("IMG_0001.JPG", "IMG_0002.JPG"), pendingOf(harness).map { it.name })
+        assertEquals(3, ledger()!!.pending.size)
 
         val visible = pendingOf(harness).first { it.name == "IMG_0001.JPG" }
         assertTrue(harness.controller.markPendingPhotosHandled(setOf(visible.id)))
-        assertEquals(2, pendingOf(harness).size)
+        assertEquals(1, pendingOf(harness).size)
+        assertEquals(2, ledger()!!.pending.size)
     }
 
     @Test
@@ -371,7 +378,7 @@ class PendingPhotoFlowTest {
     }
 
     @Test
-    fun shouldNotImportOrMarkAnInstance_whenTheEnumerationDoesNotShowIt() = runBlocking {
+    fun shouldNotShowOrTouchInvisibleRows_whenTheEnumerationOmitsThem() = runBlocking {
         store.seed(
             SyncLedger(
                 deviceKey = deviceKey,
@@ -386,13 +393,12 @@ class PendingPhotoFlowTest {
         )
         val harness = Harness()
         harness.connect()
-        val unseen = pendingOf(harness).first { it.name == "IMG_0999.JPG" }
 
-        assertFalse(harness.controller.importPendingPhotos(setOf(unseen.id)))
-        assertFalse(harness.controller.markPendingPhotosHandled(setOf(unseen.id)))
+        assertEquals(2, pendingOf(harness).size)
+        assertTrue(pendingOf(harness).none { it.name == "IMG_0999.JPG" })
+        // The persisted row survives untouched, so a later enumeration can ask again.
+        assertTrue(ledger()!!.pending.any { it.key.descriptor.fileName == "IMG_0999.JPG" })
         assertTrue(harness.session().importedKeys.isEmpty())
-        assertEquals(3, pendingOf(harness).size)
-        assertEquals(3, ledger()!!.pending.size)
     }
 
     @Test
@@ -422,7 +428,7 @@ class PendingPhotoFlowTest {
     }
 
     @Test
-    fun shouldNotDownloadAgain_whenTheRecordWriteFailsAfterTheDownload() = runBlocking {
+    fun shouldKeepTheItemListedAndRetryOnlyTheRecord_whenTheRecordWriteFails() = runBlocking {
         val harness = Harness()
         harness.connect()
         val selected = pendingOf(harness).first { it.name == "IMG_0001.JPG" }
@@ -430,13 +436,88 @@ class PendingPhotoFlowTest {
 
         assertFalse(harness.controller.importPendingPhotos(setOf(selected.id)))
         assertEquals(1, harness.session().importedKeys.size)
-        // Hidden for the rest of this session, but the row is still persisted for repair.
-        assertTrue(pendingOf(harness).none { it.name == "IMG_0001.JPG" })
+        // The item stays visible: the queue is not "all done", and the row is still persisted.
+        val waiting = pendingOf(harness).single { it.name == "IMG_0001.JPG" }
+        assertTrue(waiting.downloadedWaitingForRecord)
+        assertEquals(2, pendingOf(harness).size)
         assertEquals(2, ledger()!!.pending.size)
 
-        // The stale id is gone, so a second tap cannot download the same file again.
-        assertFalse(harness.controller.importPendingPhotos(setOf(selected.id)))
+        // Retrying the same id while the write still fails neither downloads nor hides it.
+        assertFalse(harness.controller.importPendingPhotos(setOf(waiting.id)))
         assertEquals(1, harness.session().importedKeys.size)
+        assertTrue(pendingOf(harness).single { it.name == "IMG_0001.JPG" }.downloadedWaitingForRecord)
+
+        // Once the write works, the retry only records the already-downloaded file.
+        store.writeFailure = null
+        assertTrue(harness.controller.importPendingPhotos(setOf(waiting.id)))
+        assertEquals(1, harness.session().importedKeys.size)
+        assertTrue(pendingOf(harness).none { it.name == "IMG_0001.JPG" })
+        assertEquals(listOf("IMG_0001.JPG"), ledger()!!.entries.map { it.key.descriptor.fileName })
+    }
+
+    @Test
+    fun shouldKeepRemainingIdsStable_whenOneItemIsImported() = runBlocking {
+        val harness = Harness()
+        harness.connect()
+        val before = pendingOf(harness).associate { it.name to it.id }
+        val selected = pendingOf(harness).first { it.name == "IMG_0001.JPG" }
+
+        assertTrue(harness.controller.importPendingPhotos(setOf(selected.id)))
+
+        val remaining = pendingOf(harness).single()
+        assertEquals("IMG_0002.JPG", remaining.name)
+        assertEquals(before["IMG_0002.JPG"], remaining.id)
+
+        // The removed id is gone for good.
+        assertFalse(harness.controller.importPendingPhotos(setOf(selected.id)))
+    }
+
+    @Test
+    fun shouldShowVisibleItemsReadOnly_whenTheLedgerIsUnreadable() = runBlocking {
+        store.unreadable = SyncRecordsUnreadableReason.UNSUPPORTED_FORMAT
+        val harness = Harness()
+        harness.connect()
+
+        val photos = pendingOf(harness)
+        assertEquals(listOf("IMG_0001.JPG", "IMG_0002.JPG"), photos.map { it.name })
+        assertTrue(photos.all { !it.actionable })
+        assertFalse(harness.controller.importPendingPhotos(photos.map { it.id }.toSet()))
+        assertFalse(harness.controller.markPendingPhotosHandled(photos.map { it.id }.toSet()))
+        assertTrue(harness.session().importedKeys.isEmpty())
+        assertEquals(0, store.saveCalls)
+    }
+
+    @Test
+    fun shouldShowVisibleItemsReadOnly_whenTheDeviceIdentityIsUnstable() = runBlocking {
+        val harness = Harness(serial = null)
+        harness.connect()
+
+        val photos = pendingOf(harness)
+        assertEquals(2, photos.size)
+        assertTrue(photos.all { !it.actionable })
+        assertFalse(harness.controller.importPendingPhotos(photos.map { it.id }.toSet()))
+        assertTrue(harness.session().importedKeys.isEmpty())
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+    }
+
+    @Test
+    fun shouldForgetTheUnrecordedState_whenANewSessionStarts() = runBlocking {
+        val harness = Harness()
+        harness.connect()
+        val selected = pendingOf(harness).first { it.name == "IMG_0001.JPG" }
+        store.writeFailure = IllegalStateException("database unavailable")
+        assertFalse(harness.controller.importPendingPhotos(setOf(selected.id)))
+        assertTrue(pendingOf(harness).single { it.name == "IMG_0001.JPG" }.downloadedWaitingForRecord)
+        store.writeFailure = null
+
+        harness.controller.disconnect()
+        harness.connect()
+
+        // The row was persisted, so the next session asks again with fresh, actionable ids.
+        val again = pendingOf(harness).single { it.name == "IMG_0001.JPG" }
+        assertTrue(again.actionable)
+        assertFalse(again.downloadedWaitingForRecord)
     }
 
     @Test
@@ -455,12 +536,13 @@ class PendingPhotoFlowTest {
 internal class PendingRecordsProvider(
     private val book: SyncRecordBook,
     private val deviceKey: String,
+    private val serial: String?,
     private val legacy: LegacySyncRecord,
 ) : DeviceSyncRecords {
     var provided = 0
 
     override suspend fun forDevice(deviceId: UsbPtpDeviceId): SessionSyncRecords {
         provided += 1
-        return SessionSyncRecords(syncDeviceIdentity(deviceKey, "4839201137"), legacy, book)
+        return SessionSyncRecords(syncDeviceIdentity(deviceKey, serial), legacy, book)
     }
 }

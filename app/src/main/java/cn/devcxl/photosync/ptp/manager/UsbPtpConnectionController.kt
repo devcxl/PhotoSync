@@ -531,9 +531,9 @@ class UsbPtpConnectionController internal constructor(
             try {
                 resolved.prepare()
                 if (!isCurrentOwner(session, claimedEpoch)) return null
-                resolved.reconcile(catalogue)
+                val plan = resolved.reconcile(catalogue)
                 if (!isCurrentOwner(session, claimedEpoch)) return null
-                pendingPhotoChannel.publish(session, claimedEpoch, resolved, catalogue)
+                pendingPhotoChannel.publish(session, claimedEpoch, resolved, catalogue, plan)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SyncRecordsUnavailableException) {
