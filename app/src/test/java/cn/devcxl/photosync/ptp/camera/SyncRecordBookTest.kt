@@ -178,7 +178,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
             outcome = SyncRecordEntryKind.MARKED_HANDLED,
         )
 
-        book().resolvePending(deviceKey, listOf(resolution))
+        book().resolvePending(deviceKey, listOf(resolution), enumerate(photo("IMG_0001.JPG")))
 
         assertEquals(before, legacy)
         assertEquals(0, requireNotNull(ledger()).pending.size)
@@ -218,4 +218,108 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
         // Weak baseline rows cannot prove identity, so they ask instead of skipping.
         assertEquals(2, second.pending.size)
     }
+
+    @Test
+    fun shouldRefuseAWeakConfirmation_whenTheSnapshotNoLongerShowsIt() = runBlocking {
+        val queuedEntry = queued(key("IMG_0001.JPG"))
+        seed(pending = listOf(queuedEntry))
+        val resolution = SyncPendingResolution(queuedEntry, SyncRecordEntryKind.MARKED_HANDLED)
+
+        val resolved = book().resolvePending(
+            deviceKey,
+            listOf(resolution),
+            enumerate(photo("IMG_0001.JPG", modifiedAt = 777)),
+        )
+
+        assertEquals(0, resolved)
+        assertEquals(listOf(queuedEntry), requireNotNull(ledger()).pending)
+        assertTrue(requireNotNull(ledger()).entries.isEmpty())
+    }
+
+    @Test
+    fun shouldRefuseAWeakConfirmation_whenNoSnapshotIsGiven() = runBlocking {
+        val queuedEntry = queued(key("IMG_0001.JPG"))
+        seed(pending = listOf(queuedEntry))
+        val resolution = SyncPendingResolution(queuedEntry, SyncRecordEntryKind.MARKED_HANDLED)
+
+        val resolved = book().resolvePending(deviceKey, listOf(resolution), snapshot = null)
+
+        assertEquals(0, resolved)
+        assertEquals(1, requireNotNull(ledger()).pending.size)
+    }
+
+    @Test
+    fun shouldAcceptAStrongConfirmation_whenTheIdentifierProvesIt() = runBlocking {
+        val queuedEntry = queued(key("IMG_0001.JPG", strongId = "id-1"))
+        seed(pending = listOf(queuedEntry))
+        val resolution = SyncPendingResolution(queuedEntry, SyncRecordEntryKind.MARKED_HANDLED)
+
+        val resolved = book().resolvePending(deviceKey, listOf(resolution), snapshot = null)
+
+        assertEquals(1, resolved)
+        assertTrue(requireNotNull(ledger()).pending.isEmpty())
+        assertEquals(listOf(SyncRecordEntryKind.MARKED_HANDLED), requireNotNull(ledger()).entries.map { it.kind })
+    }
+
+    @Test
+    fun shouldQueueEverything_whenTheDeviceIdentityIsUnstable() = runBlocking {
+        val card = listOf(
+            photo("IMG_0001.JPG", strongId = "id-1"),
+            photo("IMG_0002.JPG", strongId = "id-2"),
+        )
+
+        val plan = book().reconcile(
+            deviceKey,
+            LegacySyncRecord.Present(handleCount = 2),
+            enumerate(*card.toTypedArray()),
+            identityStable = false,
+        )
+
+        assertEquals(2, plan.pending.size)
+        assertTrue(plan.pending.all { it.reason == SyncPendingReason.DEVICE_IDENTITY_UNSTABLE })
+        assertTrue(plan.alreadyKnown.isEmpty())
+        assertTrue(plan.newObjects.isEmpty())
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+    }
+
+    @Test
+    fun shouldDegradeToAskingAndNotWrite_whenTheRecordsCannotBeRead() = runBlocking {
+        store.loadFailure = IllegalStateException("database unavailable")
+        val card = listOf(photo("IMG_0001.JPG", strongId = "id-1"))
+
+        val plan = book().reconcile(deviceKey, LegacySyncRecord.NoRecord, enumerate(*card.toTypedArray()))
+
+        assertTrue(plan.ledgerUnreadable)
+        assertTrue(plan.newObjects.isEmpty())
+        assertEquals(listOf(SyncPendingReason.LEDGER_UNREADABLE), plan.pending.map { it.reason })
+        assertEquals(0, store.saveCalls)
+    }
+
+    @Test
+    fun shouldPropagateTheFailure_whenTheRecordsCannotBeWritten() {
+        store.writeFailure = IllegalStateException("disk full")
+
+        val failure = runCatching {
+            runBlocking {
+                book().reconcile(deviceKey, LegacySyncRecord.Present(handleCount = 1), enumerate(photo("IMG_0001.JPG")))
+            }
+        }.exceptionOrNull()
+
+        assertTrue(failure is IllegalStateException)
+    }
+
+    @Test
+    fun shouldPreserveCancellation_whenTheReadIsCancelled() {
+        store.loadFailure = kotlinx.coroutines.CancellationException("cancelled")
+
+        val failure = runCatching {
+            runBlocking {
+                book().reconcile(deviceKey, LegacySyncRecord.Present(handleCount = 1), enumerate(photo("IMG_0001.JPG")))
+            }
+        }.exceptionOrNull()
+
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+    }
+
 }

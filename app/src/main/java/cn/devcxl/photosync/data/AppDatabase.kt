@@ -17,6 +17,14 @@ import cn.devcxl.photosync.data.entity.SyncRecordStateEntity
 import cn.devcxl.photosync.data.entity.UserPresetEntity
 
 /**
+ * The app database.
+ *
+ * Rollback contract: going back to the old PTP stack ships a **higher versionCode build with
+ * the same schema**; there is deliberately no 5→4 downgrade and no destructive fallback. A
+ * database that cannot be migrated makes Room fail loudly instead of dropping tables, so a
+ * version mistake can never wipe a user's photos or sync records. Every upgrade path is an
+ * additive migration.
+ *
  * @author devcxl
  */
 @Database(
@@ -165,7 +173,6 @@ abstract class AppDatabase : RoomDatabase() {
                     "photosync.db"
                 )
                     .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }

@@ -13,6 +13,7 @@ import cn.devcxl.photosync.data.sync.LegacySyncRecord
 import cn.devcxl.photosync.data.sync.RoomSyncRecordStore
 import cn.devcxl.photosync.data.sync.SyncRecordStore
 import cn.devcxl.photosync.data.sync.classifyLegacySyncRecord
+import cn.devcxl.photosync.data.sync.syncDeviceIdentity
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.camera.SyncRecordBook
 import cn.devcxl.photosync.ptp.detect.CameraDetector
@@ -53,13 +54,19 @@ internal class AndroidDeviceSyncRecords(
             val device = usbManager.deviceList.values
                 .firstOrNull { it.toUsbPtpDeviceId() == deviceId }
                 ?: return@withContext null
+            val serial = try {
+                device.serialNumber
+            } catch (e: SecurityException) {
+                Timber.w(e, "No permission to read the camera serial; records stay device-agnostic")
+                null
+            }
             val deviceKey = try {
                 CameraDetector(device).getDeviceUniqName()
             } catch (e: SecurityException) {
                 Timber.w(e, "Unable to read the camera identity; sync records stay unavailable")
                 return@withContext null
             }
-            SessionSyncRecords(deviceKey, readLegacyRecord(device), book)
+            SessionSyncRecords(syncDeviceIdentity(deviceKey, serial), readLegacyRecord(device), book)
         }
 
     private fun readLegacyRecord(device: android.hardware.usb.UsbDevice): LegacySyncRecord = try {

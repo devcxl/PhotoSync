@@ -25,6 +25,11 @@ package cn.devcxl.photosync.data.sync
  * photo row and its success marker must commit in one transaction owned by ingestion (see
  * [SyncRecordEntryKind.IMPORTED]); rows written here are migration decisions, never proof
  * that a photo exists in the library.
+ *
+ * A user's confirmation is only honored where the same object can be proven: through a
+ * strong identifier, or within the exact enumeration snapshot the user was looking at.
+ * A confirmation targets one instance key and never clears a neighbour, and a confirmation
+ * that can no longer be tied to a proven object leaves the queue row in place.
  */
 
 /** Bumped whenever the meaning of the rows below changes; older rows then read as unreadable. */
@@ -68,6 +73,12 @@ internal enum class SyncPendingReason {
 
     /** An earlier session queued a decision for this device; the queue stays unanswered. */
     QUEUE_REMAINS,
+
+    /**
+     * The device key does not identify one camera (missing or placeholder serial), so its
+     * records cannot be shared and no object may be decided automatically.
+     */
+    DEVICE_IDENTITY_UNSTABLE,
 }
 
 /**

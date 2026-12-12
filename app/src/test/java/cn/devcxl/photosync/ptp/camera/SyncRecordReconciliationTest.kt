@@ -103,7 +103,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
         assertEquals(2, requireNotNull(ledger()).pending.size)
 
         val resolution = SyncPendingResolution(first.pending.first(), SyncRecordEntryKind.MARKED_HANDLED)
-        book().resolvePending(deviceKey, listOf(resolution))
+        book().resolvePending(deviceKey, listOf(resolution), enumerate(descriptor, descriptor))
 
         assertEquals(listOf(1), requireNotNull(ledger()).pending.map { it.key.occurrenceIndex })
         // Resolving one leaves the other queued, and the queue does not grow on the next scan.

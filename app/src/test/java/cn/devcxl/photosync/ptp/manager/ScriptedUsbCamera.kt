@@ -7,6 +7,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 
+import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
@@ -122,6 +123,10 @@ internal class ScriptedCameraSession(
     var closed = false
     var syncCalls = 0
 
+    /** Objects this session can enumerate; null means the session has no catalogue. */
+    var catalogue: CameraEnumeration? = null
+    var catalogueCalls = 0
+
     var remoteCaptureResult: Boolean = false
     var remoteCaptureCalls = 0
     var objectSnapshotResult: CameraObjectSnapshot? = null
@@ -144,6 +149,11 @@ internal class ScriptedCameraSession(
         closed = true
         closeGate?.await()
         closeFailure?.let { throw it }
+    }
+
+    override suspend fun objectCatalogue(): CameraEnumeration? {
+        catalogueCalls += 1
+        return catalogue
     }
 
     override suspend fun remoteCapture(): Boolean {

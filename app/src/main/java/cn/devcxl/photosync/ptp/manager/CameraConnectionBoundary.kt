@@ -2,6 +2,7 @@ package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
 
+import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
@@ -78,6 +79,15 @@ internal interface CameraSession {
 
     /** Sends `DeleteObject`; returns the raw PTP response code for the caller to map. */
     suspend fun deleteObject(handle: Int): Int
+
+    /**
+     * The objects this session can enumerate, or null when it has no such capability.
+     *
+     * Only a new-stack session implements this. The old stack keeps its own handle-based
+     * loop, so its default null means the first-connect record reconciliation does nothing
+     * and costs it no extra camera call.
+     */
+    suspend fun objectCatalogue(): CameraEnumeration? = null
 
     /**
      * Runs the import loop until it is cancelled or the session fails.

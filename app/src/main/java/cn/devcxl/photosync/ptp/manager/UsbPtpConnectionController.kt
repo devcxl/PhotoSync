@@ -439,11 +439,36 @@ class UsbPtpConnectionController internal constructor(
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close superseded camera") }
             return
         }
-        // Prepare outside the lock and before the loop starts: the first enumeration then
-        // already knows what the old stack left behind and whether the new rows are readable.
-        // A failure here must not cost the session — the records simply stay unprepared.
-        runCatching { records?.prepare() }
-            .onFailure { prepErr -> Timber.w(prepErr, "Sync record preparation failed") }
+        if (records != null) {
+            try {
+                // Only a session that can enumerate objects takes this path; the old stack
+                // returns null and pays nothing for it.
+                session.reconcileRecordsOnConnect(records)
+            } catch (e: CancellationException) {
+                jobToStart.cancel()
+                throw e
+            } catch (e: Exception) {
+                // Without a baseline and a queue the first import pass could download the
+                // whole card or skip it. Fail visibly and release the camera instead.
+                diagnosticSink.record(
+                    tag = "sync",
+                    event = "records_reconcile_failed",
+                    fields = mapOf(
+                        "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(session.deviceId.deviceName)
+                    ),
+                    error = e,
+                )
+                Timber.e(e, "First-connect record reconciliation failed")
+                jobToStart.cancel()
+                disconnectInternal(
+                    reason = "sync_records_failed",
+                    targetDeviceId = claim.deviceId,
+                    expectedSession = session,
+                    expectedEpoch = claim.epoch,
+                )
+                return
+            }
+        }
         // Start outside the lock. If a detach already cancelled the lazy job, start() is a
         // no-op and the loop never touches the released session.
         jobToStart.start()

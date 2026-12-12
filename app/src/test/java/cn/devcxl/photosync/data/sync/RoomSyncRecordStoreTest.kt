@@ -195,4 +195,39 @@ class RoomSyncRecordStoreTest {
         )
         assertEquals(0, load.ledger.entries.single().key.occurrenceIndex)
     }
+
+    @Test
+    fun shouldResolveMoreThanTheBoundParameterLimit_whenABulkConfirmationArrives() = runBlocking {
+        val queued = (0 until 1_200).map { index ->
+            SyncPendingEntry(
+                key("IMG_$index.JPG"),
+                SyncPendingReason.INSUFFICIENT_EVIDENCE,
+                10,
+            )
+        }
+        store.save(ledger(pending = queued))
+
+        store.resolvePending(
+            device,
+            queued.map { SyncPendingResolution(it, SyncRecordEntryKind.MARKED_HANDLED) },
+        )
+
+        val load = store.load(device) as SyncRecordsLoad.Loaded
+        assertTrue(load.ledger.pending.isEmpty())
+        assertEquals(1_200, load.ledger.entries.size)
+    }
+
+    @Test
+    fun shouldNotPruneQueueRows_whenTheWrittenViewOmitsThem() = runBlocking {
+        val first = SyncPendingEntry(key("IMG_0001.JPG"), SyncPendingReason.INSUFFICIENT_EVIDENCE, 10)
+        val second = SyncPendingEntry(key("IMG_0002.JPG"), SyncPendingReason.INSUFFICIENT_EVIDENCE, 10)
+        store.save(ledger(pending = listOf(first, second)))
+
+        // A caller passing a shorter list must not erase a queued item.
+        store.save(ledger(pending = listOf(first)))
+
+        val load = store.load(device) as SyncRecordsLoad.Loaded
+        assertEquals(setOf(first, second), load.ledger.pending.toSet())
+    }
+
 }

@@ -1,14 +1,18 @@
 package cn.devcxl.photosync.ptp.camera
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
 import cn.devcxl.photosync.data.sync.LegacySyncRecord
+import cn.devcxl.photosync.data.sync.SyncIdentityEvidence
 import cn.devcxl.photosync.data.sync.SyncLedger
 import cn.devcxl.photosync.data.sync.SyncPendingResolution
 import cn.devcxl.photosync.data.sync.SyncRecordStore
+import cn.devcxl.photosync.data.sync.SyncRecordKey
 import cn.devcxl.photosync.data.sync.SyncRecordsLoad
+import cn.devcxl.photosync.data.sync.SyncRecordsUnreadableReason
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 
 /** What a connect discovered about a device's records, before any object is enumerated. */
@@ -35,10 +39,15 @@ internal data class SyncRecordsPrepared(
  * complete enumeration is treated as another card — its records go stale and its visible
  * objects are asked about again. Partial enumerations only ever add.
  *
+ * Failure rules:
+ * - a read that throws degrades to "unreadable": every visible object is queued and nothing
+ *   is written or downloaded, so a broken database can never turn into a skip;
+ * - a write that fails is thrown to the caller instead of being swallowed, because a queue
+ *   that silently did not persist would be confirmed again against the wrong state;
+ * - cancellation is never converted into a degraded result.
+ *
  * This class never downloads, never deletes a camera original and never opens a dialog; the
  * session acts on [SyncReconcilePlan] and the batch-confirmation UI decides queue entries.
- * Unreadable or newer-format rows are never overwritten: the plan degrades to asking and the
- * rows stay on disk for inspection or a later repair.
  */
 internal class SyncRecordBook(
     private val store: SyncRecordStore,
@@ -48,48 +57,76 @@ internal class SyncRecordBook(
     private val mutex = Mutex()
 
     /**
-     * Loads the records and classifies the legacy snapshot at connect time.
+     * Loads the records and classifies the legacy snapshot before the first reconciliation.
      *
-     * Production calls this on every successful connect, so the first reconcile after an
-     * upgrade already knows what the old stack left behind and whether its own rows are
-     * readable. It writes nothing.
+     * Called only on the path that can actually enumerate objects, so the old stack pays
+     * nothing for it. It writes nothing and never throws for an unreadable store.
      *
      * @param deviceKey the legacy device identity (the `SyncDevice` key)
      * @param legacy the already-classified, read-only view of the legacy row
+     * @param identityStable false when the device key is shared by units of one model; the
+     *   records are then neither read nor written
      */
-    suspend fun prepare(deviceKey: String, legacy: LegacySyncRecord): SyncRecordsPrepared =
-        mutex.withLock {
-            val load = store.load(deviceKey)
-            val prepared = SyncRecordsPrepared(
-                legacy = legacy,
-                queued = (load as? SyncRecordsLoad.Loaded)?.ledger?.pending?.size ?: 0,
-                checkable = load !is SyncRecordsLoad.Unreadable,
-            )
-            diagnosticSink.record(
-                tag = "sync",
-                event = "records_prepared",
-                fields = linkedMapOf(
-                    "legacy" to legacy.javaClass.simpleName,
-                    "queued" to prepared.queued,
-                    "checkable" to prepared.checkable,
-                ),
-            )
-            prepared
+    suspend fun prepare(
+        deviceKey: String,
+        legacy: LegacySyncRecord,
+        identityStable: Boolean = true,
+    ): SyncRecordsPrepared = mutex.withLock {
+        if (!identityStable) {
+            // A shared key would mix another camera's records in; report "not checkable"
+            // without reading anything.
+            val prepared = SyncRecordsPrepared(legacy, queued = 0, checkable = false)
+            recordPrepared(prepared)
+            return@withLock prepared
         }
+        val load = loadRecords(deviceKey)
+        val prepared = SyncRecordsPrepared(
+            legacy = legacy,
+            queued = (load as? SyncRecordsLoad.Loaded)?.ledger?.pending?.size ?: 0,
+            checkable = load !is SyncRecordsLoad.Unreadable,
+        )
+        recordPrepared(prepared)
+        prepared
+    }
 
-    /** Reconciles one enumeration against the records and the legacy record snapshot. */
+    private fun recordPrepared(prepared: SyncRecordsPrepared) {
+        diagnosticSink.record(
+            tag = "sync",
+            event = "records_prepared",
+            fields = linkedMapOf(
+                "legacy" to prepared.legacy.javaClass.simpleName,
+                "queued" to prepared.queued,
+                "checkable" to prepared.checkable,
+            ),
+        )
+    }
+
+    /**
+     * Reconciles one enumeration against the records and the legacy record snapshot.
+     *
+     * @param identityStable false when the device key does not identify one camera; the plan
+     *   then queues every object and nothing is read or written
+     * @throws IllegalStateException (or the store's own failure) when the resulting rows
+     *   could not be persisted
+     */
     suspend fun reconcile(
         deviceKey: String,
         legacy: LegacySyncRecord,
         enumeration: CameraEnumeration,
+        identityStable: Boolean = true,
     ): SyncReconcilePlan = mutex.withLock {
-        val load = store.load(deviceKey)
+        val decisions = SyncRecordDecisions(now = clock())
+        if (!identityStable) {
+            val plan = decisions.unstable(legacy, enumeration)
+            recordPlan(plan, enumeration)
+            return@withLock plan
+        }
+        val load = loadRecords(deviceKey)
         val unreadable = load is SyncRecordsLoad.Unreadable
         val ledger = (load as? SyncRecordsLoad.Loaded)?.ledger ?: SyncLedger(deviceKey = deviceKey)
-        val decision = SyncRecordDecisions(now = clock())
-            .decide(ledger, legacy, enumeration, ledgerUnreadable = unreadable)
+        val decision = decisions.decide(ledger, legacy, enumeration, ledgerUnreadable = unreadable)
         if (decision.ledger != ledger && !unreadable) {
-            save(decision.ledger)
+            store.save(decision.ledger)
         }
         recordPlan(decision.plan, enumeration)
         decision.plan
@@ -98,34 +135,50 @@ internal class SyncRecordBook(
     /**
      * Records the user's outcomes for specific queued instances and removes exactly those
      * rows. Returns how many queue entries were resolved.
+     *
+     * A weak instance is only accepted while [snapshot] still shows that exact instance (the
+     * same enumeration the user was looking at); a strong identifier accepts on its own. A
+     * resolution that cannot be tied to a proven object changes nothing — the row stays
+     * queued, so a stale confirmation can never clear a different object.
+     *
+     * @throws IllegalStateException (or the store's own failure) when the decisions could not
+     *   be persisted
      */
     suspend fun resolvePending(
         deviceKey: String,
         resolutions: List<SyncPendingResolution>,
+        snapshot: CameraEnumeration?,
+        identityStable: Boolean = true,
     ): Int = mutex.withLock {
-        if (resolutions.isEmpty()) return@withLock 0
-        val load = store.load(deviceKey)
+        if (resolutions.isEmpty() || !identityStable) return@withLock 0
+        val load = loadRecords(deviceKey)
         if (load !is SyncRecordsLoad.Loaded) return@withLock 0
         val queued = load.ledger.pending
-        val applicable = resolutions.filter { resolution -> queued.any { it.key == resolution.entry.key } }
-        if (applicable.isEmpty()) return@withLock 0
-        try {
-            store.resolvePending(deviceKey, applicable)
-        } catch (e: Exception) {
-            Timber.w(e, "Failed to record %d pending decisions", applicable.size)
-            return@withLock 0
+        val snapshotKeys = snapshot?.let { occurrenceKeys(it.objects) }?.toSet()
+        val applicable = resolutions.filter { resolution ->
+            queued.any { it.key == resolution.entry.key } &&
+                confirmationAllowed(resolution, snapshotKeys)
         }
+        if (applicable.isEmpty()) return@withLock 0
+        store.resolvePending(deviceKey, applicable)
         applicable.size
     }
 
-    private suspend fun save(ledger: SyncLedger) {
-        try {
-            store.save(ledger)
-        } catch (e: Exception) {
-            // The plan is still valid; only its persistence is lost, so the next connect asks
-            // again instead of skipping anything.
-            Timber.w(e, "Failed to persist sync records for a device")
-        }
+    private fun confirmationAllowed(
+        resolution: SyncPendingResolution,
+        snapshotKeys: Set<SyncRecordKey>?,
+    ): Boolean {
+        if (resolution.entry.key.descriptor.evidence == SyncIdentityEvidence.STRONG) return true
+        return snapshotKeys?.contains(resolution.entry.key) == true
+    }
+
+    private suspend fun loadRecords(deviceKey: String): SyncRecordsLoad = try {
+        store.load(deviceKey)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Timber.w(e, "Reading sync records failed; degrading to asking")
+        SyncRecordsLoad.Unreadable(SyncRecordsUnreadableReason.CORRUPT_ROW)
     }
 
     private fun recordPlan(plan: SyncReconcilePlan, enumeration: CameraEnumeration) {

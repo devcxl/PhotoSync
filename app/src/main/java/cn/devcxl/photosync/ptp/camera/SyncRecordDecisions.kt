@@ -31,6 +31,17 @@ internal data class RecordDecision(
  */
 internal class SyncRecordDecisions(private val now: Long) {
 
+    /**
+     * The device key does not identify one camera, so its records cannot be shared and no
+     * object may be decided automatically — not even one with a strong identifier.
+     */
+    fun unstable(legacy: LegacySyncRecord, enumeration: CameraEnumeration): SyncReconcilePlan {
+        val pending = occurrenceKeys(enumeration.objects).map {
+            SyncPendingEntry(it, SyncPendingReason.DEVICE_IDENTITY_UNSTABLE, now)
+        }
+        return SyncReconcilePlan(pending = pending, legacy = legacy)
+    }
+
     fun decide(
         ledger: SyncLedger,
         legacy: LegacySyncRecord,

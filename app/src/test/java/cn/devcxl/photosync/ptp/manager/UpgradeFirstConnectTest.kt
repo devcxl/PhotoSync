@@ -1,6 +1,5 @@
 package cn.devcxl.photosync.ptp.manager
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
@@ -18,20 +17,19 @@ import cn.devcxl.photosync.data.sync.SyncObjectDescriptor
 import cn.devcxl.photosync.data.sync.SyncPendingReason
 import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
 import cn.devcxl.photosync.data.sync.classifyLegacySyncRecord
+import cn.devcxl.photosync.data.sync.syncDeviceIdentity
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.camera.SyncRecordBook
-import cn.devcxl.photosync.ptp.camera.SyncReconcilePlan
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 
 /**
  * Drives the upgrade path through the confirmed connection controller.
  *
- * The controller resolves the device's records in production code, prepares them at connect
- * and hands them to the session; a scripted session then runs the real [SyncRecordBook]
- * against that handle and "downloads" only what the plan calls new. Assertions are on what a
- * user or the camera could observe — connection state, downloads, and what the records still
- * know after reconnecting or restarting.
+ * The controller resolves the device's records, and the production [reconcileRecordsOnConnect]
+ * path runs the real [SyncRecordBook] when the session provides an object catalogue. The
+ * scripted session only supplies that catalogue and records what it was asked to do; the old
+ * stack (no catalogue) must see no extra work at all.
  */
 class UpgradeFirstConnectTest {
 
@@ -54,6 +52,8 @@ class UpgradeFirstConnectTest {
         modifiedAtEpochSeconds = 500,
     )
 
+    private val card = listOf(photo("IMG_0001.JPG"), photo("IMG_0002.JPG"))
+
     private fun legacyRecord(syncAt: Long? = 100, idList: String? = "1,2,3") = SyncDevice(
         deviceUUID = deviceKey,
         deviceName = "EOS R5",
@@ -65,17 +65,18 @@ class UpgradeFirstConnectTest {
 
     /**
      * One controller, one scripted camera, and the production record handling wired in.
-     * Each successful connect runs the real reconciliation inside the session.
+     * The double only declares whether the session can enumerate and records the calls.
      */
     private inner class Harness(
         legacy: SyncDevice?,
-        private val card: List<SyncObjectDescriptor> = listOf(photo("IMG_0001.JPG"), photo("IMG_0002.JPG")),
-        private val complete: Boolean = true,
+        catalogue: CameraEnumeration? = CameraEnumeration(card, complete = true),
         withRecords: Boolean = true,
+        serial: String? = "4839201137",
     ) {
         val records = ScriptedDeviceSyncRecords(
             book = SyncRecordBook(store, clock = { 1_000L }),
             deviceKey = deviceKey,
+            serial = serial,
             legacy = classifyLegacySyncRecord(legacy),
         )
         val gateway = ScriptedUsbCameraGateway()
@@ -85,58 +86,50 @@ class UpgradeFirstConnectTest {
             PtpDiagnosticSink.NoOp,
             deviceSyncRecords = if (withRecords) records else null,
         )
-        val downloaded = mutableListOf<String>()
-        val plans = mutableListOf<SyncReconcilePlan>()
         val environments = mutableListOf<CameraSyncEnvironment>()
-        private val synced = mutableListOf<CompletableDeferred<Unit>>()
 
         init {
             gateway.attach(camera)
             gateway.grant(camera)
             gateway.configureSession = { session ->
-                val done = CompletableDeferred<Unit>()
-                synced += done
-                session.syncBody = { environment ->
-                    environments += environment
-                    val handle = environment.syncRecords
-                    if (handle != null) {
-                        val plan = handle.reconcile(
-                            CameraEnumeration(objects = card, complete = complete)
-                        )
-                        plans += plan
-                        plan.newObjects.forEach { downloaded += it.descriptor.fileName.orEmpty() }
-                    }
-                    // Without a handle the old stack (or a device without records) keeps its own loop.
-                    done.complete(Unit)
-                }
+                session.catalogue = catalogue
+                session.syncBody = { environment -> environments += environment }
             }
         }
 
-        suspend fun connect() {
-            val before = synced.size
+        fun connect() {
             controller.connectToAvailableCamera()
-            check(synced.size == before + 1) { "the controller opened no session" }
-            synced.last().await()
         }
 
-        fun disconnect() {
-            controller.disconnect()
-        }
-
-        fun latestPlan(): SyncReconcilePlan = plans.last()
+        fun latestSession(): ScriptedCameraSession = gateway.lastSession
     }
 
     @Test
-    fun shouldHandPreparedRecordsToTheSession_whenConnected() = runBlocking {
+    fun shouldReconcileRecordsInTheProductionPath_whenTheSessionCanEnumerate() = runBlocking {
         val harness = Harness(legacy = legacyRecord())
 
         harness.connect()
 
         assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
         assertEquals(1, harness.records.provided)
+        assertEquals(1, harness.latestSession().catalogueCalls)
         assertNotNull(harness.environments.single().syncRecords)
-        // prepare at connect, then the session's reconcile: both went through the store.
+        // prepare + reconcile both went through the store, in production code.
         assertEquals(2, store.loadCalls)
+        assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
+    }
+
+    @Test
+    fun shouldDoNoRecordWork_whenTheSessionCannotEnumerate() = runBlocking {
+        val harness = Harness(legacy = legacyRecord(), catalogue = null)
+
+        harness.connect()
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
+        assertEquals(1, harness.latestSession().catalogueCalls)
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+        assertEquals(1, harness.environments.size)
     }
 
     @Test
@@ -147,12 +140,10 @@ class UpgradeFirstConnectTest {
 
         harness.connect()
 
-        assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
-        assertTrue(harness.downloaded.isEmpty())
-        assertEquals(2, harness.latestPlan().pending.size)
-        assertTrue(harness.latestPlan().pending.all { it.reason == SyncPendingReason.LEGACY_RECORD_PRESENT })
-        assertEquals(unchanged, legacy)
         assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
+        assertTrue(store.ledger(deviceKey)!!.pending.all { it.reason == SyncPendingReason.LEGACY_RECORD_PRESENT })
+        assertTrue(store.ledger(deviceKey)!!.entries.isEmpty())
+        assertEquals(unchanged, legacy)
     }
 
     @Test
@@ -161,13 +152,10 @@ class UpgradeFirstConnectTest {
 
         harness.connect()
 
-        assertTrue(harness.downloaded.isEmpty())
-        assertEquals(2, harness.latestPlan().baseline.size)
-        assertTrue(harness.latestPlan().pending.isEmpty())
-        assertTrue(harness.latestPlan().newObjects.isEmpty())
         val rows = requireNotNull(store.ledger(deviceKey)).entries
         assertEquals(2, rows.size)
         assertTrue(rows.all { it.kind == SyncRecordEntryKind.BASELINE })
+        assertTrue(store.ledger(deviceKey)!!.pending.isEmpty())
     }
 
     @Test
@@ -175,27 +163,23 @@ class UpgradeFirstConnectTest {
         val harness = Harness(legacy = legacyRecord())
 
         harness.connect()
-        harness.disconnect()
+        harness.controller.disconnect()
         harness.connect()
 
-        assertTrue(harness.downloaded.isEmpty())
-        assertTrue(harness.latestPlan().baseline.isEmpty())
-        assertTrue(harness.latestPlan().newObjects.isEmpty())
-        assertEquals(2, harness.latestPlan().pending.size)
         assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
+        // The second connect prepared and reconciled again, and did not grow the queue.
+        assertEquals(4, store.loadCalls)
     }
 
     @Test
     fun shouldKeepThePendingQueue_whenTheProcessStartsAgain() = runBlocking {
         Harness(legacy = legacyRecord()).connect()
 
-        // A second controller and gateway stand in for the next app start.
+        // A second controller, gateway and provider stand in for the next app start.
         val next = Harness(legacy = legacyRecord())
         next.connect()
 
-        assertTrue(next.downloaded.isEmpty())
-        assertTrue(next.latestPlan().baseline.isEmpty())
-        assertEquals(2, next.latestPlan().pending.size)
+        assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
     }
 
     @Test
@@ -206,14 +190,54 @@ class UpgradeFirstConnectTest {
         // What the old stack would write after one more of its own sessions.
         val rewritten = legacyRecord(idList = "7,8,9")
         harness.records.legacy = classifyLegacySyncRecord(rewritten)
-        harness.disconnect()
+        harness.controller.disconnect()
         harness.connect()
 
-        assertTrue(harness.downloaded.isEmpty())
-        assertTrue(harness.latestPlan().baseline.isEmpty())
-        assertEquals(2, harness.latestPlan().pending.size)
         assertEquals(2, requireNotNull(store.ledger(deviceKey)).pending.size)
         assertEquals("7,8,9", rewritten.syncIdList)
+    }
+
+    @Test
+    fun shouldFailTheSession_whenTheRecordsCannotBePersisted() = runBlocking {
+        store.writeFailure = IllegalStateException("disk full")
+        val harness = Harness(legacy = legacyRecord())
+
+        harness.connect()
+
+        val state = harness.controller.connectionState.value
+        assertTrue(state is UsbPtpConnectionState.Disconnected || state is UsbPtpConnectionState.Error)
+        assertEquals("sync_records_failed", (state as? UsbPtpConnectionState.Disconnected)?.reason
+            ?: (state as? UsbPtpConnectionState.Error)?.reason)
+        assertTrue(harness.latestSession().closed)
+        assertEquals(0, harness.latestSession().syncCalls)
+    }
+
+    @Test
+    fun shouldNotReadOrWriteSharedRecords_whenTheDeviceSerialIsUnavailable() = runBlocking {
+        val strongCard = CameraEnumeration(
+            objects = listOf(photo("IMG_0001.JPG", strongId = "id-1"), photo("IMG_0002.JPG", strongId = "id-2")),
+            complete = true,
+        )
+        val harness = Harness(legacy = legacyRecord(), catalogue = strongCard, serial = null)
+
+        harness.connect()
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+        assertNull(store.ledger(deviceKey))
+        assertEquals(1, harness.environments.size)
+    }
+
+    @Test
+    fun shouldNotReadSharedRecords_whenTheSerialIsAPlaceholder() = runBlocking {
+        val harness = Harness(legacy = legacyRecord(), serial = "000000000000")
+
+        harness.connect()
+
+        assertEquals(0, store.loadCalls)
+        assertEquals(0, store.saveCalls)
+        assertNull(store.ledger(deviceKey))
     }
 
     @Test
@@ -224,7 +248,6 @@ class UpgradeFirstConnectTest {
 
         assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
         assertNull(harness.environments.single().syncRecords)
-        assertTrue(harness.plans.isEmpty())
         assertEquals(0, store.loadCalls)
     }
 }
@@ -233,12 +256,13 @@ class UpgradeFirstConnectTest {
 internal class ScriptedDeviceSyncRecords(
     private val book: SyncRecordBook,
     private val deviceKey: String,
+    private val serial: String?,
     var legacy: LegacySyncRecord,
 ) : DeviceSyncRecords {
     var provided = 0
 
     override suspend fun forDevice(deviceId: UsbPtpDeviceId): SessionSyncRecords {
         provided += 1
-        return SessionSyncRecords(deviceKey, legacy, book)
+        return SessionSyncRecords(syncDeviceIdentity(deviceKey, serial), legacy, book)
     }
 }

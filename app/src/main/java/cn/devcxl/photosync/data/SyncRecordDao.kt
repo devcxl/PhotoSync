@@ -16,6 +16,10 @@ import cn.devcxl.photosync.data.entity.SyncRecordStateEntity
  * Kept apart from [SyncDeviceDao], which the old stack owns: writes here never touch the
  * legacy row and vice versa. Every write that belongs together runs in one transaction, so a
  * crash cannot leave a queue row without its decision or a header without its rows.
+ *
+ * Rows are upserted, never pruned by omission: a partial enumeration must not lose queued
+ * items, and an entry that stopped matching is marked stale by the caller instead of being
+ * deleted. Only [resolve] removes queue rows, and only the exact rows it is handed.
  */
 @Dao
 interface SyncRecordDao {
@@ -41,7 +45,13 @@ interface SyncRecordDao {
     @Query("DELETE FROM sync_pending_entries WHERE device_uuid = :deviceUuid AND row_key IN (:rowKeys)")
     suspend fun deletePending(deviceUuid: String, rowKeys: List<String>)
 
-    /** Replaces the whole view for one device in a single transaction. */
+    /**
+     * Persists the whole view for one device in a single transaction.
+     *
+     * Upsert-only: a pending row or an entry that is not in [pending]/[entries] stays on
+     * disk. A partial enumeration therefore cannot drop queued items, and a caller cannot
+     * erase a decision by passing a shorter list.
+     */
     @Transaction
     suspend fun write(
         state: SyncRecordStateEntity,
@@ -53,7 +63,13 @@ interface SyncRecordDao {
         if (pending.isNotEmpty()) putPending(pending)
     }
 
-    /** Removes exactly the resolved queue rows and records their decisions together. */
+    /**
+     * Removes exactly the resolved queue rows and records their decisions together.
+     *
+     * SQLite binds at most 999 host parameters per statement, so the deletion is split into
+     * chunks of [MAX_BOUND_PARAMETERS] inside this one transaction: a large bulk confirmation
+     * either succeeds as a whole or fails as a whole.
+     */
     @Transaction
     suspend fun resolve(
         state: SyncRecordStateEntity,
@@ -61,7 +77,14 @@ interface SyncRecordDao {
         decisions: List<SyncRecordEntryEntity>,
     ) {
         putState(state)
-        if (rowKeys.isNotEmpty()) deletePending(state.deviceUuid, rowKeys)
+        rowKeys.chunked(MAX_BOUND_PARAMETERS).forEach { chunk ->
+            deletePending(state.deviceUuid, chunk)
+        }
         if (decisions.isNotEmpty()) putEntries(decisions)
+    }
+
+    companion object {
+        /** Below SQLite's 999 bound-parameter ceiling, with headroom for the device filter. */
+        const val MAX_BOUND_PARAMETERS: Int = 900
     }
 }
