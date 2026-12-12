@@ -138,6 +138,9 @@ internal class ScriptedCameraSession(
 
     /** When set, `importObject` suspends here so a test can unplug mid-import. */
     var importGate: CompletableDeferred<Unit>? = null
+
+    /** Test-controlled suspension point just before an import is counted as attempted. */
+    var onImport: suspend (SyncRecordKey) -> Unit = {}
     val importedKeys = mutableListOf<SyncRecordKey>()
 
     var remoteCaptureResult: Boolean = false
@@ -172,6 +175,7 @@ internal class ScriptedCameraSession(
     override suspend fun importObject(key: SyncRecordKey, destination: File?): Boolean? {
         if (!importSupported) return null
         importGate?.await()
+        onImport(key)
         importFailure?.let { throw it }
         importedKeys += key
         return importResults?.invoke(key) ?: importResult

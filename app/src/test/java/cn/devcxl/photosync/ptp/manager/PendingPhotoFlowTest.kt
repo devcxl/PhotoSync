@@ -348,6 +348,98 @@ class PendingPhotoFlowTest {
     }
 
     @Test
+    fun shouldImportOnlyOnce_whenTheSameSelectionIsClickedConcurrently() = runBlocking {
+        val harness = Harness()
+        harness.connect()
+        val gate = CompletableDeferred<Unit>()
+        harness.session().importGate = gate
+        val selected = pendingOf(harness).first()
+
+        val first = async(Dispatchers.Unconfined) {
+            harness.controller.importPendingPhotos(setOf(selected.id))
+        }
+        val second = async(Dispatchers.Unconfined) {
+            harness.controller.importPendingPhotos(setOf(selected.id))
+        }
+        gate.complete(Unit)
+
+        assertTrue(first.await())
+        assertFalse(second.await())
+        assertEquals(1, harness.session().importedKeys.size)
+        assertEquals(1, pendingOf(harness).size)
+        assertEquals(1, ledger()!!.entries.size)
+    }
+
+    @Test
+    fun shouldNotImportOrMarkAnInstance_whenTheEnumerationDoesNotShowIt() = runBlocking {
+        store.seed(
+            SyncLedger(
+                deviceKey = deviceKey,
+                pending = listOf(
+                    SyncPendingEntry(
+                        key("IMG_0999.JPG"),
+                        SyncPendingReason.INSUFFICIENT_EVIDENCE,
+                        queuedAt = 10,
+                    ),
+                ),
+            ),
+        )
+        val harness = Harness()
+        harness.connect()
+        val unseen = pendingOf(harness).first { it.name == "IMG_0999.JPG" }
+
+        assertFalse(harness.controller.importPendingPhotos(setOf(unseen.id)))
+        assertFalse(harness.controller.markPendingPhotosHandled(setOf(unseen.id)))
+        assertTrue(harness.session().importedKeys.isEmpty())
+        assertEquals(3, pendingOf(harness).size)
+        assertEquals(3, ledger()!!.pending.size)
+    }
+
+    @Test
+    fun shouldReflectSucceededItems_whenABatchIsCancelled() = runBlocking {
+        val harness = Harness()
+        harness.connect()
+        val ids = pendingOf(harness).map { it.id }.toSet()
+        val secondStarted = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        harness.session().onImport = { key ->
+            if (key.descriptor.fileName == "IMG_0002.JPG") {
+                secondStarted.complete(Unit)
+                secondGate.await()
+            }
+        }
+
+        val job = async(Dispatchers.Unconfined) { harness.controller.importPendingPhotos(ids) }
+        secondStarted.await()
+        job.cancel()
+        secondGate.complete(Unit)
+        runCatching { job.await() }
+
+        assertEquals(listOf("IMG_0001.JPG"), harness.session().importedKeys.map { it.descriptor.fileName })
+        assertEquals(listOf("IMG_0002.JPG"), pendingOf(harness).map { it.name })
+        assertEquals(listOf("IMG_0002.JPG"), ledger()!!.pending.map { it.key.descriptor.fileName })
+        assertEquals(listOf("IMG_0001.JPG"), ledger()!!.entries.map { it.key.descriptor.fileName })
+    }
+
+    @Test
+    fun shouldNotDownloadAgain_whenTheRecordWriteFailsAfterTheDownload() = runBlocking {
+        val harness = Harness()
+        harness.connect()
+        val selected = pendingOf(harness).first { it.name == "IMG_0001.JPG" }
+        store.writeFailure = IllegalStateException("database unavailable")
+
+        assertFalse(harness.controller.importPendingPhotos(setOf(selected.id)))
+        assertEquals(1, harness.session().importedKeys.size)
+        // Hidden for the rest of this session, but the row is still persisted for repair.
+        assertTrue(pendingOf(harness).none { it.name == "IMG_0001.JPG" })
+        assertEquals(2, ledger()!!.pending.size)
+
+        // The stale id is gone, so a second tap cannot download the same file again.
+        assertFalse(harness.controller.importPendingPhotos(setOf(selected.id)))
+        assertEquals(1, harness.session().importedKeys.size)
+    }
+
+    @Test
     fun shouldClearTheList_whenEverythingIsHandled() = runBlocking {
         val harness = Harness()
         harness.connect()

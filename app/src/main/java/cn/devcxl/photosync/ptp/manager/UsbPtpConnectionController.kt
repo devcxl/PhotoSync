@@ -1,7 +1,6 @@
 package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
-import java.util.UUID
 
 import android.content.Context
 import android.hardware.usb.UsbDevice
@@ -21,11 +20,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
-import cn.devcxl.photosync.data.sync.SyncPendingEntry
-import cn.devcxl.photosync.data.sync.SyncPendingResolution
-import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
-import cn.devcxl.photosync.data.sync.SyncRecordKeys
-import cn.devcxl.photosync.ptp.camera.CameraEnumeration
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
@@ -63,7 +57,6 @@ class UsbPtpConnectionController internal constructor(
     private val stateMutex = Mutex()
     private val _connectionState = MutableStateFlow<UsbPtpConnectionState>(UsbPtpConnectionState.Idle)
     private val _availableCameras = MutableStateFlow<List<UsbPtpDeviceId>>(emptyList())
-    private val _pendingPhotos = MutableStateFlow<List<PendingPhoto>>(emptyList())
 
     private var currentSession: CameraSession? = null
     private var currentDeviceId: UsbPtpDeviceId? = null
@@ -130,31 +123,18 @@ class UsbPtpConnectionController internal constructor(
      *
      * Filled from the records after the connected session's first reconciliation and cleared
      * on disconnect. Each id is only valid for the session snapshot that published it; a new
-     * connect publishes new ids, so a stale screen cannot act on a different object.
+     * publish regenerates ids, so a stale screen cannot act on a different object.
      */
-    val pendingPhotos: StateFlow<List<PendingPhoto>> = _pendingPhotos.asStateFlow()
+    val pendingPhotos: StateFlow<List<PendingPhoto>>
+        get() = pendingPhotoChannel.pendingPhotos
 
-    /** The queue snapshot [pendingPhotos] currently reflects; guarded by [stateMutex]. */
-    private var pendingSnapshot: PendingSnapshot? = null
-
-    private data class PendingSnapshot(
-        val token: String,
-        val session: CameraSession,
-        val epoch: Long,
-        val records: SessionSyncRecords,
-        val catalogue: CameraEnumeration,
-        val entries: Map<String, SyncPendingEntry>,
-    ) {
-        fun photos(): List<PendingPhoto> = entries.map { (id, entry) ->
-            val descriptor = entry.key.descriptor
-            PendingPhoto(
-                id = id,
-                name = descriptor.fileName.orEmpty(),
-                folder = descriptor.folder.orEmpty(),
-                sizeBytes = descriptor.sizeBytes,
-            )
-        }.sortedWith(compareBy({ it.folder }, { it.name }, { it.sizeBytes ?: 0L }))
-    }
+    /** Serializes import/mark, re-reads the latest snapshot and keeps the flow in step. */
+    private val pendingPhotoChannel = PendingPhotoChannel(
+        ioDispatcher = ioDispatcher,
+        isCurrentOwner = ::isCurrentOwner,
+        downloadDirectory = { fileDownloadPath?.let(::File) },
+        diagnosticSink = diagnosticSink,
+    )
 
     /** Forwards progress to whichever listener is set now, not the one set at connect. */
     private val transferProxy = FileTransferListener { handle, total, transferred ->
@@ -303,89 +283,23 @@ class UsbPtpConnectionController internal constructor(
     /**
      * Imports the selected suspected photos and removes only the ones that succeeded.
      *
-     * The session's import capability does the download; a session that cannot import (the
-     * old stack, or no new driver yet) returns null and this returns false with the queue
-     * untouched. Ids that are not part of the current session snapshot are refused, so a
-     * stale screen cannot import a different object. No camera original is ever deleted.
+     * Serialized with [markPendingPhotosHandled]: concurrent taps cannot download the same
+     * instance twice. Only instances the current enumeration shows are acted on; anything
+     * else stays queued. A stale id returns false without touching the camera.
      *
      * @return true only when every requested id was imported and recorded
      */
-    suspend fun importPendingPhotos(ids: Set<String>): Boolean {
-        if (ids.isEmpty()) return false
-        val snapshot = stateMutex.withLock { pendingSnapshot } ?: return false
-        if (!isCurrentOwner(snapshot.session, snapshot.epoch)) return false
-        val selected = snapshot.entries.filterKeys { it in ids }
-        if (selected.isEmpty()) return false
-
-        val destination = fileDownloadPath?.let(::File)
-        var allSucceeded = selected.size == ids.size
-        val removed = mutableSetOf<String>()
-        for ((id, entry) in selected) {
-            if (!isCurrentOwner(snapshot.session, snapshot.epoch)) return false
-            val imported = try {
-                snapshot.session.importObject(entry.key, destination)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.w(e, "Importing a suspected photo failed")
-                null
-            }
-            if (imported != true) {
-                allSucceeded = false
-                continue
-            }
-            if (!isCurrentOwner(snapshot.session, snapshot.epoch)) return false
-            val resolved = try {
-                snapshot.records.resolvePending(
-                    listOf(SyncPendingResolution(entry, SyncRecordEntryKind.IMPORTED)),
-                    snapshot.catalogue,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.w(e, "Recording an imported suspected photo failed")
-                emptyList()
-            }
-            if (resolved.isEmpty()) {
-                // The file may exist but the record did not land: keep the question rather
-                // than pretend the photo is accounted for.
-                allSucceeded = false
-                continue
-            }
-            removed += id
-        }
-        republishPending(snapshot, removed)
-        return allSucceeded
-    }
+    suspend fun importPendingPhotos(ids: Set<String>): Boolean = pendingPhotoChannel.importSelected(ids)
 
     /**
-     * Marks the selected suspected photos as handled and stops offering them in this snapshot.
+     * Marks the selected suspected photos as handled in the current snapshot.
      *
-     * A weak instance is only accepted while the snapshot still shows it; ids from another
-     * snapshot, and entries that are no longer visible, stay queued and make this return
-     * false. Nothing is downloaded, no camera original is touched.
+     * Nothing is downloaded and no camera original is touched. Instances the snapshot no
+     * longer shows stay queued and make this return false.
+     *
+     * @return true only when every requested id was visible and resolved
      */
-    suspend fun markPendingPhotosHandled(ids: Set<String>): Boolean {
-        if (ids.isEmpty()) return false
-        val snapshot = stateMutex.withLock { pendingSnapshot } ?: return false
-        if (!isCurrentOwner(snapshot.session, snapshot.epoch)) return false
-        val selected = snapshot.entries.filterKeys { it in ids }
-        if (selected.isEmpty()) return false
-        val resolved = try {
-            snapshot.records.resolvePending(
-                selected.map { SyncPendingResolution(it.value, SyncRecordEntryKind.MARKED_HANDLED) },
-                snapshot.catalogue,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e, "Marking suspected photos handled failed")
-            return false
-        }
-        val removed = selected.filterValues { it.key in resolved }.keys
-        republishPending(snapshot, removed)
-        return resolved.size == ids.size
-    }
+    suspend fun markPendingPhotosHandled(ids: Set<String>): Boolean = pendingPhotoChannel.markHandled(ids)
 
     /** Sets where imported photos are written; resolved per import, so it may change mid-session. */
     fun setFileDownloadPath(path: String?) {
@@ -446,7 +360,8 @@ class UsbPtpConnectionController internal constructor(
     private suspend fun claimConnection(
         deviceId: UsbPtpDeviceId,
         requirePending: PendingPermission?,
-    ): ConnectionClaim? = stateMutex.withLock {
+    ): ConnectionClaim? {
+        val claim = stateMutex.withLock {
             if (requirePending != null) {
                 if (pendingPermissionDeviceId != requirePending.deviceId ||
                     pendingPermissionAttempt != requirePending.attempt
@@ -466,7 +381,6 @@ class UsbPtpConnectionController internal constructor(
             previousJob?.cancel()
             currentSession = null
             syncJob = null
-            clearPendingLocked()
             currentDeviceId = deviceId
             pendingPermissionDeviceId = null
             connectedCameraSupportsDeletion = false
@@ -479,6 +393,9 @@ class UsbPtpConnectionController internal constructor(
                 previousSession = previousSession,
             )
         }
+        claim?.previousSession?.let { previous -> pendingPhotoChannel.clear(previous) }
+        return claim
+    }
 
     /** Closes the session a claim displaced, outside the state lock. */
     private suspend fun dismissPrevious(claim: ConnectionClaim) {
@@ -616,7 +533,7 @@ class UsbPtpConnectionController internal constructor(
                 if (!isCurrentOwner(session, claimedEpoch)) return null
                 resolved.reconcile(catalogue)
                 if (!isCurrentOwner(session, claimedEpoch)) return null
-                publishPending(session, claimedEpoch, resolved, catalogue)
+                pendingPhotoChannel.publish(session, claimedEpoch, resolved, catalogue)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SyncRecordsUnavailableException) {
@@ -656,52 +573,6 @@ class UsbPtpConnectionController internal constructor(
             throw SyncRecordsUnavailableException(e)
         }
     }
-
-    /**
-     * Reads the persisted queue for a prepared session and publishes it with a fresh snapshot
-     * token. Only the owner may publish: a session released while the read was in flight
-     * leaves the flow to its successor.
-     */
-    private suspend fun publishPending(
-        session: CameraSession,
-        claimedEpoch: Long,
-        records: SessionSyncRecords,
-        catalogue: CameraEnumeration,
-    ) {
-        val entries = records.pendingEntries()
-        val token = UUID.randomUUID().toString()
-        val byId = entries.associateBy { pendingPhotoId(token, records.deviceKey, it) }
-        val snapshot = PendingSnapshot(token, session, claimedEpoch, records, catalogue, byId)
-        stateMutex.withLock {
-            if (currentSession === session && epoch == claimedEpoch) {
-                pendingSnapshot = snapshot
-                _pendingPhotos.value = snapshot.photos()
-            }
-        }
-    }
-
-    /** Drops the removed ids from the published snapshot, keeping the same token. */
-    private suspend fun republishPending(snapshot: PendingSnapshot, removed: Set<String>) {
-        if (removed.isEmpty()) return
-        val remaining = snapshot.entries.filterKeys { it !in removed }
-        val updated = snapshot.copy(entries = remaining)
-        stateMutex.withLock {
-            if (currentSession === snapshot.session && epoch == snapshot.epoch &&
-                pendingSnapshot === snapshot
-            ) {
-                pendingSnapshot = updated
-                _pendingPhotos.value = updated.photos()
-            }
-        }
-    }
-
-    private fun clearPendingLocked() {
-        pendingSnapshot = null
-        _pendingPhotos.value = emptyList()
-    }
-
-    private fun pendingPhotoId(token: String, deviceKey: String, entry: SyncPendingEntry): String =
-        "$token:${SyncRecordKeys.rowKey(deviceKey, entry.key)}"
 
     private suspend fun isCurrentOwner(session: CameraSession, claimedEpoch: Long): Boolean =
         stateMutex.withLock { currentSession === session && epoch == claimedEpoch }
@@ -786,7 +657,6 @@ class UsbPtpConnectionController internal constructor(
             currentDeviceId = null
             pendingPermissionDeviceId = null
             syncJob = null
-            clearPendingLocked()
             connectedCameraSupportsDeletion = false
             connectedCameraSupportsRemoteCapture = false
             epoch += 1
@@ -798,6 +668,7 @@ class UsbPtpConnectionController internal constructor(
             )
         }
 
+        teardown.session?.let { released -> pendingPhotoChannel.clear(released) }
         if (cancelSync) {
             teardown.job?.cancel()
         }
