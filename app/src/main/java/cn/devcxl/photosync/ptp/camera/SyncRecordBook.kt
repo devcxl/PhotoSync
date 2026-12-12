@@ -8,6 +8,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.data.sync.LegacySyncRecord
 import cn.devcxl.photosync.data.sync.SyncIdentityEvidence
 import cn.devcxl.photosync.data.sync.SyncLedger
+import cn.devcxl.photosync.data.sync.SyncPendingEntry
 import cn.devcxl.photosync.data.sync.SyncPendingResolution
 import cn.devcxl.photosync.data.sync.SyncRecordStore
 import cn.devcxl.photosync.data.sync.SyncRecordKey
@@ -134,13 +135,14 @@ internal class SyncRecordBook(
 
     /**
      * Records the user's outcomes for specific queued instances and removes exactly those
-     * rows. Returns how many queue entries were resolved.
+     * rows.
      *
      * A weak instance is only accepted while [snapshot] still shows that exact instance (the
      * same enumeration the user was looking at); a strong identifier accepts on its own. A
      * resolution that cannot be tied to a proven object changes nothing — the row stays
      * queued, so a stale confirmation can never clear a different object.
      *
+     * @return the keys that were actually resolved; only those rows left the queue
      * @throws IllegalStateException (or the store's own failure) when the decisions could not
      *   be persisted
      */
@@ -149,19 +151,34 @@ internal class SyncRecordBook(
         resolutions: List<SyncPendingResolution>,
         snapshot: CameraEnumeration?,
         identityStable: Boolean = true,
-    ): Int = mutex.withLock {
-        if (resolutions.isEmpty() || !identityStable) return@withLock 0
+    ): List<SyncRecordKey> = mutex.withLock {
+        if (resolutions.isEmpty() || !identityStable) return@withLock emptyList()
         val load = loadRecords(deviceKey)
-        if (load !is SyncRecordsLoad.Loaded) return@withLock 0
+        if (load !is SyncRecordsLoad.Loaded) return@withLock emptyList()
         val queued = load.ledger.pending
         val snapshotKeys = snapshot?.let { occurrenceKeys(it.objects) }?.toSet()
         val applicable = resolutions.filter { resolution ->
             queued.any { it.key == resolution.entry.key } &&
                 confirmationAllowed(resolution, snapshotKeys)
         }
-        if (applicable.isEmpty()) return@withLock 0
+        if (applicable.isEmpty()) return@withLock emptyList()
         store.resolvePending(deviceKey, applicable)
-        applicable.size
+        applicable.map { it.entry.key }
+    }
+
+    /**
+     * The queue currently persisted for [deviceKey], or an empty list when it cannot be read.
+     *
+     * Read-only: the pending queue is the UI's source of truth across sessions, and listing it
+     * never decides anything.
+     */
+    suspend fun pendingEntries(
+        deviceKey: String,
+        identityStable: Boolean = true,
+    ): List<SyncPendingEntry> = mutex.withLock {
+        if (!identityStable) return@withLock emptyList()
+        val load = loadRecords(deviceKey)
+        (load as? SyncRecordsLoad.Loaded)?.ledger?.pending.orEmpty()
     }
 
     private fun confirmationAllowed(

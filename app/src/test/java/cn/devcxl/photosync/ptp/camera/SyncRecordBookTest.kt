@@ -231,7 +231,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
             enumerate(photo("IMG_0001.JPG", modifiedAt = 777)),
         )
 
-        assertEquals(0, resolved)
+        assertTrue(resolved.isEmpty())
         assertEquals(listOf(queuedEntry), requireNotNull(ledger()).pending)
         assertTrue(requireNotNull(ledger()).entries.isEmpty())
     }
@@ -244,7 +244,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val resolved = book().resolvePending(deviceKey, listOf(resolution), snapshot = null)
 
-        assertEquals(0, resolved)
+        assertTrue(resolved.isEmpty())
         assertEquals(1, requireNotNull(ledger()).pending.size)
     }
 
@@ -256,7 +256,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val resolved = book().resolvePending(deviceKey, listOf(resolution), snapshot = null)
 
-        assertEquals(1, resolved)
+        assertEquals(1, resolved.size)
         assertTrue(requireNotNull(ledger()).pending.isEmpty())
         assertEquals(listOf(SyncRecordEntryKind.MARKED_HANDLED), requireNotNull(ledger()).entries.map { it.kind })
     }
