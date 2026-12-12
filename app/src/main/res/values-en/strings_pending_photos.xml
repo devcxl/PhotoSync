@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Suspected-photo batch confirmation queue (ticket 05) -->
+    <string name="pending_photos_title">Photos to confirm</string>
+    <string name="pending_photos_back">Back</string>
+    <string name="pending_photos_count">Pending: %1$d · Selected: %2$d</string>
+    <string name="pending_photos_select_all">Select all</string>
+    <string name="pending_photos_import_selected">Import selected</string>
+    <string name="pending_photos_mark_handled">Mark handled</string>
+    <string name="pending_photos_later">Later</string>
+    <string name="pending_photos_no_delete_hint">This only decides whether to import; camera originals are never deleted.</string>
+    <string name="pending_photos_retry">Retry</string>
+    <string name="pending_photos_unavailable">The confirmation queue is unavailable. Reconnect the camera and try again.</string>
+    <string name="pending_photos_importing">Importing the selected photos…</string>
+    <string name="pending_photos_marking">Marking as handled…</string>
+    <string name="pending_photos_select_hint">Select at least one photo first.</string>
+    <string name="pending_photos_batch_failed">Some photos could not be processed and remain in the list. You can retry.</string>
+    <string name="pending_photos_item_check">Select %1$s</string>
+</resources>
