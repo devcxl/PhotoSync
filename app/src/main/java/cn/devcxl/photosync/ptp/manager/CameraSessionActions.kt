@@ -93,6 +93,8 @@ internal class CameraSessionActions(
                 return@withContext CameraDeleteResult.ReadOnly
             }
             cameraDeleteResultOf(session.deleteObject(objectHandle))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PtpException) {
             recordDeleteOutcome(handleHex, "failed", e)
             Timber.w(e, "deleteOnCamera failed for handle %s", objectHandle)

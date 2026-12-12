@@ -78,7 +78,7 @@ internal class AndroidUsbCameraGateway(
             ?: throw IllegalStateException("USB device ${deviceId.deviceName} is no longer attached")
         val camera = PtpCamera.connect(usbManager, device, ioDispatcher, diagnosticSink)
         camera.importedHandleStore = SyncDeviceHandleStore(device, ioDispatcher)
-        return PtpCameraSession(camera)
+        return PtpCameraSession(camera, deviceId)
     }
 
     override fun recordEnumeration(trigger: String) {
@@ -134,11 +134,8 @@ internal class AndroidUsbCameraGateway(
  */
 internal class PtpCameraSession(
     private val camera: PtpCamera,
+    override val deviceId: UsbPtpDeviceId,
 ) : CameraSession {
-    override val deviceId: UsbPtpDeviceId
-        get() = requireNotNull(camera.usbDevice) { "PtpCameraSession without a USB device" }
-            .toUsbPtpDeviceId()
-
     override val supportsObjectDeletion: Boolean
         get() = camera.supportsObjectDeletion
 

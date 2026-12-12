@@ -2,6 +2,8 @@ package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
 
+import kotlinx.coroutines.CompletableDeferred
+
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 
@@ -24,6 +26,9 @@ internal class ScriptedUsbCameraGateway(
 
     /** When set, the next session lookups throw at the connect handshake. */
     var openFailure: Exception? = null
+
+    /** When set, `openSession` suspends here so a test can drive a concurrent action. */
+    var openSessionGate: CompletableDeferred<Unit>? = null
 
     /** Configures the session the next successful `openSession` returns. */
     var configureSession: (ScriptedCameraSession) -> Unit = {}
@@ -65,9 +70,10 @@ internal class ScriptedUsbCameraGateway(
     override suspend fun openSession(deviceId: UsbPtpDeviceId): CameraSession {
         openAttempts += 1
         openFailure?.let { throw it }
-        val openSession = sessions.firstOrNull { !it.closed }
-        if (openSession != null) {
-            throw IllegalStateException("a session is already open (${openSession.deviceId})")
+        openSessionGate?.await()
+        val alreadyOpen = sessions.firstOrNull { it.opened && !it.closed }
+        if (alreadyOpen != null) {
+            throw IllegalStateException("a session is already open (${alreadyOpen.deviceId})")
         }
         val session = ScriptedCameraSession(deviceId).also(configureSession)
         sessions += session
@@ -93,34 +99,59 @@ internal class ScriptedCameraSession(
     var openFailure: Exception? = null
     var closeFailure: Exception? = null
 
+    /** When set, [open] suspends here; lets a test unplug while the handshake is in flight. */
+    var openGate: CompletableDeferred<Unit>? = null
+
+    /** When set, [close] suspends here after the session is marked released. */
+    var closeGate: CompletableDeferred<Unit>? = null
+
     /** Body run by [runSync]; throwing reports an untrustworthy session. */
     var syncBody: suspend (CameraSyncEnvironment) -> Unit = {}
 
     var openCalls = 0
     var closeCalls = 0
+    var opened = false
     var closed = false
     var syncCalls = 0
+
+    var remoteCaptureResult: Boolean = false
+    var remoteCaptureCalls = 0
+    var objectSnapshotResult: CameraObjectSnapshot? = null
+    var storageAcceptsWritesResult: Boolean = true
+    var deleteResponse: Int = 0
+    var deleteFailure: Exception? = null
+    var deleteCalls = 0
 
     lateinit var syncEnvironment: CameraSyncEnvironment
 
     override suspend fun open() {
         openCalls += 1
+        openGate?.await()
         openFailure?.let { throw it }
+        opened = true
     }
 
     override suspend fun close() {
         closeCalls += 1
         closed = true
+        closeGate?.await()
         closeFailure?.let { throw it }
     }
 
-    override suspend fun remoteCapture(): Boolean = false
+    override suspend fun remoteCapture(): Boolean {
+        remoteCaptureCalls += 1
+        return remoteCaptureResult
+    }
 
-    override suspend fun objectSnapshot(handle: Int): CameraObjectSnapshot? = null
+    override suspend fun objectSnapshot(handle: Int): CameraObjectSnapshot? = objectSnapshotResult
 
-    override suspend fun storageAcceptsWrites(storageId: Int): Boolean = true
+    override suspend fun storageAcceptsWrites(storageId: Int): Boolean = storageAcceptsWritesResult
 
-    override suspend fun deleteObject(handle: Int): Int = 0
+    override suspend fun deleteObject(handle: Int): Int {
+        deleteCalls += 1
+        deleteFailure?.let { throw it }
+        return deleteResponse
+    }
 
     override suspend fun runSync(environment: CameraSyncEnvironment) {
         syncCalls += 1

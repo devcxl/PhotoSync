@@ -2,13 +2,17 @@ package cn.devcxl.photosync.ptp.manager
 
 import java.io.File
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
+import cn.devcxl.photosync.ptp.protocol.PtpStatus
 import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
 
 /**
@@ -329,5 +333,224 @@ class UsbPtpConnectionControllerTest {
 
         assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
         assertEquals(1, gateway.openCount)
+    }
+
+    @Test
+    fun shouldOpenOneSession_whenSameDeviceIsConnectedConcurrently() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val openGate = CompletableDeferred<Unit>()
+        gateway.openSessionGate = openGate
+        val controller = controller(gateway)
+
+        controller.connectToAvailableCamera()
+        assertEquals(UsbPtpConnectionState.Connecting(camera), controller.connectionState.value)
+
+        // A second tap arrives while the first handshake is suspended.
+        controller.connectToAvailableCamera()
+        assertEquals(1, gateway.openAttempts)
+
+        openGate.complete(Unit)
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+        assertEquals(1, gateway.openCount)
+    }
+
+    @Test
+    fun shouldDisconnectWithoutOpening_whenUnpluggedWhileWaitingForPermission() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.attach(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+
+        gateway.detach(camera)
+        controller.onCameraDetached(camera)
+
+        val state = controller.connectionState.value as UsbPtpConnectionState.Disconnected
+        assertEquals("usb_detached", state.reason)
+        assertEquals(0, gateway.openCount)
+    }
+
+    @Test
+    fun shouldIgnoreLatePermissionResult_whenUnpluggedWhileWaiting() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.attach(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+        gateway.detach(camera)
+        controller.onCameraDetached(camera)
+
+        // The dialog result lands after the user already pulled the cable.
+        controller.onUsbPermissionResult()
+
+        val state = controller.connectionState.value as UsbPtpConnectionState.Disconnected
+        assertEquals("usb_detached", state.reason)
+        assertEquals(0, gateway.openCount)
+    }
+
+    @Test
+    fun shouldCloseLateSession_whenUnpluggedWhileHandshakeIsInFlight() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val openGate = CompletableDeferred<Unit>()
+        gateway.configureSession = { session -> session.openGate = openGate }
+        val controller = controller(gateway)
+
+        controller.connectToAvailableCamera()
+        assertEquals(1, gateway.openCount)
+        assertTrue(controller.connectionState.value is UsbPtpConnectionState.Connecting)
+
+        gateway.detach(camera)
+        controller.onCameraDetached(camera)
+        assertEquals(
+            UsbPtpConnectionState.Disconnected(camera, "usb_detached"),
+            controller.connectionState.value,
+        )
+
+        // The handshake that was already in flight now completes.
+        openGate.complete(Unit)
+
+        assertEquals(
+            UsbPtpConnectionState.Disconnected(camera, "usb_detached"),
+            controller.connectionState.value,
+        )
+        assertEquals(1, gateway.lastSession.closeCalls)
+        assertTrue(gateway.lastSession.closed)
+        assertEquals(1, gateway.openAttempts)
+    }
+
+    @Test
+    fun shouldStayConnected_whenAnUnrelatedDeviceIsUnplugged() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+
+        controller.onCameraDetached(otherCamera)
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+        assertEquals(0, gateway.lastSession.closeCalls)
+        assertEquals(1, gateway.openCount)
+    }
+
+    @Test
+    fun shouldKeepNewSession_whenOldSyncFailureFinishesClosing() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        gateway.grant(otherCamera)
+        val closeGate = CompletableDeferred<Unit>()
+        gateway.configureSession = { session ->
+            session.closeGate = closeGate
+            session.syncBody = { throw IllegalStateException("link lost") }
+        }
+        val controller = controller(gateway)
+
+        // The first session's loop fails and its teardown is suspended inside close().
+        controller.connectToAvailableCamera()
+        val failing = gateway.lastSession
+        assertTrue(controller.connectionState.value is UsbPtpConnectionState.Disconnecting)
+
+        // The user reconnects while that teardown is still in flight.
+        gateway.detach(camera)
+        gateway.configureSession = {}
+        controller.connectToAvailableCamera()
+        val replacement = gateway.lastSession
+        assertEquals(UsbPtpConnectionState.Connected(otherCamera), controller.connectionState.value)
+
+        closeGate.complete(Unit)
+
+        assertEquals(UsbPtpConnectionState.Connected(otherCamera), controller.connectionState.value)
+        assertEquals(1, failing.closeCalls)
+        assertEquals(0, replacement.closeCalls)
+        assertFalse(replacement.closed)
+        assertEquals(2, gateway.openCount)
+    }
+
+    @Test
+    fun shouldCloseLateSession_whenReconnectedSameDeviceBeforeOldHandshakeFinishes() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val oldOpenGate = CompletableDeferred<Unit>()
+        gateway.configureSession = { session -> session.openGate = oldOpenGate }
+        val controller = controller(gateway)
+
+        controller.connectToAvailableCamera()
+        val oldSession = gateway.lastSession
+
+        // Unplug, then reconnect the same device while the old handshake is still suspended.
+        gateway.detach(camera)
+        controller.onCameraDetached(camera)
+        gateway.grant(camera)
+        gateway.configureSession = {}
+        controller.connectToAvailableCamera()
+        val newSession = gateway.lastSession
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+
+        // The superseded handshake now completes; it must not replace the live session.
+        oldOpenGate.complete(Unit)
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
+        assertEquals(1, oldSession.closeCalls)
+        assertEquals(0, newSession.closeCalls)
+        assertFalse(newSession.closed)
+        assertEquals(2, gateway.openCount)
+    }
+
+    @Test
+    fun shouldForwardDeleteToTheConnectedSession_whenConnected() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+        val session = gateway.lastSession
+        session.objectSnapshotResult = CameraObjectSnapshot(
+            storageId = 1,
+            isFolder = false,
+            isProtected = false,
+        )
+        session.storageAcceptsWritesResult = true
+        session.deleteResponse = PtpStatus.OK
+
+        val result = runBlocking { controller.deleteOnCamera(42) }
+
+        assertEquals(CameraDeleteResult.Deleted, result)
+        assertEquals(1, session.deleteCalls)
+    }
+
+    @Test
+    fun shouldRethrowCancellation_whenDeleteIsCancelled() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+        gateway.lastSession.objectSnapshotResult = CameraObjectSnapshot(
+            storageId = 1,
+            isFolder = false,
+            isProtected = false,
+        )
+        gateway.lastSession.deleteFailure = CancellationException("cancelled")
+
+        val thrown = runCatching {
+            runBlocking { controller.deleteOnCamera(42) }
+        }.exceptionOrNull()
+
+        // A generic catch-all in the delete path would have turned this into Failed(...).
+        assertTrue(thrown is CancellationException)
+    }
+
+    @Test
+    fun shouldForwardRemoteCaptureToSession_whenSupported() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+        val session = gateway.lastSession
+        session.supportsRemoteCapture = true
+        session.remoteCaptureResult = true
+
+        val captured = runBlocking { controller.remoteCapture() }
+
+        assertTrue(captured)
+        assertEquals(1, session.remoteCaptureCalls)
     }
 }

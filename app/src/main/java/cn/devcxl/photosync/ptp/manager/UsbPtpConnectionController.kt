@@ -39,6 +39,11 @@ import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
  *
  * The camera stack itself sits behind [UsbCameraGateway] / [CameraSession], so the same
  * state machine drives the production PTP stack and a scripted stand-in in tests.
+ *
+ * Concurrency: every connect attempt claims an [epoch] under [stateMutex] before it opens
+ * anything. A detach, teardown, or newer claim bumps the epoch, so an attempt that resumes
+ * after suspension (USB handshake, permission dialog) can no longer install its session or
+ * publish over the current one. No lock is held across those suspending calls.
  */
 class UsbPtpConnectionController internal constructor(
     private val gateway: UsbCameraGateway,
@@ -53,7 +58,11 @@ class UsbPtpConnectionController internal constructor(
     private var currentSession: CameraSession? = null
     private var currentDeviceId: UsbPtpDeviceId? = null
     private var pendingPermissionDeviceId: UsbPtpDeviceId? = null
+    private var pendingPermissionAttempt = 0L
     private var syncJob: Job? = null
+
+    /** Ownership generation; guarded by [stateMutex]. Bumped by every claim and teardown. */
+    private var epoch = 0L
 
     @Volatile
     private var transferListener: FileTransferListener? = null
@@ -94,6 +103,7 @@ class UsbPtpConnectionController internal constructor(
         diagnosticSink = diagnosticSink,
     )
 
+    /** Current connection state, rendered by the UI without polling. */
     val connectionState: StateFlow<UsbPtpConnectionState> = _connectionState.asStateFlow()
 
     /**
@@ -120,6 +130,13 @@ class UsbPtpConnectionController internal constructor(
         diagnosticSink = diagnosticSink,
     )
 
+    /** Runs the import loop and reports failures back through [releaseAfterSyncFailure]. */
+    private val syncLoop = CameraSyncLoop(
+        diagnosticSink = diagnosticSink,
+        isCurrentOwner = ::isCurrentOwner,
+        onFailed = ::releaseAfterSyncFailure,
+    )
+
     /**
      * Re-reads the attached cameras. Never connects.
      */
@@ -142,6 +159,12 @@ class UsbPtpConnectionController internal constructor(
         }
     }
 
+    /**
+     * Handles a USB detach broadcast.
+     *
+     * Detaching the managed device, or one whose permission request is still pending, ends
+     * that claim. Detaching an unrelated device changes nothing.
+     */
     fun onUsbDetached(device: UsbDevice?) {
         scope.launch {
             handleDetached(device?.toUsbPtpDeviceId())
@@ -169,7 +192,7 @@ class UsbPtpConnectionController internal constructor(
             }
         }
         if (shouldDisconnect != null) {
-            disconnectInternal("usb_detached", shouldDisconnect)
+            disconnectInternal("usb_detached", shouldDisconnect, expectedDevice = shouldDisconnect)
         }
         _availableCameras.value = gateway.attachedCameras()
     }
@@ -185,37 +208,38 @@ class UsbPtpConnectionController internal constructor(
      *
      * Instead the device tracked when the permission was requested is re-resolved, and the
      * gateway decides permission from the OS. That is also immune to a forged broadcast.
+     * A result that arrives after the request was superseded or unplugged is ignored rather
+     * than opening a session the user no longer asked for.
      */
     fun onUsbPermissionResult() {
         scope.launch {
-            val pendingDeviceId = stateMutex.withLock { pendingPermissionDeviceId }
-            if (pendingDeviceId == null) {
+            val pending = stateMutex.withLock {
+                val deviceId = pendingPermissionDeviceId ?: return@withLock null
+                PendingPermission(deviceId = deviceId, attempt = pendingPermissionAttempt)
+            }
+            if (pending == null) {
                 Timber.w("USB permission result without a pending request, ignoring")
                 return@launch
             }
-            when (gateway.permissionFor(pendingDeviceId)) {
-                UsbPermission.Missing -> {
-                    stateMutex.withLock { pendingPermissionDeviceId = null }
-                    gateway.recordPermissionResult("missing_device", pendingDeviceId)
-                    publishConnectionState(
-                        UsbPtpConnectionState.Error(pendingDeviceId, "permission_missing_device")
-                    )
-                }
-                UsbPermission.Denied -> {
-                    stateMutex.withLock { pendingPermissionDeviceId = null }
-                    gateway.recordPermissionResult("denied", pendingDeviceId)
-                    publishConnectionState(
-                        UsbPtpConnectionState.Error(pendingDeviceId, "permission_denied")
-                    )
-                }
+            when (gateway.permissionFor(pending.deviceId)) {
+                UsbPermission.Missing ->
+                    failPendingPermission(pending, "permission_missing_device", "missing_device")
+                UsbPermission.Denied ->
+                    failPendingPermission(pending, "permission_denied", "denied")
                 UsbPermission.Granted -> {
-                    gateway.recordPermissionResult("granted", pendingDeviceId)
-                    connectInternal(pendingDeviceId)
+                    val claim = claimConnection(
+                        deviceId = pending.deviceId,
+                        requirePending = pending,
+                    ) ?: return@launch
+                    gateway.recordPermissionResult("granted", pending.deviceId)
+                    dismissPrevious(claim)
+                    establishSession(claim)
                 }
             }
         }
     }
 
+    /** Ends the current session explicitly; the camera is released so it can shoot again. */
     fun disconnect(reason: String = "manual_disconnect") {
         scope.launch {
             disconnectInternal(reason, null)
@@ -234,75 +258,162 @@ class UsbPtpConnectionController internal constructor(
     /** Deletes one photo from the camera; see [CameraSessionActions.deleteOnCamera]. */
     suspend fun deleteOnCamera(objectHandle: Int): CameraDeleteResult = actions.deleteOnCamera(objectHandle)
 
+    /** Sets where imported photos are written; resolved per import, so it may change mid-session. */
     fun setFileDownloadPath(path: String?) {
         fileDownloadPath = path
     }
 
+    /** Replaces the progress listener; null stops delivery. */
     fun setFileTransferListener(listener: FileTransferListener?) {
         transferListener = listener
     }
 
+    /** Replaces the completion listener; null stops delivery. */
     fun setFileDownloadedListener(listener: FileDownloadedListener?) {
         downloadedListener = listener
     }
 
-    private suspend fun tryStartConnection(deviceId: UsbPtpDeviceId): Boolean {
-        val shouldSkip = stateMutex.withLock {
+    private suspend fun tryStartConnection(deviceId: UsbPtpDeviceId) {
+        val permission = stateMutex.withLock {
             val trackedDevice = currentDeviceId ?: pendingPermissionDeviceId
-            shouldSkipConnect(_connectionState.value, trackedDevice, deviceId)
+            if (shouldSkipConnect(_connectionState.value, trackedDevice, deviceId)) {
+                return
+            }
+            gateway.permissionFor(deviceId)
         }
-        if (shouldSkip) {
-            Timber.i("USB device already managed, skipping reconnect: %s", deviceId.deviceName)
-            return true
-        }
-        if (gateway.permissionFor(deviceId) != UsbPermission.Granted) {
+        if (permission != UsbPermission.Granted) {
             requestPermission(deviceId)
-            return false
+            return
         }
-        return connectInternal(deviceId)
+        val claim = claimConnection(deviceId, requirePending = null) ?: return
+        dismissPrevious(claim)
+        establishSession(claim)
     }
 
     private suspend fun requestPermission(deviceId: UsbPtpDeviceId) {
-        stateMutex.withLock {
+        val accepted = stateMutex.withLock {
+            val trackedDevice = currentDeviceId ?: pendingPermissionDeviceId
+            if (shouldSkipConnect(_connectionState.value, trackedDevice, deviceId)) {
+                return
+            }
             pendingPermissionDeviceId = deviceId
+            pendingPermissionAttempt += 1
             publishConnectionState(UsbPtpConnectionState.PermissionRequested(deviceId))
+            true
         }
-        gateway.requestPermission(deviceId)
+        if (accepted) {
+            gateway.requestPermission(deviceId)
+        }
     }
 
-    private suspend fun connectInternal(deviceId: UsbPtpDeviceId): Boolean {
-        disconnectInternal("reconnect_before_connect", deviceId, resetStateAfterDisconnect = false)
-        diagnosticSink.nextSessionTag()
-        gateway.recordEnumeration("connect_start")
-        stateMutex.withLock {
+    /**
+     * Takes ownership for one connect attempt.
+     *
+     * Runs entirely under [stateMutex] and does no suspending work: it either rejects the
+     * attempt or returns the claim plus the session/job it displaced (closed by the caller,
+     * outside the lock). [requirePending] makes a permission result apply only to the exact
+     * request it answers.
+     */
+    private suspend fun claimConnection(
+        deviceId: UsbPtpDeviceId,
+        requirePending: PendingPermission?,
+    ): ConnectionClaim? = stateMutex.withLock {
+            if (requirePending != null) {
+                if (pendingPermissionDeviceId != requirePending.deviceId ||
+                    pendingPermissionAttempt != requirePending.attempt
+                ) {
+                    return@withLock null
+                }
+            } else {
+                val trackedDevice = currentDeviceId ?: pendingPermissionDeviceId
+                if (shouldSkipConnect(_connectionState.value, trackedDevice, deviceId)) {
+                    return@withLock null
+                }
+            }
+            val previousSession = currentSession
+            val previousJob = syncJob
+            // Stop the old loop while still holding the lock: it is not suspending work and
+            // prevents a stale failure handler from racing the new claim.
+            previousJob?.cancel()
+            currentSession = null
+            syncJob = null
             currentDeviceId = deviceId
             pendingPermissionDeviceId = null
+            connectedCameraSupportsDeletion = false
+            connectedCameraSupportsRemoteCapture = false
+            epoch += 1
+            publishConnectionState(UsbPtpConnectionState.Connecting(deviceId))
+            ConnectionClaim(
+                deviceId = deviceId,
+                epoch = epoch,
+                previousSession = previousSession,
+            )
         }
-        publishConnectionState(UsbPtpConnectionState.Connecting(deviceId))
 
+    /** Closes the session a claim displaced, outside the state lock. */
+    private suspend fun dismissPrevious(claim: ConnectionClaim) {
+        val previous = claim.previousSession ?: return
+        try {
+            previous.close()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PtpException) {
+            Timber.w(e, "Failed to close the superseded session")
+        } catch (e: Exception) {
+            Timber.w(e, "Unexpected failure closing the superseded session")
+        }
+    }
+
+    /**
+     * Opens [claim]'s session and installs it only if the claim still owns the connection.
+     *
+     * The handshake suspends; an unplug or newer claim during it bumps the epoch, so the
+     * late completion closes its own session instead of overwriting the current owner.
+     */
+    private suspend fun establishSession(claim: ConnectionClaim) {
+        diagnosticSink.nextSessionTag()
+        gateway.recordEnumeration("connect_start")
         var produced: CameraSession? = null
         val session = try {
-            val created = gateway.openSession(deviceId)
+            val created = gateway.openSession(claim.deviceId)
             produced = created
             created.open()
             created
+        } catch (e: CancellationException) {
+            runCatching { produced?.close() }
+            throw e
         } catch (e: Exception) {
             runCatching { produced?.close() }
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close the camera after connect failure") }
-            stateMutex.withLock { currentDeviceId = null }
-            diagnosticSink.record(
-                tag = "conn",
-                event = "connect_failed",
-                fields = mapOf("bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(deviceId.deviceName)),
-                error = e
-            )
-            publishConnectionState(UsbPtpConnectionState.Error(deviceId, "connect_failed", e.message))
+            val stillOwner = stateMutex.withLock {
+                if (epoch != claim.epoch) {
+                    false
+                } else {
+                    currentDeviceId = null
+                    connectedCameraSupportsDeletion = false
+                    connectedCameraSupportsRemoteCapture = false
+                    true
+                }
+            }
+            if (stillOwner) {
+                diagnosticSink.record(
+                    tag = "conn",
+                    event = "connect_failed",
+                    fields = mapOf(
+                        "bus" to diagnosticSink.sanitizer.sanitizeUsbBusName(claim.deviceId.deviceName)
+                    ),
+                    error = e
+                )
+                publishConnectionState(
+                    UsbPtpConnectionState.Error(claim.deviceId, "connect_failed", e.message)
+                )
+            }
             Timber.e(e, "connectInternal failed")
-            return false
+            return
         }
 
-        val stillTracking = stateMutex.withLock {
-            if (currentDeviceId != deviceId) {
+        val installed = stateMutex.withLock {
+            if (epoch != claim.epoch || currentDeviceId != claim.deviceId) {
                 false
             } else {
                 currentSession = session
@@ -311,16 +422,15 @@ class UsbPtpConnectionController internal constructor(
                 true
             }
         }
-        if (!stillTracking) {
+        if (!installed) {
             runCatching { session.close() }
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close superseded camera") }
-            return false
+            return
         }
         // Publish the state before the loop starts, so a listener installed on Connected
         // cannot miss the first import.
-        publishConnectionState(UsbPtpConnectionState.Connected(deviceId))
-        startSync(session)
-        return true
+        publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
+        startSync(session, claim.epoch)
     }
 
     /**
@@ -330,71 +440,79 @@ class UsbPtpConnectionController internal constructor(
      * runs in. Launching it after the state is published means a listener set from the UI
      * right after `Connected` already sees the first import.
      */
-    private fun startSync(session: CameraSession) {
-        val environment = CameraSyncEnvironment(
-            downloadDirectory = { fileDownloadPath?.let(::File) },
-            transferListener = transferProxy,
-            downloadedListener = downloadedProxy,
+    private fun startSync(session: CameraSession, claimedEpoch: Long) {
+        syncJob = syncLoop.launch(
+            scope = scope,
+            session = session,
+            claimedEpoch = claimedEpoch,
+            environment = CameraSyncEnvironment(
+                downloadDirectory = { fileDownloadPath?.let(::File) },
+                transferListener = transferProxy,
+                downloadedListener = downloadedProxy,
+            ),
         )
-        syncJob = scope.launch {
-            // The camera may have been disconnected between publishing Connected and this
-            // job starting; running the loop then would fight the teardown.
-            if (stateMutex.withLock { currentSession } !== session) {
-                Timber.d("Sync loop skipped, camera was released before it started")
-                return@launch
-            }
-            var failure: Exception? = null
-            try {
-                session.runSync(environment)
-            } catch (e: CancellationException) {
-                Timber.d("Sync loop cancelled")
-                throw e
-            } catch (e: Exception) {
-                failure = e
-                Timber.e(e, "Sync loop stopped on an unexpected failure")
-            }
-            // The session is over either way: a loop that died leaves a camera that looks
-            // connected but will never import anything, which is worse than saying so.
-            failure?.let {
-                diagnosticSink.record(
-                    tag = "sync",
-                    event = "sync_loop_failed",
-                    fields = mapOf("device" to session.deviceId.deviceName),
-                    error = it
-                )
-                releaseAfterSyncFailure(session, it)
-            }
-        }
     }
+
+    private suspend fun isCurrentOwner(session: CameraSession, claimedEpoch: Long): Boolean =
+        stateMutex.withLock { currentSession === session && epoch == claimedEpoch }
 
     /**
      * Tears the session down after [session]'s sync loop failed.
      *
      * Runs from the loop's own coroutine, so it must not cancel the job it is running in:
-     * the cancellation would abort the USB teardown itself.
+     * the cancellation would abort the USB teardown itself. The failure is acted on only
+     * while [session] is still the owner; a teardown already in flight when a newer claim
+     * installs another session does not publish over it.
      *
      * A camera that is simply in a mode without storage (Sony PC Remote) is reported as a
      * mode mismatch instead of a generic sync failure: reconnecting cannot fix it, and the
      * UI needs to tell the user which mode switch is required.
      */
-    private suspend fun releaseAfterSyncFailure(session: CameraSession, failure: Exception) {
+    private suspend fun releaseAfterSyncFailure(
+        session: CameraSession,
+        claimedEpoch: Long,
+        failure: Exception,
+    ) {
         val storageUnavailable = failure as? PtpStorageUnavailableException
         disconnectInternal(
             reason = if (storageUnavailable != null) "camera_storage_unavailable" else "sync_failed",
             targetDeviceId = session.deviceId,
             cancelSync = false,
             errorDetail = storageUnavailable?.message,
+            expectedSession = session,
+            expectedEpoch = claimedEpoch,
         )
     }
 
+    /**
+     * Ends the owned session.
+     *
+     * [expectedSession]/[expectedEpoch]/[expectedDevice] let a caller act only if the state
+     * it read is still current, so a late detach or a stale sync failure cannot tear down a
+     * newer session. The terminal state is published only while the teardown still owns the
+     * epoch, so a reconnect that happens while the old session is closing keeps its state.
+     */
     private suspend fun disconnectInternal(
         reason: String,
         targetDeviceId: UsbPtpDeviceId?,
         resetStateAfterDisconnect: Boolean = true,
         cancelSync: Boolean = true,
         errorDetail: String? = null,
+        expectedSession: CameraSession? = null,
+        expectedEpoch: Long? = null,
+        expectedDevice: UsbPtpDeviceId? = null,
     ) {
-        stateMutex.withLock {
+        val teardown: Teardown = stateMutex.withLock {
+            if (expectedSession != null &&
+                (currentSession !== expectedSession || (expectedEpoch != null && epoch != expectedEpoch))
+            ) {
+                return
+            }
+            if (expectedDevice != null &&
+                currentDeviceId != expectedDevice && pendingPermissionDeviceId != expectedDevice
+            ) {
+                return
+            }
             if (currentSession == null && currentDeviceId == null && pendingPermissionDeviceId == null) {
                 connectedCameraSupportsDeletion = false
                 connectedCameraSupportsRemoteCapture = false
@@ -403,14 +521,9 @@ class UsbPtpConnectionController internal constructor(
                 }
                 return
             }
-        }
-        val sessionToClose: CameraSession?
-        val jobToCancel: Job?
-        val deviceToDisconnect: UsbPtpDeviceId?
-        stateMutex.withLock {
-            deviceToDisconnect = targetDeviceId ?: currentDeviceId ?: pendingPermissionDeviceId
-            sessionToClose = currentSession
-            jobToCancel = syncJob
+            val deviceToDisconnect = targetDeviceId ?: currentDeviceId ?: pendingPermissionDeviceId
+            val sessionToClose = currentSession
+            val jobToCancel = syncJob
             if (deviceToDisconnect != null) {
                 publishConnectionState(UsbPtpConnectionState.Disconnecting(deviceToDisconnect, reason))
             }
@@ -420,13 +533,22 @@ class UsbPtpConnectionController internal constructor(
             syncJob = null
             connectedCameraSupportsDeletion = false
             connectedCameraSupportsRemoteCapture = false
+            epoch += 1
+            Teardown(
+                device = deviceToDisconnect,
+                session = sessionToClose,
+                job = jobToCancel,
+                epoch = epoch,
+            )
         }
 
         if (cancelSync) {
-            jobToCancel?.cancel()
+            teardown.job?.cancel()
         }
         try {
-            sessionToClose?.close()
+            teardown.session?.close()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PtpException) {
             Timber.w(e, "disconnectInternal close failed")
         } catch (e: Exception) {
@@ -434,8 +556,31 @@ class UsbPtpConnectionController internal constructor(
         }
 
         if (resetStateAfterDisconnect) {
-            publishConnectionState(terminalState(deviceToDisconnect, reason, errorDetail))
+            val stillOwner = stateMutex.withLock { epoch == teardown.epoch }
+            if (stillOwner) {
+                publishConnectionState(terminalState(teardown.device, reason, errorDetail))
+            }
         }
+    }
+
+    private suspend fun failPendingPermission(
+        pending: PendingPermission,
+        reason: String,
+        outcome: String,
+    ) {
+        val stillPending = stateMutex.withLock {
+            if (pendingPermissionDeviceId != pending.deviceId ||
+                pendingPermissionAttempt != pending.attempt
+            ) {
+                false
+            } else {
+                pendingPermissionDeviceId = null
+                true
+            }
+        }
+        if (!stillPending) return
+        gateway.recordPermissionResult(outcome, pending.deviceId)
+        publishConnectionState(UsbPtpConnectionState.Error(pending.deviceId, reason))
     }
 
     private fun terminalState(
@@ -463,4 +608,22 @@ class UsbPtpConnectionController internal constructor(
         }
         diagnosticSink.record(tag = "conn", event = "state", fields = fields)
     }
+
+    /** The permission request a result must still match to be acted on. */
+    private data class PendingPermission(val deviceId: UsbPtpDeviceId, val attempt: Long)
+
+    /** Ownership taken by one connect attempt. */
+    private data class ConnectionClaim(
+        val deviceId: UsbPtpDeviceId,
+        val epoch: Long,
+        val previousSession: CameraSession?,
+    )
+
+    /** What a teardown detached from the controller, acted on outside the lock. */
+    private data class Teardown(
+        val device: UsbPtpDeviceId?,
+        val session: CameraSession?,
+        val job: Job?,
+        val epoch: Long,
+    )
 }
