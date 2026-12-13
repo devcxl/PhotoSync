@@ -22,6 +22,13 @@ subsampling = "3.10.0"
 mediapipe = "1.2.3"
 onnxruntime = "1.22.0"
 
+# Native sources for the debug-only libgphoto2 camera driver package. These are not Gradle
+# dependencies: gphoto2/scripts/build-gphoto-android.sh reads these pins, verifies the upstream
+# tarball checksums and cross-compiles the modules. Keep the script's checksum table in sync.
+libgphoto2 = "2.5.34"
+libusb = "1.0.30"
+libtool = "2.5.4"
+
 [libraries]
 androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "activity" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

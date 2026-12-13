@@ -34,3 +34,8 @@ local.properties
 # Kotlin incremental compilation state
 .kotlin/
 .worktrees/
+
+# libgphoto2 debug-only native build outputs (never committed)
+/gphoto2/.cache/
+/gphoto2/build/
+/gphoto2/src/main/jniLibs/

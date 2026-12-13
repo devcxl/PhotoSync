@@ -1,6 +1,9 @@
 package cn.devcxl.photosync.ptp.manager
 
 import java.util.Locale
+import java.util.ServiceConfigurationError
+import java.util.ServiceLoader
+import java.util.concurrent.atomic.AtomicBoolean
 
 import android.app.PendingIntent
 import android.content.Context
@@ -24,6 +27,53 @@ import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.diagnostics.recordUsbEnumeration
 
 /**
+ * Optional driver-catalog probe registered by build variants that bundle a camera-driver
+ * package. Debug registers an implementation; release registers nothing.
+ *
+ * Keeping this as a service seam means the production gateway needs no compile-time dependency
+ * on the driver package and a release APK cannot accidentally carry one.
+ */
+internal interface CameraDriverCatalogProbe {
+    /** Returns diagnostic fields for the bundled driver catalog; must not throw. */
+    fun inspect(context: Context): Map<String, Any?>
+}
+
+/**
+ * Loads the optional driver catalog provider through the service seam.
+ *
+ * Every expected failure becomes diagnostic data: a missing provider means the variant does not
+ * bundle drivers, and a broken provider or native library must not break camera enumeration.
+ */
+private fun discoverBundledCameraDrivers(context: Context): Map<String, Any?> {
+    val probes = ServiceLoader.load(CameraDriverCatalogProbe::class.java, context.classLoader)
+    val probe = try {
+        probes.firstOrNull()
+    } catch (error: ServiceConfigurationError) {
+        return mapOf(
+            "status" to "load_failed",
+            "detail" to "driver catalog service configuration failed: ${error.message.orEmpty()}",
+        )
+    }
+    if (probe == null) {
+        return mapOf("status" to "not_bundled")
+    }
+    return try {
+        probe.inspect(context)
+    } catch (error: LinkageError) {
+        val cause = error.cause ?: error
+        mapOf(
+            "status" to "load_failed",
+            "detail" to "driver catalog failed to link: ${cause.message ?: cause.javaClass.simpleName}",
+        )
+    } catch (error: RuntimeException) {
+        mapOf(
+            "status" to "load_failed",
+            "detail" to "driver catalog probe threw ${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+        )
+    }
+}
+
+/**
  * Production [UsbCameraGateway]: `UsbManager` for attach/permission and the current
  * `PtpCamera` stack for the session itself.
  *
@@ -34,14 +84,41 @@ internal class AndroidUsbCameraGateway(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
+    private val driverCatalogLoader: (Context) -> Map<String, Any?> = ::discoverBundledCameraDrivers,
 ) : UsbCameraGateway {
     private val appContext = context.applicationContext
     private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val driverCatalogReport: Map<String, Any?> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        driverCatalogLoader(appContext)
+    }
+    private val driverCatalogRecorded = AtomicBoolean(false)
 
-    override fun attachedCameras(): List<UsbPtpDeviceId> =
-        usbManager.deviceList.values
+    override fun attachedCameras(): List<UsbPtpDeviceId> {
+        recordDriverCatalogOnce()
+        return usbManager.deviceList.values
             .filter { isSupportedCamera(it.toUsbDeviceTraits()) }
             .map { it.toUsbPtpDeviceId() }
+    }
+
+    /**
+     * Returns the one-shot driver catalog report.
+     *
+     * The lazy value is synchronized so concurrent callers share exactly one native probe;
+     * debug builds that bundle libgphoto2 report the loaded version and driver counts, while
+     * release builds and debug builds without staged modules report a plain status.
+     */
+    internal fun inspectBundledCameraDrivers(): Map<String, Any?> = driverCatalogReport
+
+    private fun recordDriverCatalogOnce() {
+        if (!driverCatalogRecorded.compareAndSet(false, true)) {
+            return
+        }
+        diagnosticSink.record(
+            tag = "gphoto2",
+            event = "driver_catalog",
+            fields = driverCatalogReport,
+        )
+    }
 
     override fun permissionFor(deviceId: UsbPtpDeviceId): UsbPermission {
         val device = deviceFor(deviceId) ?: return UsbPermission.Missing

@@ -4,6 +4,12 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// The debug driver package is opt-in. Default unit-test/CI builds compile the probe seam but
+// package no native modules, and stale local jniLibs cannot leak into an ordinary APK.
+def gphotoDriversRequired = providers.gradleProperty("photosync.gphoto2.requireDrivers")
+        .map { it.toBoolean() }
+        .orElse(false)
+
 android {
     namespace = "cn.devcxl.photosync"
     compileSdk = 36
@@ -54,6 +60,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Device acceptance must be explicit; ordinary CI cannot mistake a skipped driver
+            // load for a pass. The same property also gates packaging the native modules.
+            buildConfigField "boolean", "GPHOTO2_DRIVERS_REQUIRED", "${gphotoDriversRequired.get()}"
+        }
         release {
             signingConfig = signingConfigs.release
             minifyEnabled = true
@@ -84,14 +95,28 @@ android {
     }
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
     testOptions {
         unitTests.includeAndroidResources = true
     }
 }
+
+// libgphoto2 loads its camera and port drivers by enumerating a real directory (libltdl uses
+// opendir). Debug/test builds therefore need the installer to extract jniLibs, while release
+// keeps the default compressed-from-APK behaviour for the existing native payload.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+}
+
 dependencies {
     implementation project(':editor')
     implementation project(':libraw')
+    // Test builds only: release deliberately has no classpath entry, no JNI libs and no
+    // driver catalog service implementation.
+    debugImplementation project(':gphoto2')
 
     implementation libs.androidx.core.ktx
     implementation libs.androidx.lifecycle.runtime.ktx
@@ -122,4 +147,25 @@ dependencies {
 }
 kotlin {
     jvmToolchain(21)
+}
+
+// Guards the release dependency direction even when a developer forgets the packaging check:
+// an accidental release dependency on :gphoto2 would put LGPL drivers into the production APK.
+tasks.register("verifyReleaseDriverIsolation") {
+    description = "Fails if the release runtime classpath contains the debug-only :gphoto2 module."
+    doLast {
+        def components = configurations.getByName("releaseRuntimeClasspath")
+                .incoming.resolutionResult.allComponents
+        def leaked = components.find { component ->
+            component.id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier &&
+                    component.id.projectPath == ":gphoto2"
+        }
+        if (leaked != null) {
+            throw new GradleException("release runtime classpath must not include project :gphoto2")
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn("verifyReleaseDriverIsolation")
 }
