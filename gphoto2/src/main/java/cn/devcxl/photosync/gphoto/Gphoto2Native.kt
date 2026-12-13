@@ -13,4 +13,13 @@ internal object Gphoto2Native {
 
     @JvmStatic
     external fun probe(camlibDirectory: String): String
+
+    @JvmStatic
+    external fun sessionOpen(fd: Int, camlibDirectory: String, homeDirectory: String): String
+
+    @JvmStatic
+    external fun sessionDescribe(): String
+
+    @JvmStatic
+    external fun sessionClose(): String
 }

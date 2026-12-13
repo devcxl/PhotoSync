@@ -239,6 +239,7 @@ build_abi() {
     "${CC}" -shared -fPIC -O2 -Wall -Wextra -Werror \
         -o "${output}/libgphoto2_driver_probe.so" \
         "${ROOT}/src/main/cpp/gphoto2_driver_probe.c" \
+        "${ROOT}/src/main/cpp/gphoto2_session.c" \
         -I"${stage}/include" -L"${stage}/lib" \
         -Wl,-soname,libgphoto2_driver_probe.so \
         -lgphoto2 -lgphoto2_port -lusb-1.0 || fail "[${abi}] JNI probe failed to compile"

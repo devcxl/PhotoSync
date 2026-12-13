@@ -157,6 +157,33 @@ libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, 1);
 > 当前分支没有真机证据：`androidTest` 只编译通过，未在设备上执行。双 ABI 的加载结论来自
 > 构建与 APK 检查，不代表已在不存在的 armv7 设备上运行过。
 
+## 真机会话验收（issue 04）
+
+显式测试构建才会启用新栈；默认 debug 与 release 继续使用旧栈：
+
+```bash
+./gradlew :app:assembleDebug -Pphotosync.gphoto2.requireDrivers=true
+```
+
+该属性同时设置 `BuildConfig.GPHOTO2_NEW_STACK`，debug 变体才注册 gphoto2 会话适配器；未传时仅保留旧栈。
+
+已实现：Android 枚举与手动授权、授权 fd 交给 `gp_port_usb_set_sys_device`、`gp_camera_init`、读型号/存储、单会话、串行 Open/Describe/Close、取消后先 `gp_camera_exit` 再关闭 `UsbDeviceConnection`。
+
+**未完成的上游限制：** libgphoto2 2.5.34 的 `external_sys_device` 在同一进程内只接受第一次 fd，且没有失效 API；`gp_camera_exit` 也不会释放 libusb claim。因此：
+
+1. 首次连接/读取/断开可实现。
+2. 同一进程内拔线重插或第二次连接必须**显式失败**（错误信息要求重启应用），不得静默复用旧 fd，也不得退回旧栈。
+3. issue 04 的“连续十次连接/断开”与“断开后再次连接拿到新会话”在未修改上游、且无真机补丁证据前**无法满足**，必须阻断放行。
+
+### 可执行的真机步骤
+
+1. 用启用参数构建并安装 debug 包；插入一台已确认真实 PTP 相机，点击连接并授予 USB 权限。
+2. 在诊断导出或 `adb logcat` 中确认 `gphoto2 session_ready`，并核对型号与存储数量；应用侧 `cameraInfo()` 应返回同一份信息。
+3. 连接期间确认相机不能拍照；点击断开后相机恢复可拍摄，应用回到断开状态。
+4. 拔线：应用必须结束会话并关闭 fd；重新插线不得自动连接，必须再次点击并重新授权。
+5. 再次连接：预期出现明确的“restart the app”阻断错误；这是当前上游 fd 缓存限制，不是静默降级。
+6. 若需验证十次开合，必须先取得上游 fd 失效/重建方案及真机证据；本轮未修改上游、未在真机执行。
+
 ## 许可与通知
 
 第三方声明、文件名映射与替换说明见仓库根目录 `THIRD_PARTY_NOTICES.md` 的

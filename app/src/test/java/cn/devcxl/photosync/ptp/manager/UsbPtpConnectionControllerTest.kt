@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -670,5 +671,36 @@ class UsbPtpConnectionControllerTest {
         // The failure outcome must be committed before the retry it triggered can connect.
         assertEquals(UsbPtpConnectionState.Connected(camera), controller.connectionState.value)
         assertEquals(1, gateway.openCount)
+    }
+
+    @Test
+    fun shouldExposeAndClearCameraInfo_whenSessionDescribesCamera() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.attach(camera)
+        val info = CameraSessionInfo(
+            model = "Canon EOS R5",
+            storages = listOf(
+                CameraStorageInfo(
+                    label = "Card A",
+                    description = "Main card",
+                    readOnly = false,
+                    capacityKb = 64_000_000,
+                    freeKb = 32_000_000,
+                )
+            )
+        )
+        gateway.configureSession = { it.describeInfo = info }
+        val controller = controller(gateway)
+
+        controller.connectToAvailableCamera()
+        gateway.grant(camera)
+        controller.onUsbPermissionResult()
+
+        assertEquals(info, controller.cameraInfo())
+        assertEquals(1, gateway.lastSession.describeCalls)
+
+        controller.disconnect()
+
+        assertNull(controller.cameraInfo())
     }
 }

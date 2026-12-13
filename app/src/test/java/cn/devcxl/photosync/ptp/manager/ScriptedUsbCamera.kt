@@ -145,6 +145,8 @@ internal class ScriptedCameraSession(
 
     var remoteCaptureResult: Boolean = false
     var remoteCaptureCalls = 0
+    var describeInfo: CameraSessionInfo? = null
+    var describeCalls = 0
     var objectSnapshotResult: CameraObjectSnapshot? = null
     var storageAcceptsWritesResult: Boolean = true
     var deleteResponse: Int = 0
@@ -179,6 +181,11 @@ internal class ScriptedCameraSession(
         importFailure?.let { throw it }
         importedKeys += key
         return importResults?.invoke(key) ?: importResult
+    }
+
+    override suspend fun describeCamera(): CameraSessionInfo? {
+        describeCalls += 1
+        return describeInfo
     }
 
     override suspend fun remoteCapture(): Boolean {

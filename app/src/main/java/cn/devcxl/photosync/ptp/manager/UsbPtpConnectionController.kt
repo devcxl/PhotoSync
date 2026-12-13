@@ -93,6 +93,10 @@ class UsbPtpConnectionController internal constructor(
     @Volatile
     private var connectedCameraSupportsRemoteCapture = false
 
+    /** Model/storage cached from the current session; null for the legacy stack. */
+    @Volatile
+    private var connectedCameraInfo: CameraSessionInfo? = null
+
     /**
      * Production entry point: binds the controller to Android USB and the current PTP stack.
      */
@@ -101,7 +105,7 @@ class UsbPtpConnectionController internal constructor(
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
     ) : this(
-        gateway = AndroidUsbCameraGateway(context.applicationContext, ioDispatcher, diagnosticSink),
+        gateway = CameraStackGatewayFactory.create(context.applicationContext, ioDispatcher, diagnosticSink),
         ioDispatcher = ioDispatcher,
         diagnosticSink = diagnosticSink,
         deviceSyncRecords = AndroidDeviceSyncRecords(context.applicationContext, ioDispatcher),
@@ -274,6 +278,9 @@ class UsbPtpConnectionController internal constructor(
     /** Whether the connected camera can be triggered from the host. */
     fun canRemoteCapture(): Boolean = connectedCameraSupportsRemoteCapture
 
+    /** Model and storage read from the current session, or null for the legacy stack. */
+    internal fun cameraInfo(): CameraSessionInfo? = connectedCameraInfo
+
     /** Triggers one host-side still capture; see [CameraSessionActions.remoteCapture]. */
     suspend fun remoteCapture(): Boolean = actions.remoteCapture()
 
@@ -385,6 +392,7 @@ class UsbPtpConnectionController internal constructor(
             pendingPermissionDeviceId = null
             connectedCameraSupportsDeletion = false
             connectedCameraSupportsRemoteCapture = false
+            connectedCameraInfo = null
             epoch += 1
             publishConnectionState(UsbPtpConnectionState.Connecting(deviceId))
             ConnectionClaim(
@@ -421,10 +429,12 @@ class UsbPtpConnectionController internal constructor(
         diagnosticSink.nextSessionTag()
         gateway.recordEnumeration("connect_start")
         var produced: CameraSession? = null
+        var sessionInfo: CameraSessionInfo? = null
         val session = try {
             val created = gateway.openSession(claim.deviceId)
             produced = created
             created.open()
+            sessionInfo = created.describeCamera()
             created
         } catch (e: CancellationException) {
             runCatching { produced?.close() }
@@ -439,6 +449,7 @@ class UsbPtpConnectionController internal constructor(
                     currentDeviceId = null
                     connectedCameraSupportsDeletion = false
                     connectedCameraSupportsRemoteCapture = false
+                    connectedCameraInfo = null
                     // Commit the failure state under the same lock as the ownership check:
                     // otherwise a detach/reconnect can land between them and be overwritten.
                     publishConnectionState(
@@ -468,6 +479,7 @@ class UsbPtpConnectionController internal constructor(
                 currentSession = session
                 connectedCameraSupportsDeletion = session.supportsObjectDeletion
                 connectedCameraSupportsRemoteCapture = session.supportsRemoteCapture
+                connectedCameraInfo = sessionInfo
                 // Publish Connected and register the loop in the same commit as the install,
                 // so a detach cannot slip in between and then be overwritten by Connected.
                 publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
@@ -642,6 +654,7 @@ class UsbPtpConnectionController internal constructor(
             if (currentSession == null && currentDeviceId == null && pendingPermissionDeviceId == null) {
                 connectedCameraSupportsDeletion = false
                 connectedCameraSupportsRemoteCapture = false
+                connectedCameraInfo = null
                 if (resetStateAfterDisconnect && _connectionState.value !is UsbPtpConnectionState.Idle) {
                     publishConnectionState(terminalState(targetDeviceId, reason, errorDetail))
                 }
@@ -659,6 +672,7 @@ class UsbPtpConnectionController internal constructor(
             syncJob = null
             connectedCameraSupportsDeletion = false
             connectedCameraSupportsRemoteCapture = false
+            connectedCameraInfo = null
             epoch += 1
             Teardown(
                 device = deviceToDisconnect,

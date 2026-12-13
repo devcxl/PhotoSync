@@ -64,8 +64,10 @@ android {
             // Device acceptance must be explicit; ordinary CI cannot mistake a skipped driver
             // load for a pass. The same property also gates packaging the native modules.
             buildConfigField "boolean", "GPHOTO2_DRIVERS_REQUIRED", "${gphotoDriversRequired.get()}"
+            buildConfigField "boolean", "GPHOTO2_NEW_STACK", "${gphotoDriversRequired.get()}"
         }
         release {
+            buildConfigField "boolean", "GPHOTO2_NEW_STACK", "false"
             signingConfig = signingConfigs.release
             minifyEnabled = true
             shrinkResources = true

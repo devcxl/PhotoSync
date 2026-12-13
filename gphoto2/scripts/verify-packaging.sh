@@ -147,7 +147,9 @@ check_module() {
                 || fail "${entry} is missing usb1 entry points" ;;
         libgphoto2_driver_probe.so)
             "${nm}" -D --defined-only "${file}" | grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe' \
-                || fail "${entry} is missing the JNI probe symbol" ;;
+                || fail "${entry} is missing the JNI probe symbol"
+            "${nm}" -D --defined-only "${file}" | grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_sessionOpen' \
+                || fail "${entry} is missing the JNI session symbol" ;;
     esac
 
     aligns="$("${readelf}" -lW "${file}" | awk '$1 == "LOAD" {print $NF}' | sort -u | tr '\n' ' ')"

@@ -41,6 +41,21 @@ internal data class CameraObjectSnapshot(
     val isProtected: Boolean,
 )
 
+/** One storage the connected camera exposes to the session layer. */
+internal data class CameraStorageInfo(
+    val label: String,
+    val description: String,
+    val readOnly: Boolean,
+    val capacityKb: Long,
+    val freeKb: Long,
+)
+
+/** Model and storage information read once when a session opens. */
+internal data class CameraSessionInfo(
+    val model: String,
+    val storages: List<CameraStorageInfo>,
+)
+
 /**
  * The environment handed to a session's sync loop.
  *
@@ -75,6 +90,15 @@ internal interface CameraSession {
 
     suspend fun open()
     suspend fun close()
+
+    /**
+     * Reads the connected camera's model and storages once.
+     *
+     * The legacy stack returns null without making an extra camera call; the gphoto2
+     * session implements it from the descriptor it already refreshed during [open].
+     */
+    suspend fun describeCamera(): CameraSessionInfo? = null
+
     suspend fun remoteCapture(): Boolean
     suspend fun objectSnapshot(handle: Int): CameraObjectSnapshot?
     suspend fun storageAcceptsWrites(storageId: Int): Boolean
