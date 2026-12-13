@@ -11,6 +11,7 @@
 #include <gphoto2/gphoto2.h>
 #include <gphoto2/gphoto2-port-info-list.h>
 #include <gphoto2/gphoto2-version.h>
+#include <libusb-1.0/libusb.h>
 
 #include <dlfcn.h>
 #include <stdarg.h>
@@ -121,6 +122,25 @@ static void append_error(text_buffer *output, int code, const char *reason)
 }
 
 /*
+ * Android app UIDs cannot scan /dev/bus/usb, so libusb's default discovery fails with
+ * LIBUSB_ERROR_IO before the usb1 iolib can register even its generic port. Disable discovery
+ * through libusb's official default-option API; the real camera session supplies a device fd
+ * later. A failure here stays fatal instead of being converted into an empty port list.
+ */
+static int disable_usb_device_discovery(text_buffer *output)
+{
+    int result = libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, 1);
+    if (result != LIBUSB_SUCCESS) {
+        char message[256];
+        snprintf(message, sizeof(message), "libusb no-device-discovery option failed: %s",
+                 libusb_error_name(result));
+        append_error(output, GP_ERROR, message);
+        return 0;
+    }
+    return 1;
+}
+
+/*
  * gp_port_info_list_load() returning zero ports is legitimate when no camera is attached.
  * It is not evidence that usb1 loaded, so load the approved module directly and require the
  * USB port type. This keeps a successful-but-empty port list from masking a broken iolib.
@@ -220,6 +240,10 @@ Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe(JNIEnv *env, jclass clazz, j
         append_error(&output, GP_ERROR, "library version is unavailable");
         goto done;
     }
+    if (!disable_usb_device_discovery(&output)) {
+        goto done;
+    }
+
     result = gp_port_info_list_new(&ports);
     if (result < GP_OK) {
         append_error(&output, result, gp_result_as_string(result));
@@ -255,6 +279,7 @@ Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe(JNIEnv *env, jclass clazz, j
     }
     buffer_append(&output, "port_count=%d\n", port_count);
     buffer_append(&output, "iolib_loaded=usb1\n");
+    buffer_append(&output, "usb_discovery=disabled\n");
 
 done:
     if (ports != NULL) {

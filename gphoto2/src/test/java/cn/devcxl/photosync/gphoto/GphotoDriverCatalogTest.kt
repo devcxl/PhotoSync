@@ -45,6 +45,7 @@ class GphotoDriverCatalogTest {
         assertEquals(3, report.cameraDriverCount)
         assertEquals(1, report.portDriverCount)
         assertTrue(report.iolibLoaded)
+        assertTrue(report.usbDiscoveryDisabled)
         assertEquals(listOf("Canon EOS R5", "Nikon Z 6", "Sony PC Remote"), report.cameraModels)
         assertEquals(listOf(GphotoDriverCatalog.CAMLIB_MODULE), report.camlibModules)
         assertEquals(listOf(GphotoDriverCatalog.IOLIB_MODULE), report.iolibModules)
@@ -164,6 +165,30 @@ class GphotoDriverCatalogTest {
     }
 
     @Test
+    fun shouldReportLoadFailed_whenUsbDeviceDiscoveryWasNotDisabled() {
+        val directory = stagedDirectory()
+
+        val report = GphotoDriverCatalog.probeDirectory(directory.absolutePath) {
+            okResponse(usbDiscovery = null)
+        }
+
+        assertEquals(DriverCatalogReport.Status.LOAD_FAILED, report.status)
+        assertFalse(report.usbDiscoveryDisabled)
+    }
+
+    @Test
+    fun shouldReportLoadFailed_whenUsbDeviceDiscoveryIsExplicitlyEnabled() {
+        val directory = stagedDirectory()
+
+        val report = GphotoDriverCatalog.probeDirectory(directory.absolutePath) {
+            okResponse(usbDiscovery = "enabled")
+        }
+
+        assertEquals(DriverCatalogReport.Status.LOAD_FAILED, report.status)
+        assertFalse(report.usbDiscoveryDisabled)
+    }
+
+    @Test
     fun shouldReportLoadFailed_whenUsb1WasNotIndependentlyLoaded() {
         val directory = stagedDirectory()
 
@@ -259,6 +284,7 @@ class GphotoDriverCatalogTest {
         version: String? = "2.5.34",
         portCount: Int = 0,
         iolibLoaded: String? = "usb1",
+        usbDiscovery: String? = "disabled",
         includePortCount: Boolean = true,
     ): String = buildString {
         appendLine("OK")
@@ -269,6 +295,7 @@ class GphotoDriverCatalogTest {
             appendLine("port_count=$portCount")
         }
         iolibLoaded?.let { appendLine("iolib_loaded=$it") }
+        usbDiscovery?.let { appendLine("usb_discovery=$it") }
     }
 
     private fun stagedDirectory(

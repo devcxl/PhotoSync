@@ -64,6 +64,10 @@ class GphotoDriverCatalogDeviceTest {
         // The independent usb1 dlopen check, not the port count, proves the iolib loaded.
         assertTrue("port count must not be negative", report.portDriverCount >= 0)
         assertTrue("usb1 module must be independently loadable", report.iolibLoaded)
+        assertTrue(
+            "libusb device discovery must be disabled for the no-device Android probe",
+            report.usbDiscoveryDisabled,
+        )
 
         val abi = Build.SUPPORTED_ABIS.firstOrNull()
         assertTrue(

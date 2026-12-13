@@ -96,6 +96,17 @@ IOLIBS=<nativeLibraryDir>       IOLIBS_PREFIX=libgphoto2_iolib_
 
 因此同一个扁平目录里其他 `.so`（LibRaw、`libc++_shared` 等）不会被当作驱动加载。
 
+Android 应用 UID 不能扫描 `/dev/bus/usb`，libusb 默认设备发现会返回
+`LIBUSB_ERROR_IO`，导致 `usb1` 在端口枚举时连通用端口都注册不了。探针在调用
+`gp_port_info_list_load` 前通过官方默认选项 API 关闭设备发现：
+
+```c
+libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, 1);
+```
+
+这不是吞掉 `GP_ERROR_LIBRARY`：端口枚举仍必须成功，任何其他失败继续按
+`LOAD_FAILED` 上报。真实相机会话仍由 `gp_port_usb_set_sys_device(fd)` 提供设备 fd。
+
 ## 单独重编并替换
 
 每个模块都是 APK 里的独立文件，两个 ABI 各自一份。替换某个驱动不需要重编应用代码：

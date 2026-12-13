@@ -16,6 +16,9 @@ data class DriverCatalogReport(
     val iolibModules: List<String> = emptyList(),
     /** True only after the native probe independently loaded the approved usb1 iolib. */
     val iolibLoaded: Boolean = false,
+
+    /** True only after the native probe disabled libusb device discovery for the no-device case. */
+    val usbDiscoveryDisabled: Boolean = false,
     val detail: String? = null,
 ) {
     enum class Status(val wireName: String) {

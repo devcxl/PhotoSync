@@ -241,7 +241,7 @@ build_abi() {
         "${ROOT}/src/main/cpp/gphoto2_driver_probe.c" \
         -I"${stage}/include" -L"${stage}/lib" \
         -Wl,-soname,libgphoto2_driver_probe.so \
-        -lgphoto2 -lgphoto2_port || fail "[${abi}] JNI probe failed to compile"
+        -lgphoto2 -lgphoto2_port -lusb-1.0 || fail "[${abi}] JNI probe failed to compile"
 
     install_module "${stage}/lib/libgphoto2.so" "${output}/libgphoto2.so" "libgphoto2.so"
     install_module "${stage}/lib/libgphoto2_port.so" "${output}/libgphoto2_port.so" "libgphoto2_port.so"

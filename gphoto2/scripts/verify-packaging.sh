@@ -92,7 +92,7 @@ expected_needed() {
         libltdl.so|libusb-1.0.so) printf '%s' "libc.so libdl.so" ;;
         libgphoto2_camlib_ptp2.so) printf '%s' "libc.so libdl.so libgphoto2.so libgphoto2_port.so libltdl.so libm.so" ;;
         libgphoto2_iolib_usb1.so) printf '%s' "libc.so libdl.so libgphoto2_port.so libltdl.so libusb-1.0.so" ;;
-        libgphoto2_driver_probe.so) printf '%s' "libc.so libdl.so libgphoto2.so libgphoto2_port.so" ;;
+        libgphoto2_driver_probe.so) printf '%s' "libc.so libdl.so libgphoto2.so libgphoto2_port.so libusb-1.0.so" ;;
         *) fail "no expected dependency set for $1" ;;
     esac
 }

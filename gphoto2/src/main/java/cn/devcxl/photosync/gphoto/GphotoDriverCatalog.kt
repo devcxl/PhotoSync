@@ -141,6 +141,9 @@ object GphotoDriverCatalog {
         if (fields.singleValue("iolib_loaded") != "usb1") {
             return failure("native probe did not independently load the usb1 port driver")
         }
+        if (fields.singleValue("usb_discovery") != "disabled") {
+            return failure("native probe did not disable libusb device discovery")
+        }
 
         val models = fields.filter { it.first == "model" }.map { it.second }
         if (models.size != cameraCount) {
@@ -159,6 +162,7 @@ object GphotoDriverCatalog {
             camlibModules = camlibs,
             iolibModules = iolibs,
             iolibLoaded = true,
+            usbDiscoveryDisabled = true,
         )
     }
 
