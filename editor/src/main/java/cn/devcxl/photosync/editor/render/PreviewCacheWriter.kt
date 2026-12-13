@@ -245,7 +245,7 @@ internal object PreviewCacheWriter {
         },
         afterEffects = checkerboardEffects(graph, subject),
         subjectWeight = resolveSubjectWeight(subject, graph, frame.width, frame.height, warpField),
-        cloud = cloudPreviewLayer(cloudAssets, graph, frame.width, frame.height),
+        cloud = cloudPreviewLayer(cloudAssets, graph, frame.width, frame.height, sourceAspect),
         sky = SkyPreparer.cpuLayer(
             layer = sky,
             inverseMatrix = GeometryMath.buildPassAInverseMatrix(graph.geometry, sourceAspect),
@@ -303,7 +303,14 @@ internal object PreviewCacheWriter {
         )
         // The cloud layer is mounted right here: Pass A resampled the frame and Pass B/C/D have not
         // run yet, which is the same seam the GL Pass B shader blends at.
-        CloudPreviewBlend.blendIntoArgb(cloudAssets, graph, pixels, width, height)
+        CloudPreviewBlend.blendIntoArgb(
+            cloudAssets,
+            graph,
+            pixels,
+            width,
+            height,
+            sourceAspect = sourceAspect
+        )
         val graded = gradeDisplayPixels(
             pixels = pixels,
             width = width,
@@ -515,10 +522,11 @@ internal object PreviewCacheWriter {
         assets: AiAssetStore?,
         graph: EditGraph,
         width: Int,
-        height: Int
+        height: Int,
+        sourceAspect: Float
     ): LinearCloudLayer? {
-        if (graph.cloudLayer == null || assets == null) return null
-        return CloudPreviewBlend.prepareLinear(assets, graph, width, height)
+        if (graph.cloudLayers.isEmpty() || assets == null) return null
+        return CloudPreviewBlend.prepareLinear(assets, graph, width, height, sourceAspect)
     }
 
     /**

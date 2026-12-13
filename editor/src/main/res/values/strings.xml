@@ -18,6 +18,8 @@
     <string name="editor_tool_coming_soon">该工具组将在后续迭代开放</string>
     <string name="editor_source_missing">源文件已清理，请重新连接相机同步</string>
     <string name="editor_save_failed">保存编辑失败，请检查存储空间</string>
+    <string name="editor_schema_newer_title">该照片含新版本编辑</string>
+    <string name="editor_schema_newer_message">这张照片的编辑由更新版本的 PhotoSync 保存，当前版本不会修改它，以免丢失新版本的数据；请升级 App 后再编辑。</string>
     <string name="editor_export">导出</string>
     <string name="editor_exporting">正在烘焙导出</string>
     <string name="editor_exporting_detail">正在全分辨率渲染并写入系统相册，请稍候…</string>

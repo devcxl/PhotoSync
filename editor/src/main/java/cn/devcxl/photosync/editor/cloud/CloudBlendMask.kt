@@ -1,10 +1,12 @@
 package cn.devcxl.photosync.editor.cloud
 
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 import android.graphics.Bitmap
 import android.graphics.Color
 
+import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.editor.vision.SubjectMaskCodec
 
@@ -59,14 +61,71 @@ internal object CloudBlendMask {
     }
 
     /**
-     * Coverage of the inverted [subject]: the background (`alpha = 0`) is editable, the subject is
-     * preserved.
+     * Largest relative aspect drift a uniformly downscaled mask can carry.
+     *
+     * The fixed mask is a downscale of the upright source whose two dimensions are rounded
+     * independently, so the aspect it reports can differ from the source by at most half a pixel on
+     * each axis. Anything larger cannot come from that downscale and means the mask belongs to a
+     * different frame (for example the pre-EXIF-upright or the cropped shape).
      */
-    fun backgroundCoverage(subject: SubjectMask, width: Int, height: Int): FloatArray {
+    fun maskAspectTolerance(maskWidth: Int, maskHeight: Int): Float =
+        0.5f / maskWidth.coerceAtLeast(1) + 0.5f / maskHeight.coerceAtLeast(1)
+
+    /**
+     * True when [sourceAspect] is the upright pre-crop aspect [maskWidth] × [maskHeight] was drawn from.
+     *
+     * The upload and the local composition must share one aspect; using the mask's own aspect for the
+     * upload and the source's for the composition silently warps the mask after a rotation. Callers
+     * fail closed when this returns false rather than uploading a mask for a different framing.
+     */
+    fun isCompatibleSourceAspect(
+        maskWidth: Int,
+        maskHeight: Int,
+        sourceAspect: Float?
+    ): Boolean {
+        if (maskWidth <= 0 || maskHeight <= 0) return false
+        if (sourceAspect == null || !sourceAspect.isFinite() || sourceAspect <= 0.0f) return false
+        val maskAspect = maskWidth.toFloat() / maskHeight.toFloat()
+        val drift = abs(maskAspect - sourceAspect) / sourceAspect
+        return drift <= maskAspectTolerance(maskWidth, maskHeight)
+    }
+
+    /**
+     * Subject coverage in the **output frame**, sampled through [inverse] so a crop or rotation maps
+     * the pre-crop mask exactly like Pass A maps the pixels.
+     */
+    fun subjectCoverage(
+        subject: SubjectMask,
+        width: Int,
+        height: Int,
+        inverse: Mat3
+    ): FloatArray {
         require(width > 0 && height > 0) { "Mask dimensions must be positive" }
-        val resampled = subject.resampled(width, height)
-        return FloatArray(width * height) { index ->
-            (1.0f - resampled.alpha[index]).coerceIn(0.0f, 1.0f)
+        val coverage = FloatArray(width * height)
+        for (row in 0 until height) {
+            val v = (row + 0.5f) / height
+            for (column in 0 until width) {
+                val u = (column + 0.5f) / width
+                val source = inverse.map(u, v)
+                coverage[row * width + column] = subject.sample(source.u, source.v)
+            }
+        }
+        return coverage
+    }
+
+    /**
+     * Coverage of the inverted [subject] in the output frame: the background (`alpha = 0`) is
+     * editable, the subject is preserved.
+     */
+    fun backgroundCoverage(
+        subject: SubjectMask,
+        width: Int,
+        height: Int,
+        inverse: Mat3
+    ): FloatArray {
+        val subjectCoverage = subjectCoverage(subject, width, height, inverse)
+        return FloatArray(subjectCoverage.size) { index ->
+            (1.0f - subjectCoverage[index]).coerceIn(0.0f, 1.0f)
         }
     }
 

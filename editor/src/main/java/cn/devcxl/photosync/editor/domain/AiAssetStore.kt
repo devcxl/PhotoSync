@@ -181,9 +181,12 @@ public class AiAssetStore(private val filesDir: File) {
         add(graph.sky.maskRef)
         val skyAsset = graph.sky.assetIdOrRelPath.trim()
         if (skyAsset.startsWith("$EDITS_DIR/")) add(skyAsset)
-        graph.cloudLayer?.let { layer ->
+        // Every layer of the split must be in the reference set: collecting only the first would
+        // delete the other layer's payload as an orphan.
+        graph.cloudLayers.forEach { layer ->
             add(layer.imageRelPath)
             layer.maskRelPath?.let(::add)
+            layer.fixedMaskRef?.let(::add)
         }
         return paths
     }

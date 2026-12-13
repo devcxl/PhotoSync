@@ -171,13 +171,13 @@ class CopyMaskSubjectTest {
                     sha256 = digest
                 )
             ),
-            cloudLayer = CloudEditLayerRef(imageRelPath = "edits/1/cloud_layer_${digest}.png")
+            cloudLayers = listOf(CloudEditLayerRef(imageRelPath = "edits/1/cloud_layer_${digest}.png"))
         )
 
         val pasted = CopyMask().apply(source, EditGraph())
 
         assertTrue(pasted.inpaint.isEmpty())
-        assertNull(pasted.cloudLayer)
+        assertTrue(pasted.cloudLayers.isEmpty())
         assertEquals(65, pasted.subject.blur)
     }
 }

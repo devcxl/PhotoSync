@@ -1,7 +1,6 @@
 package cn.devcxl.photosync.editor.cloud
 
 import java.io.IOException
-import java.net.HttpURLConnection
 
 import android.util.Base64
 
@@ -38,7 +37,7 @@ class GeminiEditProvider(
     private val networkPolicy: CloudNetworkPolicy,
     private val background: Boolean = true,
     private val connectTimeoutMs: Int = CloudNetworkPolicy.DEFAULT_CONNECT_TIMEOUT_MS,
-    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    private val readTimeoutMs: Int = CLOUD_DEFAULT_READ_TIMEOUT_MS,
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
     private val pollTimeoutMs: Long = DEFAULT_POLL_TIMEOUT_MS
 ) : CloudEditProvider {
@@ -81,7 +80,13 @@ class GeminiEditProvider(
         }
         val allowed = (endpoint as EndpointResolution.Allowed).check
         val startedAt = System.nanoTime()
-        val error = probeStatus(networkPolicy, allowed, authHeaders(), connectTimeoutMs, readTimeoutMs)
+        val error = probeStatus(
+            networkPolicy,
+            allowed,
+            authHeaders(credential),
+            connectTimeoutMs,
+            readTimeoutMs
+        )
         return if (error == null) {
             CloudConnectionResult.Reachable((System.nanoTime() - startedAt) / NANOS_PER_MILLI)
         } else {
@@ -178,7 +183,7 @@ class GeminiEditProvider(
         val response = withPinnedConnection(
             policy = networkPolicy,
             endpoint = endpoint,
-            headers = authHeaders().plus("Content-Type" to "application/json"),
+            headers = authHeaders(credential).plus("Content-Type" to "application/json"),
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs
         ) { connection ->
@@ -186,7 +191,7 @@ class GeminiEditProvider(
             connection.requestMethod = "POST"
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
-            readJsonResponse(connection)
+            readBoundedResponse(networkPolicy, connection)
         }
         return parseJsonObject(response)
             ?: throw CloudHttpFailure(
@@ -232,12 +237,12 @@ class GeminiEditProvider(
         val response = withPinnedConnection(
             policy = networkPolicy,
             endpoint = (endpoint as EndpointResolution.Allowed).check,
-            headers = authHeaders(),
+            headers = authHeaders(credential),
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs
         ) { connection ->
             connection.requestMethod = "GET"
-            readJsonResponse(connection)
+            readBoundedResponse(networkPolicy, connection)
         }
         return parseJsonObject(response)
             ?: throw CloudHttpFailure(
@@ -245,27 +250,13 @@ class GeminiEditProvider(
             )
     }
 
-    private fun readJsonResponse(connection: HttpURLConnection): ByteArray {
-        val status = networkPolicy.requireNonRedirectResponse(connection)
-        if (status !in 200..299) {
-            val body = runCatching { networkPolicy.readResponseBody(connection) }.getOrNull()
-            throw CloudHttpFailure(
-                statusToCloudError(status, retryAfterSeconds(connection), providerErrorMessage(body))
-            )
-        }
-        return networkPolicy.readResponseBody(connection)
-    }
-
-    private fun authHeaders(): Map<String, String> {
+    /** Gemini adds its own key and pinned revision on top of the shared auth base. */
+    private fun authHeaders(credential: ByokCredential): Map<String, String> {
         val headers = LinkedHashMap<String, String>(4)
         if (credential.apiKey.isNotBlank()) {
             headers["x-goog-api-key"] = credential.apiKey.trim()
         }
-        val customName = credential.customAuthHeaderName
-        val customValue = credential.customAuthHeaderValue
-        if (isSafeHeader(customName, customValue)) {
-            headers[checkNotNull(customName)] = checkNotNull(customValue)
-        }
+        customAuthHeader(credential)?.let { (name, value) -> headers[name] = value }
         headers["Api-Revision"] = GEMINI_API_REVISION
         headers["Accept"] = "application/json"
         return headers
@@ -283,7 +274,6 @@ class GeminiEditProvider(
         const val MAX_REQUEST_BYTES = 20L * 1024 * 1024
         const val PROMPT_OVERHEAD_BYTES = 1024L
         const val NANOS_PER_MILLI = 1_000_000L
-        const val DEFAULT_READ_TIMEOUT_MS = 120_000
         const val DEFAULT_POLL_INTERVAL_MS = 1_500L
         const val DEFAULT_POLL_TIMEOUT_MS = 300_000L
         /** Prepended when a painted mask exists: Gemini has no binary mask channel. */

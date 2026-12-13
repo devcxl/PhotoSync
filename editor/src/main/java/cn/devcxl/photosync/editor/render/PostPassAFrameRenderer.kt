@@ -127,7 +127,7 @@ internal object PostPassAFrameRenderer {
         effects = EffectsOps(),
         portrait = PortraitOps(),
         subject = SubjectOps(),
-        cloudLayer = null
+        cloudLayers = emptyList()
     )
 
     private fun outputSize(graph: EditGraph, sourceAspect: Float, maxEdgePx: Int): Pair<Int, Int> {

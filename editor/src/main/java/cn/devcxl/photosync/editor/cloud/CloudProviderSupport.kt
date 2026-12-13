@@ -1,9 +1,12 @@
 package cn.devcxl.photosync.editor.cloud
 
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
+
+import android.util.Base64
 
 import kotlin.coroutines.coroutineContext
 
@@ -22,6 +25,18 @@ internal const val GEMINI_API_REVISION = "2026-05-20"
 
 /** Largest provider error message forwarded to the UI. Long provider dumps are truncated. */
 private const val MAX_ERROR_MESSAGE_CHARS = 300
+
+/** Largest image the Ark image routes accept as an input upload. */
+internal const val ARK_MAX_IMAGE_BYTES = 30L * 1024 * 1024
+
+/** MIME type of the JPEG the Ark adapters inline as a base64 data URL. */
+internal const val ARK_IMAGE_MIME = "image/jpeg"
+
+/** Ark returns the generated image inline instead of a URL when asked for this format. */
+internal const val ARK_RESPONSE_FORMAT = "b64_json"
+
+/** Generation is synchronous but slow, so every blocking adapter allows the same read budget. */
+internal const val CLOUD_DEFAULT_READ_TIMEOUT_MS = 120_000
 
 /** Joins a user-supplied base URL with a provider path without producing double slashes. */
 internal fun joinCloudUrl(baseUrl: String, path: String): String {
@@ -103,6 +118,72 @@ internal fun isSafeHeader(name: String?, value: String?): Boolean =
         value != null &&
         name.none { it == '\r' || it == '\n' } &&
         value.none { it == '\r' || it == '\n' }
+
+/**
+ * The one user-supplied auth header, or `null` when none is configured or it is unsafe to set.
+ *
+ * A reverse proxy or gateway normally expects its own header; when none is configured the caller
+ * falls back to the provider's own credential scheme.
+ */
+internal fun customAuthHeader(credential: ByokCredential): Pair<String, String>? {
+    val name = credential.customAuthHeaderName
+    val value = credential.customAuthHeaderValue
+    return if (isSafeHeader(name, value)) {
+        checkNotNull(name) to checkNotNull(value)
+    } else {
+        null
+    }
+}
+
+/**
+ * Auth headers of the Ark and OpenAI-compatible adapters.
+ *
+ * The user-supplied header wins over the bearer token, and the response is always requested as JSON.
+ */
+internal fun authHeaders(credential: ByokCredential): Map<String, String> {
+    val headers = LinkedHashMap<String, String>(2)
+    val custom = customAuthHeader(credential)
+    if (custom != null) {
+        headers[custom.first] = custom.second
+    } else if (credential.apiKey.isNotBlank()) {
+        headers["Authorization"] = "Bearer ${credential.apiKey.trim()}"
+    }
+    headers["Accept"] = "application/json"
+    return headers
+}
+
+/** Writes [payload] as a fixed-length JSON POST body. */
+internal fun writeJsonBody(connection: HttpURLConnection, payload: JSONObject) {
+    val body = payload.toString().toByteArray()
+    connection.doOutput = true
+    connection.requestMethod = "POST"
+    connection.setFixedLengthStreamingMode(body.size)
+    connection.outputStream.use { it.write(body) }
+}
+
+/**
+ * Reads a provider response through [policy], turning a non-2xx status into [CloudHttpFailure].
+ *
+ * The error body goes through the same bounded reader, so a provider cannot answer a failure with
+ * an unbounded dump.
+ */
+internal fun readBoundedResponse(
+    policy: CloudNetworkPolicy,
+    connection: HttpURLConnection
+): ByteArray {
+    val status = policy.requireNonRedirectResponse(connection)
+    if (status !in 200..299) {
+        val body = runCatching { policy.readResponseBody(connection) }.getOrNull()
+        throw CloudHttpFailure(
+            statusToCloudError(status, retryAfterSeconds(connection), providerErrorMessage(body))
+        )
+    }
+    return policy.readResponseBody(connection)
+}
+
+/** Inlines [file] as a JPEG base64 data URL, the shape both Ark routes accept. */
+internal fun jpegDataUrl(file: File): String =
+    "data:$ARK_IMAGE_MIME;base64," + Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
 
 /** Parses [body] as a JSON object, returning `null` for anything else. */
 internal fun parseJsonObject(body: ByteArray): JSONObject? = try {

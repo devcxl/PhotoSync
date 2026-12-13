@@ -30,6 +30,9 @@ import timber.log.Timber
  * @property seedNodeId Optional ComfyUI sampler node that receives a seed.
  * @property allowLanCleartextHttp Explicit opt-in for `http://` on a literal private IPv4 LAN host.
  * @property useBackgroundPolling Gemini: submit with `"background": true` and poll.
+ * @property models Model entries of this profile. Empty means "saved before models existed", in
+ *   which case [CloudModelCatalog.modelsOf] synthesizes the legacy single-model entry.
+ * @property activeModelId Default model of this profile; blank falls back to the first entry.
  */
 data class CloudProviderProfile(
     val profileId: String,
@@ -44,7 +47,9 @@ data class CloudProviderProfile(
     val negativePromptNodeId: String = "",
     val seedNodeId: String = "",
     val allowLanCleartextHttp: Boolean = false,
-    val useBackgroundPolling: Boolean = true
+    val useBackgroundPolling: Boolean = true,
+    val models: List<CloudModel> = emptyList(),
+    val activeModelId: String = ""
 ) {
 
     /** Converts the ComfyUI fields into the injector binding. */
@@ -67,11 +72,17 @@ data class CloudProviderProfile(
  *
  * Every method performs SharedPreferences or Keystore I/O and **must be called off the main
  * thread**. Save/delete operations are synchronized within the process.
+ *
+ * Model entries share the profile's single encrypted credential: adding a model never writes a
+ * second secret and never re-encrypts the existing one.
  */
 class CloudProviderConfigStore internal constructor(
     private val preferences: SharedPreferences,
     private val secretStore: ByokSecretStore
 ) {
+
+    /** Session-only cross-provider pick; deliberately not persisted. */
+    private var sessionSelection: CloudModelSessionSelection? = null
 
     /** Creates a store backed by the app's private preferences and Keystore. */
     constructor(context: Context) : this(
@@ -85,6 +96,21 @@ class CloudProviderConfigStore internal constructor(
     /** Persists the global cloud switch. */
     fun setCloudEnabled(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_CLOUD_ENABLED, enabled).apply()
+    }
+
+    /**
+     * True only after the user explicitly opted into the **experimental layered editing** UI.
+     *
+     * Deliberately separate from [isCloudEnabled] and `false` for every existing install: enabling a
+     * BYOK endpoint must not silently surface subject/background targets, the native split entry or
+     * the relight entry. Plain whole-image and painted edits stay available either way.
+     */
+    fun isLayeredEditingEnabled(): Boolean =
+        preferences.getBoolean(KEY_LAYERED_EDITING, false)
+
+    /** Persists the experimental layered-editing opt-in. */
+    fun setLayeredEditingEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_LAYERED_EDITING, enabled).apply()
     }
 
     /** Returns every readable profile in insertion order; malformed entries are skipped. */
@@ -147,7 +173,30 @@ class CloudProviderConfigStore internal constructor(
         }
         val profiles = loadProfiles().toMutableList()
         val index = profiles.indexOfFirst { it.profileId == profile.profileId }
-        if (index >= 0) profiles[index] = profile else profiles.add(profile)
+        if (index >= 0) {
+            // Settings forms do not own the model list: keep the stored entries and default model
+            // when the submitted profile carries none, so editing an endpoint never wipes models.
+            val previous = profiles[index]
+            val mergedModels = profile.models.ifEmpty { previous.models }
+            val mergedDefaultId =
+                profile.activeModelId.ifBlank { previous.activeModelId }
+            profiles[index] = if (mergedModels.isEmpty()) {
+                profile.copy(activeModelId = mergedDefaultId)
+            } else {
+                val default = CloudModelCatalog.defaultModel(
+                    profile.copy(models = mergedModels, activeModelId = mergedDefaultId)
+                )
+                profile.copy(
+                    models = mergedModels,
+                    activeModelId = default?.modelId.orEmpty(),
+                    // Keep the legacy field on the default model: connection probes and providers
+                    // without a per-request override read it.
+                    model = default?.modelName?.takeIf { it.isNotBlank() } ?: profile.model
+                )
+            }
+        } else {
+            profiles.add(profile)
+        }
         if (!persist(profiles)) {
             return Result.failure(IOException("Could not persist the BYOK profile catalogue"))
         }
@@ -189,8 +238,40 @@ class CloudProviderConfigStore internal constructor(
         val profile = findProfile(id) ?: return Result.failure(
             IllegalStateException("The selected cloud provider profile no longer exists")
         )
+        // The credential map is keyed by the credential's own profileId, so requesting the
+        // confirmed profile can only ever return that profile's secret.
         val credential = loadCredential(id) ?: ByokCredential(id)
         return CloudEditProviderFactory.create(profile, credential)
+    }
+
+    /**
+     * Creates the Ark **layer-decomposition** transport for [profileId], gated like
+     * [createProvider].
+     *
+     * Kept apart from [CloudEditProvider]: decomposition is a different request/response contract
+     * and must never be reachable through an OpenAI-compatible or Gemini profile.
+     */
+    fun createSplitProvider(profileId: String? = activeProfileId()): Result<ArkSplitProvider> {
+        if (!isCloudEnabled()) {
+            return Result.failure(IllegalStateException("Cloud generative edits are disabled"))
+        }
+        val id = profileId ?: return Result.failure(
+            IllegalStateException("No cloud provider profile is selected")
+        )
+        val profile = findProfile(id) ?: return Result.failure(
+            IllegalStateException("The selected cloud provider profile no longer exists")
+        )
+        if (profile.kind != CloudProviderKind.ARK) {
+            return Result.failure(IllegalArgumentException("Layer decomposition is Ark-only"))
+        }
+        if (profile.model.isBlank()) {
+            return Result.failure(IllegalArgumentException("A model name is required"))
+        }
+        val credential = loadCredential(id) ?: ByokCredential(id)
+        val policy = CloudNetworkPolicy(allowLanCleartextHttp = profile.allowLanCleartextHttp)
+        return Result.success(
+            ArkEditSplitProvider(profile.baseUrl, profile.model, credential, policy)
+        )
     }
 
     /**
@@ -200,6 +281,133 @@ class CloudProviderConfigStore internal constructor(
      * secret. Credential values must never be logged.
      */
     fun loadCredential(profileId: String): ByokCredential? = loadCredentialMap()?.get(profileId)
+
+    /** Models of [profileId], with the legacy single-model entry synthesized when none were stored. */
+    fun loadModels(profileId: String): List<CloudModel> =
+        findProfile(profileId)?.let(CloudModelCatalog::modelsOf).orEmpty()
+
+    /** Default model of [profileId]. */
+    fun activeModel(profileId: String): CloudModel? =
+        findProfile(profileId)?.let(CloudModelCatalog::defaultModel)
+
+    /**
+     * Inserts or replaces [model] under [profileId].
+     *
+     * @return success once the catalogue is persisted; failure when the profile or the entry is
+     *   incomplete. No credential is written or re-encrypted here.
+     */
+    @Synchronized
+    fun saveModel(profileId: String, model: CloudModel): Result<Unit> {
+        val profile = findProfile(profileId)
+            ?: return Result.failure(IllegalStateException("The cloud provider profile is missing"))
+        validateModel(profile, model)?.let { return Result.failure(it) }
+        val models = CloudModelCatalog.modelsOf(profile).toMutableList()
+        val index = models.indexOfFirst { it.modelId == model.modelId }
+        if (index >= 0) models[index] = model else models.add(model)
+        // Adding a model never silently changes which one the editor runs: the stored default wins
+        // until the user selects another one explicitly.
+        val defaultId = profile.activeModelId.takeIf { id -> models.any { it.modelId == id } }
+            ?: CloudModelCatalog.defaultModel(profile)?.modelId
+            ?: model.modelId
+        return persistModels(profile, models, defaultId)
+    }
+
+    /**
+     * Removes one model entry. The last remaining model cannot be deleted, because a profile without
+     * any model could no longer describe what it can run.
+     */
+    @Synchronized
+    fun deleteModel(profileId: String, modelId: String): Result<Unit> {
+        val profile = findProfile(profileId)
+            ?: return Result.failure(IllegalStateException("The cloud provider profile is missing"))
+        val models = CloudModelCatalog.modelsOf(profile)
+        if (models.size <= 1) {
+            return Result.failure(IllegalStateException("A profile needs at least one model"))
+        }
+        val remaining = models.filterNot { it.modelId == modelId }
+        if (remaining.size == models.size) {
+            return Result.failure(IllegalArgumentException("The model does not exist"))
+        }
+        val defaultId = profile.activeModelId
+            .takeIf { id -> remaining.any { it.modelId == id } }
+            ?: remaining.first().modelId
+        return persistModels(profile, remaining, defaultId)
+    }
+
+    /** Selects the persisted default model of [profileId]. Never changes the credential. */
+    @Synchronized
+    fun setActiveModel(profileId: String, modelId: String): Result<Unit> {
+        val profile = findProfile(profileId)
+            ?: return Result.failure(IllegalStateException("The cloud provider profile is missing"))
+        val models = CloudModelCatalog.modelsOf(profile)
+        if (models.none { it.modelId == modelId }) {
+            return Result.failure(IllegalArgumentException("The model does not exist"))
+        }
+        return persistModels(profile, models, modelId)
+    }
+
+    /** Every stored model of every profile, preferred profile first. */
+    fun allModelTargets(): List<CloudModelTarget> =
+        CloudModelCatalog.allTargets(loadProfiles(), activeProfileId())
+
+    /** Models that may automatically run [task]; unknown capabilities are excluded. */
+    fun modelCandidates(task: CloudModelTask): List<CloudModelTarget> =
+        CloudModelCatalog.candidates(loadProfiles(), task, activeProfileId())
+
+    /** The model the next request would use, honoring a live session pick. */
+    fun selectedModelTarget(): CloudModelTarget? =
+        CloudModelCatalog.resolve(loadProfiles(), activeProfileId(), sessionSelection)
+
+    /**
+     * Records a manual pick for the current process only.
+     *
+     * Nothing is written to preferences, so restarting the app keeps the stored default.
+     */
+    fun selectModelForSession(profileId: String, modelId: String) {
+        sessionSelection = CloudModelSessionSelection(profileId, modelId)
+    }
+
+    /** Drops the session pick and falls back to the stored default. */
+    fun clearSessionModelSelection() {
+        sessionSelection = null
+    }
+
+    private fun persistModels(
+        profile: CloudProviderProfile,
+        models: List<CloudModel>,
+        defaultModelId: String
+    ): Result<Unit> {
+        val active = models.firstOrNull { it.modelId == defaultModelId } ?: models.first()
+        val updated = profile.copy(
+            models = models,
+            activeModelId = active.modelId,
+            // Keep the legacy field pointing at the default model: connection probes and providers
+            // without a per-request override rely on it.
+            model = active.modelName.ifBlank { profile.model }
+        )
+        val profiles = loadProfiles().toMutableList()
+        val index = profiles.indexOfFirst { it.profileId == profile.profileId }
+        if (index < 0) {
+            return Result.failure(IllegalStateException("The cloud provider profile is missing"))
+        }
+        profiles[index] = updated
+        return if (persist(profiles)) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IOException("Could not persist the BYOK model catalogue"))
+        }
+    }
+
+    private fun validateModel(
+        profile: CloudProviderProfile,
+        model: CloudModel
+    ): IllegalArgumentException? = when {
+        model.modelId.isBlank() -> IllegalArgumentException("The model id is empty")
+        model.displayName.isBlank() -> IllegalArgumentException("The model name is empty")
+        model.modelName.isBlank() && profile.kind != CloudProviderKind.COMFY_UI ->
+            IllegalArgumentException("A model identifier is required")
+        else -> null
+    }
 
     private fun loadCredentialMap(): Map<String, ByokCredential>? =
         when (val result = secretStore.load()) {
@@ -237,6 +445,8 @@ class CloudProviderConfigStore internal constructor(
         .put(FIELD_SEED_NODE, profile.seedNodeId)
         .put(FIELD_ALLOW_LAN, profile.allowLanCleartextHttp)
         .put(FIELD_BACKGROUND, profile.useBackgroundPolling)
+        .put(CloudModelConfigCodec.FIELD_MODELS, CloudModelConfigCodec.encode(profile.models))
+        .put(CloudModelConfigCodec.FIELD_ACTIVE_MODEL, profile.activeModelId)
 
     private fun profileFromJson(json: JSONObject): CloudProviderProfile? {
         val kind = try {
@@ -265,7 +475,9 @@ class CloudProviderConfigStore internal constructor(
             negativePromptNodeId = json.optString(FIELD_NEGATIVE_NODE),
             seedNodeId = json.optString(FIELD_SEED_NODE),
             allowLanCleartextHttp = json.optBoolean(FIELD_ALLOW_LAN, false),
-            useBackgroundPolling = json.optBoolean(FIELD_BACKGROUND, true)
+            useBackgroundPolling = json.optBoolean(FIELD_BACKGROUND, true),
+            models = CloudModelConfigCodec.decode(json),
+            activeModelId = json.optString(CloudModelConfigCodec.FIELD_ACTIVE_MODEL)
         )
     }
 
@@ -274,6 +486,7 @@ class CloudProviderConfigStore internal constructor(
         const val PREFERENCES_NAME = "photosync_cloud_providers"
 
         private const val KEY_CLOUD_ENABLED = "cloud_enabled"
+        private const val KEY_LAYERED_EDITING = "cloud_layered_editing"
         private const val KEY_PROFILES = "profiles"
         private const val KEY_ACTIVE_PROFILE = "active_profile_id"
 

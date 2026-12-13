@@ -4,6 +4,7 @@ import java.util.UUID
 
 import android.net.Uri
 import android.os.Bundle
+import android.widget.CompoundButton
 
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -20,6 +21,8 @@ import cn.devcxl.photosync.databinding.ActivityCloudSettingsBinding
 import cn.devcxl.photosync.editor.cloud.ByokCredential
 import cn.devcxl.photosync.editor.cloud.CloudConnectionResult
 import cn.devcxl.photosync.editor.cloud.CloudEditProviderFactory
+import cn.devcxl.photosync.editor.cloud.CloudModel
+import cn.devcxl.photosync.editor.cloud.CloudModelCatalog
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
@@ -35,12 +38,16 @@ class CloudSettingsActivity : AppCompatActivity() {
     private lateinit var store: CloudProviderConfigStore
     private lateinit var form: CloudSettingsFormBinder
     private lateinit var profileListRenderer: CloudProfileListRenderer
+    private lateinit var modelBinder: CloudModelSettingsBinder
     private var profiles: List<CloudProviderProfile> = emptyList()
     private var selectedProfileId: String? = null
+    private var selectedProfile: CloudProviderProfile? = null
     private var existingCredential: ByokCredential? = null
     private var importedWorkflowName: String? = null
     private var busy = false
-    private var suppressSwitchCallback = false
+
+    /** Guards every switch listener while [applySnapshot] writes a stored value back. */
+    private var suppressSwitchCallbacks = false
 
     private val importLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -53,6 +60,11 @@ class CloudSettingsActivity : AppCompatActivity() {
         store = CloudProviderConfigStore(this)
         form = CloudSettingsFormBinder(binding)
         profileListRenderer = CloudProfileListRenderer(binding)
+        modelBinder = CloudModelSettingsBinder(
+            this,
+            binding.cloudModelList,
+            binding.cloudModelsEmptyText
+        )
         form.setupKindSpinner()
         wireActions()
         refreshFromStore()
@@ -62,7 +74,12 @@ class CloudSettingsActivity : AppCompatActivity() {
         binding.cloudBackButton.setOnClickListener { finish() }
         binding.cloudNewProfileButton.setOnClickListener { startNewProfile() }
         binding.cloudEnabledSwitch.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
             onMasterSwitchChanged(checked)
+        }
+        binding.cloudLayeredSwitch.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchCallbacks) return@setOnCheckedChangeListener
+            store.setLayeredEditingEnabled(checked)
         }
         binding.cloudWorkflowImportButton.setOnClickListener {
             importLauncher.launch(arrayOf("application/json", "text/plain"))
@@ -70,10 +87,10 @@ class CloudSettingsActivity : AppCompatActivity() {
         binding.cloudTestButton.setOnClickListener { testConnection() }
         binding.cloudSaveButton.setOnClickListener { saveProfile() }
         binding.cloudDeleteButton.setOnClickListener { confirmDelete() }
+        binding.cloudModelAddButton.setOnClickListener { addModel() }
     }
 
     private fun onMasterSwitchChanged(checked: Boolean) {
-        if (suppressSwitchCallback) return
         store.setCloudEnabled(checked)
         binding.cloudDisabledHint.isVisible = !checked
         if (!checked) form.showStatus(getString(R.string.cloud_master_off_hint), false)
@@ -84,6 +101,7 @@ class CloudSettingsActivity : AppCompatActivity() {
             val snapshot = withContext(Dispatchers.IO) {
                 CloudSettingsSnapshot(
                     enabled = store.isCloudEnabled(),
+                    layeredEnabled = store.isLayeredEditingEnabled(),
                     profiles = store.loadProfiles(),
                     activeId = store.activeProfileId()
                 )
@@ -93,9 +111,10 @@ class CloudSettingsActivity : AppCompatActivity() {
     }
 
     private fun applySnapshot(snapshot: CloudSettingsSnapshot, selectId: String?, status: String?) {
-        suppressSwitchCallback = true
-        binding.cloudEnabledSwitch.isChecked = snapshot.enabled
-        suppressSwitchCallback = false
+        setSwitchSilently(binding.cloudEnabledSwitch, snapshot.enabled)
+        // The layered gate is independent of the BYOK switch: it stays exactly as the user left it,
+        // and is never implied by, or forced on with, the master switch.
+        setSwitchSilently(binding.cloudLayeredSwitch, snapshot.layeredEnabled)
         binding.cloudDisabledHint.isVisible = !snapshot.enabled
         renderProfileList(snapshot.profiles, snapshot.activeId)
         val selected = snapshot.profiles.firstOrNull { it.profileId == selectId }
@@ -121,12 +140,13 @@ class CloudSettingsActivity : AppCompatActivity() {
         status: String? = null
     ) {
         selectedProfileId = profile.profileId
-        binding.cloudDeleteButton.isEnabled = !busy
+        selectedProfile = profile
         importedWorkflowName = null
         if (setActive) {
             store.setActiveProfile(profile.profileId)
             renderProfileList(profiles, profile.profileId)
         }
+        renderModels(profile)
         lifecycleScope.launch {
             val credential = withContext(Dispatchers.IO) {
                 store.loadCredential(profile.profileId)
@@ -140,11 +160,26 @@ class CloudSettingsActivity : AppCompatActivity() {
 
     private fun startNewProfile(status: String? = null) {
         selectedProfileId = null
+        selectedProfile = null
         existingCredential = null
         importedWorkflowName = null
-        binding.cloudDeleteButton.isEnabled = false
         form.render(null, null, null)
         form.showStatus(status ?: getString(R.string.cloud_status_idle), false)
+        renderModels(null)
+    }
+
+    /** Renders the model list; a draft profile must be saved before it can own models. */
+    private fun renderModels(profile: CloudProviderProfile?) {
+        modelBinder.render(
+            profile = profile,
+            models = profile?.let(CloudModelCatalog::modelsOf).orEmpty(),
+            activeModelId = profile?.let { CloudModelCatalog.defaultModel(it)?.modelId },
+            onActivate = ::activateModel,
+            onEdit = ::editModel,
+            onDelete = ::confirmDeleteModel
+        )
+        // The add/delete enable rule depends on the selection, so a re-render reapplies it.
+        setBusy(busy)
     }
 
     private fun importWorkflow(uri: Uri) {
@@ -220,23 +255,17 @@ class CloudSettingsActivity : AppCompatActivity() {
         val profileId = selectedProfileId ?: UUID.randomUUID().toString()
         val profile = form.toProfile(values, profileId)
         val credential = form.credentialFrom(values, profileId, existingCredential)
-        setBusy(true)
-        lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) { store.saveProfile(profile, credential) }
-            setBusy(false)
-            val failure = saved.exceptionOrNull()
-            if (failure != null) {
-                form.showStatus(
-                    getString(R.string.cloud_status_save_failed, failure.message.orEmpty()),
-                    true
-                )
-                return@launch
+        runStoreMutation(
+            selectId = profile.profileId,
+            statusRes = R.string.cloud_status_saved,
+            onSuccess = {
+                selectedProfileId = profile.profileId
+                existingCredential = credential
+                importedWorkflowName = null
+                if (newProfile) store.setActiveProfile(profile.profileId)
             }
-            selectedProfileId = profile.profileId
-            existingCredential = credential
-            importedWorkflowName = null
-            if (newProfile) store.setActiveProfile(profile.profileId)
-            refreshFromStore(profile.profileId, getString(R.string.cloud_status_saved))
+        ) {
+            store.saveProfile(profile, credential)
         }
     }
 
@@ -253,23 +282,16 @@ class CloudSettingsActivity : AppCompatActivity() {
     }
 
     private fun deleteProfile(profileId: String) {
-        if (busy) return
-        setBusy(true)
-        lifecycleScope.launch {
-            val deleted = withContext(Dispatchers.IO) { store.deleteProfile(profileId) }
-            setBusy(false)
-            val failure = deleted.exceptionOrNull()
-            if (failure != null) {
-                form.showStatus(
-                    getString(R.string.cloud_status_save_failed, failure.message.orEmpty()),
-                    true
-                )
-                return@launch
+        runStoreMutation(
+            selectId = null,
+            statusRes = R.string.cloud_status_deleted,
+            onSuccess = {
+                selectedProfileId = null
+                existingCredential = null
+                importedWorkflowName = null
             }
-            selectedProfileId = null
-            existingCredential = null
-            importedWorkflowName = null
-            refreshFromStore(null, getString(R.string.cloud_status_deleted))
+        ) {
+            store.deleteProfile(profileId)
         }
     }
 
@@ -277,6 +299,104 @@ class CloudSettingsActivity : AppCompatActivity() {
         this.busy = busy
         form.setBusy(busy)
         binding.cloudDeleteButton.isEnabled = !busy && selectedProfileId != null
+        binding.cloudModelAddButton.isEnabled = !busy && selectedProfile != null
+    }
+
+    /**
+     * Writes a stored switch value back without re-entering its listener.
+     *
+     * The listeners persist a change; re-rendering the store's own value must not write it again.
+     */
+    private fun setSwitchSilently(switch: CompoundButton, checked: Boolean) {
+        suppressSwitchCallbacks = true
+        switch.isChecked = checked
+        suppressSwitchCallbacks = false
+    }
+
+    /**
+     * Runs one store mutation with the shared busy/error/refresh shell.
+     *
+     * A failure is reported with [R.string.cloud_status_save_failed] and leaves the page as it was.
+     * Anything a caller must do after a successful write but before the reload — remembering the
+     * saved profile, clearing the selection — stays in [onSuccess].
+     *
+     * @param selectId Profile to keep selected after the reload; `null` selects the next available.
+     * @param statusRes Status line shown after the reload, or `null` to keep the idle text.
+     * @param onSuccess Extra main-thread bookkeeping between the write and the reload.
+     * @param block Store call to run on [Dispatchers.IO].
+     */
+    private fun runStoreMutation(
+        selectId: String? = selectedProfileId,
+        statusRes: Int? = null,
+        onSuccess: () -> Unit = {},
+        block: suspend () -> Result<Unit>
+    ) {
+        if (busy) return
+        setBusy(true)
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { block() }
+            setBusy(false)
+            val failure = result.exceptionOrNull()
+            if (failure != null) {
+                form.showStatus(
+                    getString(R.string.cloud_status_save_failed, failure.message.orEmpty()),
+                    true
+                )
+                return@launch
+            }
+            onSuccess()
+            refreshFromStore(selectId, statusRes?.let(::getString))
+        }
+    }
+
+    private fun addModel() {
+        val profile = selectedProfile ?: run {
+            form.showStatus(getString(R.string.cloud_model_draft_hint), true)
+            return
+        }
+        CloudModelEditorDialog(this, profile.kind, ::saveModel).show(
+            values = CloudModelForm.valuesOf(null, profile.kind)
+                .copy(modelId = UUID.randomUUID().toString()),
+            isNew = true
+        )
+    }
+
+    private fun editModel(model: CloudModel) {
+        val profile = selectedProfile ?: return
+        CloudModelEditorDialog(this, profile.kind, ::saveModel).show(
+            values = CloudModelForm.valuesOf(model),
+            isNew = false
+        )
+    }
+
+    private fun saveModel(model: CloudModel) {
+        val profileId = selectedProfileId ?: return
+        runStoreMutation(statusRes = R.string.cloud_model_saved) {
+            store.saveModel(profileId, model)
+        }
+    }
+
+    private fun activateModel(modelId: String) {
+        val profileId = selectedProfileId ?: return
+        runStoreMutation {
+            store.setActiveModel(profileId, modelId)
+        }
+    }
+
+    private fun confirmDeleteModel(model: CloudModel) {
+        val profileId = selectedProfileId ?: return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.cloud_model_delete_title)
+            .setMessage(getString(R.string.cloud_model_delete_message, model.displayName))
+            .setPositiveButton(R.string.cloud_model_delete) { _, _ -> deleteModel(profileId, model) }
+            .setNegativeButton(R.string.dialog_cancel, null)
+            .show()
+    }
+
+    private fun deleteModel(profileId: String, model: CloudModel) {
+        runStoreMutation(statusRes = R.string.cloud_model_deleted) {
+            store.deleteModel(profileId, model.modelId)
+        }
     }
 
     private fun kindLabel(kind: CloudProviderKind): String = getString(
@@ -284,11 +404,13 @@ class CloudSettingsActivity : AppCompatActivity() {
             CloudProviderKind.OPENAI_COMPATIBLE -> R.string.cloud_kind_openai
             CloudProviderKind.GEMINI -> R.string.cloud_kind_gemini
             CloudProviderKind.COMFY_UI -> R.string.cloud_kind_comfy
+            CloudProviderKind.ARK -> R.string.cloud_kind_ark
         }
     )
 
     private data class CloudSettingsSnapshot(
         val enabled: Boolean,
+        val layeredEnabled: Boolean,
         val profiles: List<CloudProviderProfile>,
         val activeId: String?
     )

@@ -7,33 +7,109 @@
     <string name="editor_cloud_mode_whole">Whole image</string>
     <string name="editor_cloud_mode_painted">Painted repaint</string>
     <string name="editor_cloud_mode_background">Invert subject background</string>
+    <string name="editor_cloud_target_subject">Subject layer</string>
+    <string name="editor_cloud_target_background">Background layer</string>
+    <string name="editor_cloud_target_legacy">Single layer</string>
     <string name="editor_cloud_prompt_hint">e.g. turn the jacket into a deep blue trench coat, keep the light</string>
     <string name="editor_cloud_generate">Generate</string>
-    <string name="editor_cloud_soft_mask_warning">The Gemini engine does not guarantee strict pixel boundaries</string>
-    <string name="editor_cloud_provider_hint">Works with OpenAI / Gemini / self-hosted ComfyUI; results become a mid-pipeline layer you can keep colour grading.</string>
+    <string name="editor_cloud_soft_mask_warning">This model has no binary mask; the region is only described in the prompt, so strict pixel boundaries are not guaranteed</string>
+    <string name="editor_cloud_provider_hint">Works with OpenAI / Gemini / Volcengine Ark / self-hosted ComfyUI; results become a mid-pipeline layer you can keep colour grading.</string>
     <string name="editor_cloud_opacity_label">Layer opacity</string>
     <string name="editor_cloud_opacity_value">%1$d%%</string>
     <string name="editor_cloud_feather_label">Mask feather</string>
     <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">Remove cloud layer</string>
 
+    <!-- Optional relight preview of a background replacement -->
+    <string name="editor_cloud_relight_toggle">Preview subject relight</string>
+    <string name="editor_cloud_relight_candidate_title">Background generated (preview only)</string>
+    <string name="editor_cloud_relight_candidate_message">The background was generated but is not written to the edit yet. Accept the background alone, or preview one extra subject relight; the relight uploads the frame and subject mask once more and costs one more request with possible extra charges. Discarding drops this background result.</string>
+    <string name="editor_cloud_relight_accept_background">Accept background only</string>
+    <string name="editor_cloud_relight_preview_action">Preview relight (extra request)</string>
+    <string name="editor_cloud_relight_discard">Discard this background</string>
+    <string name="editor_cloud_relight_confirm_title">Confirm the extra relight request</string>
+    <string name="editor_cloud_relight_confirm_extra">The relight is a separate request on top of the background replacement: it uploads the current frame and subject mask again and may be charged separately.</string>
+    <string name="editor_cloud_relight_confirm_send">Send relight</string>
+    <string name="editor_cloud_relight_confirm_cancel">Not now</string>
+    <string name="editor_cloud_relight_preview_title">Relight preview</string>
+    <string name="editor_cloud_relight_preview_message">The relight only changes light direction, intensity and colour temperature: accepted pixels come from the local original frame pasted through the fixed mask, never from a model-repainted face. Accepting records background and relight as one undo step; rejecting keeps the background alone.</string>
+    <string name="editor_cloud_relight_preview_accept">Accept relight</string>
+    <string name="editor_cloud_relight_preview_reject">Reject, keep background</string>
+    <string name="editor_cloud_relight_applied">Background and relight applied (one undo step)</string>
+    <string name="editor_cloud_relight_rejected">Background kept, relight not applied</string>
+    <string name="editor_cloud_relight_failed">Relight failed; the subject and existing layers are unchanged, you can still accept this background</string>
+    <string name="editor_cloud_relight_discarded">Background result discarded</string>
+    <string name="editor_cloud_relight_unavailable">The current model cannot do a subject-local relight request</string>
+
+    <!-- Model selection -->
+    <string name="editor_cloud_model_label">Model: %1$s</string>
+    <string name="editor_cloud_model_unknown">Capability unknown</string>
+    <string name="editor_cloud_model_capability_unknown">The selected model has no declared capability, so it cannot be sent. Declare its capability in Settings or pick a declared model.</string>
+    <string name="editor_cloud_model_pick_title">Pick a model (this session only)</string>
+    <string name="editor_cloud_model_pick_item">%1$s · %2$s</string>
+    <string name="editor_cloud_model_pick_unknown">%1$s (capability unknown)</string>
+    <string name="editor_cloud_model_pick_current">%1$s ✓</string>
+    <string name="editor_cloud_model_pick_recommended">%1$s (fits this task)</string>
+    <string name="editor_cloud_model_pick_status">%1$s (%2$s)</string>
+    <string name="editor_cloud_model_none">No model is configured yet</string>
+    <string name="editor_cloud_model_unknown_hint">Capability not declared, cannot send</string>
+    <string name="editor_cloud_model_task_unsupported">This model does not declare that task, so it cannot be sent; pick a model that does</string>
+    <string name="editor_cloud_model_task_unsupported_hint">Task not declared, cannot send</string>
+    <string name="editor_cloud_model_limit_exceeded">This upload exceeds the model\'s declared size limit, so it cannot be sent</string>
+    <string name="editor_cloud_model_limit_exceeded_hint">Above this model\'s upload limit</string>
+    <string name="editor_cloud_model_format_unsupported">The model\'s declared input/output shapes are incompatible with this app</string>
+    <string name="editor_cloud_model_format_unsupported_hint">Shapes incompatible</string>
+    <string name="editor_cloud_provider_config_changed">The configuration changed or was deleted, so this request was cancelled; confirm the endpoint and model again</string>
+
+    <!-- Pre-send confirmation -->
+    <string name="editor_cloud_confirm_title">Confirm before sending</string>
+    <string name="editor_cloud_confirm_provider">Provider: %1$s</string>
+    <string name="editor_cloud_confirm_endpoint">Endpoint: %1$s</string>
+    <string name="editor_cloud_confirm_model">Model: %1$s</string>
+    <string name="editor_cloud_confirm_model_unknown">Model: %1$s (capability unknown, sending blocked)</string>
+    <string name="editor_cloud_confirm_upload">Will upload: %1$d × %2$d px (long edge %1$d px)</string>
+    <string name="editor_cloud_confirm_mask">Mask size: %1$d × %2$d px</string>
+    <string name="editor_cloud_confirm_requests">Requests this time: %1$d</string>
+    <string name="editor_cloud_confirm_cost">The endpoint provider may charge for this request; timeouts and failures are never retried automatically.</string>
+    <string name="editor_cloud_confirm_send">Send</string>
+    <string name="editor_cloud_confirm_cancel">Cancel</string>
+
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">First cloud-generated edit</string>
-    <string name="editor_cloud_consent_message">The photo is stripped of all EXIF / GPS metadata and scaled so its long edge is at most 2048 px before it is sent directly to the BYOK endpoint you configured (OpenAI / Gemini / self-hosted ComfyUI). PhotoSync never sees or stores your photo or API key; the endpoint provider may charge for the request.</string>
+    <string name="editor_cloud_consent_message">The photo is stripped of all EXIF / GPS metadata and scaled so its long edge is at most 2048 px before it is sent directly to the BYOK endpoint you configured (OpenAI / Gemini / Volcengine Ark / self-hosted ComfyUI). PhotoSync never sees or stores your photo or API key; the endpoint provider may charge for the request.</string>
     <string name="editor_cloud_consent_accept">I understand, send it</string>
     <string name="editor_cloud_consent_cancel">Cancel</string>
 
     <!-- Geometry conflict guard -->
     <string name="editor_cloud_geometry_title">Geometry change affects the cloud layer</string>
-    <string name="editor_cloud_geometry_message">This photo contains a CloudEditLayer bound to the current crop. Changing crop, rotation, perspective or liquify requires removing that layer first.</string>
-    <string name="editor_cloud_geometry_remove">Remove layer and apply geometry</string>
+    <string name="editor_cloud_geometry_message">These cloud layers are bound to the previous crop and will be removed if the new crop, rotation, perspective or liquify is applied: %1$s. Cancel to keep every layer.</string>
+    <plurals name="editor_cloud_geometry_remove_count">
+        <item quantity="one">Remove the layer and apply</item>
+        <item quantity="other">Remove %1$d layers and apply</item>
+    </plurals>
+    <string name="editor_cloud_layer_join">, </string>
     <string name="editor_cloud_geometry_cancel">Cancel geometry change</string>
 
     <!-- Status and errors -->
     <string name="editor_cloud_prompt_required">Enter a prompt first</string>
     <string name="editor_cloud_painted_mask_missing">Paint the area to repaint first</string>
     <string name="editor_cloud_subject_mask_missing">Generate a subject mask first</string>
+    <string name="editor_cloud_layer_target_required">This photo already has split layers; choose Subject or Background before sending</string>
+    <string name="editor_cloud_mask_changed">The subject mask changed, so this result was not applied; send again</string>
+    <string name="editor_cloud_problem_asset_missing">This layer\'s asset is missing or failed verification. Regenerate it; it will not be deleted or retried automatically.</string>
+    <string name="editor_cloud_problem_subject_degraded">The subject layer\'s asset is missing or its framing does not match. The background layer/legacy base still renders; regenerate the subject layer.</string>
+    <string name="editor_cloud_problem_background_degraded">The background layer\'s asset is missing or its framing does not match. The subject layer/legacy base still renders; regenerate the background layer.</string>
+    <string name="editor_cloud_problem_base_degraded">The legacy base asset is missing or its framing does not match. The subject/background layers still overlay the original; regenerate or remove the base.</string>
+    <string name="editor_cloud_problem_mask_changed">The subject mask changed since this layer was generated. Regenerate the selected layer; the old layer is not deleted automatically.</string>
+    <string name="editor_cloud_problem_fixed_mask_missing">No readable fixed subject mask, so this layer cannot be composed. Generate a subject mask first.</string>
+    <string name="editor_cloud_problem_base_kept_mask_changed">The subject mask changed, so the subject/background layers cannot be composed. The earlier whole-image cloud base is kept, so the photo does not fall back to the original.</string>
+    <string name="editor_cloud_problem_base_kept_fixed_mask_missing">No readable fixed subject mask, so the subject/background layers cannot be composed. The earlier whole-image cloud base is kept, so the photo does not fall back to the original.</string>
+    <string name="editor_cloud_problem_source_aspect_missing">This framing needs the original photo\'s aspect ratio to map the subject mask. Reopen the photo or regenerate the subject mask.</string>
+    <string name="editor_cloud_problem_base_kept_source_aspect_missing">This framing cannot map the subject mask, so the subject/background layers are not composed. The earlier whole-image cloud base is kept, so the photo does not fall back to the original.</string>
+    <string name="editor_cloud_problem_opacity_zero">This layer\'s opacity is 0, so nothing from it is shown.</string>
+    <string name="editor_cloud_problem_geometry_mismatch">This layer does not match the current framing. Regenerate or remove it; it is not reprojected automatically.</string>
     <string name="editor_cloud_mask_unsupported">This endpoint has no mask node configured; only whole-image edits are available</string>
+    <string name="editor_cloud_mask_source_mismatch">The subject mask does not match the current photo\'s aspect (it may come from the pre-rotation or cropped frame). Nothing is uploaded this time, to avoid a misaligned mask; regenerate the subject mask</string>
     <string name="editor_cloud_source_unavailable">The frame is not ready yet, please retry</string>
     <string name="editor_cloud_applied">Cloud layer applied (colour grading stays available)</string>
     <string name="editor_cloud_failed">Cloud generation failed, check the endpoint settings and retry</string>
@@ -44,4 +120,28 @@
     <string name="editor_cloud_progress_submitting">Sending to the BYOK endpoint…</string>
     <string name="editor_cloud_progress_generating">Generating in the cloud…</string>
     <string name="editor_cloud_progress_downloading">Downloading the result…</string>
+    <!-- Ark native layer decomposition (subject / background two-layer edit) -->
+    <string name="editor_ark_split_entry">Ark split</string>
+    <string name="editor_ark_split_requires_ark">Layer decomposition only works with a Volcengine Ark profile</string>
+    <string name="editor_ark_split_model_unsupported">This model does not declare layer decomposition. Enable "layer decomposition" for the Ark model in Settings.</string>
+    <string name="editor_ark_split_confirm_title">Confirm the split request</string>
+    <string name="editor_ark_split_confirm_upload">Will upload: %1$d × %2$d px</string>
+    <string name="editor_ark_split_confirm_layers">Up to %1$d native layers are requested; only the subject and background roles are kept</string>
+    <string name="editor_ark_split_confirm_mask">The fixed subject mask is re-applied locally, so the regenerated base can never overwrite the protected subject pixels</string>
+    <string name="editor_ark_split_confirm_cost">A split is a separately billed generation request. Failures and timeouts are never retried and never re-sent to another endpoint.</string>
+    <string name="editor_ark_split_applied">Split into subject and background layers (protected by the fixed mask)</string>
+    <string name="editor_ark_split_failure_title">Split failed</string>
+    <string name="editor_ark_split_failure_message">Split failed: %1$s. No layer was produced and the request is not retried automatically.</string>
+    <string name="editor_ark_split_failure_fallback">Use an ordinary edit instead (sends one more request, may be billed again)</string>
+    <string name="editor_ark_split_failure_dismiss">OK</string>
+    <string name="editor_ark_split_fallback_applied">Fell back to an ordinary background edit (background role only)</string>
+    <string name="editor_ark_split_fallback_failed">The ordinary edit failed too; existing layers were not changed</string>
+    <string name="editor_ark_split_reason_auth">authentication failed, check the API key</string>
+    <string name="editor_ark_split_reason_timeout">the request timed out</string>
+    <string name="editor_ark_split_reason_rate_limited">rate limited or out of quota</string>
+    <string name="editor_ark_split_reason_server">server error</string>
+    <string name="editor_ark_split_reason_malformed">the response did not match the split contract</string>
+    <string name="editor_ark_split_reason_rejected">the endpoint rejected the request</string>
+    <string name="editor_ark_split_reason_network">the network is unreachable</string>
+    <string name="editor_ark_split_reason_unknown">an unknown error</string>
 </resources>

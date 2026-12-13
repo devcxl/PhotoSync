@@ -17,6 +17,7 @@ import cn.devcxl.photosync.editor.contract.UserPresetRecord
 import cn.devcxl.photosync.editor.domain.BuiltinPresets
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
+import cn.devcxl.photosync.editor.domain.EditGraphVersionGate
 import cn.devcxl.photosync.editor.domain.EditValidator
 
 /**
@@ -33,6 +34,10 @@ import cn.devcxl.photosync.editor.domain.EditValidator
  * whether to render a preview before it commits a row. [livePresetEnabled] is the master switch:
  * while it is off the id stays stored (so re-enabling restores it) but is never handed to the ingest
  * path.
+ *
+ * A row whose `schema_version` or JSON `schema` is newer than [EditGraph.CURRENT_SCHEMA_VERSION] is
+ * read-only for this build: [saveEditForPhoto] writes nothing and deletes nothing, so an older app
+ * can never drop the fields a newer one persisted (spec §7, [EditGraphVersionGate]).
  */
 class RoomEditStore(
     private val photoEditDao: PhotoEditDao,
@@ -55,12 +60,27 @@ class RoomEditStore(
         graph: EditGraph,
         previewCachePath: String?
     ) {
+        // Second line of defence for spec §7: a row written by a newer app version is never
+        // overwritten. The editor already refuses to open such a photo, but a tethered ingest, a
+        // preset apply or a stale editor instance could still reach this method.
+        val existing = photoEditDao.getByPhotoId(photoId)
+        if (existing != null && EditGraphVersionGate.isUnsupported(existing.schemaVersion, existing.graphJson)) {
+            // Nothing is written *and nothing is deleted*: an identity graph would otherwise take the
+            // delete branch below and drop the newer edit outright.
+            Timber.w(
+                "Refusing to overwrite the schema-%d edit of photoId=%d; this build writes schema %d",
+                existing.schemaVersion,
+                photoId,
+                EditGraph.CURRENT_SCHEMA_VERSION
+            )
+            return
+        }
         val sanitized = EditValidator.sanitize(graph)
         if (sanitized.isIdentity()) {
             deleteEditForPhoto(photoId)
             return
         }
-        // Migration-on-write: a v1 row loaded into the editor is persisted back as a v2 document
+        // Migration-on-write: a v1 row loaded into the editor is persisted back as a v3 document
         // even when the user only touched a v1 axis, so every new row advertises the current schema.
         val upgraded = sanitized.copy(schema = EditGraph.CURRENT_SCHEMA_VERSION)
         val entity = PhotoEditEntity(

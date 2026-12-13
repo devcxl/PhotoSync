@@ -236,22 +236,13 @@ internal class OffscreenPreviewChain(
         request: OffscreenPreviewRequest,
         width: Int,
         height: Int
-    ): CloudLayerPixels? {
-        val layer = graph.cloudLayer ?: return null
-        val assets = request.cloudAssets ?: return null
-        if (!CloudGeometryDigest.matches(layer, graph.geometry)) {
-            Timber.w("Offscreen preview skips the cloud layer: geometry digest mismatch")
-            return null
-        }
-        val blender = CloudLayerBlender(assets)
-        return when (val loaded = blender.prepare(layer, graph.geometry, width, height)) {
-            is CloudLayerLoad.Ready -> loaded.pixels
-            is CloudLayerLoad.NotApplied -> {
-                Timber.w("Offscreen preview skips the cloud layer: %s", loaded.status)
-                null
-            }
-        }
-    }
+    ): CloudLayerPixels? = CloudPreviewBlend.prepare(
+        request.cloudAssets,
+        graph,
+        width,
+        height,
+        sourceAspect = request.source.width.toFloat() / request.source.height.toFloat()
+    )
 
     private fun checkpoint(guard: PreviewRenderGuard): Boolean {
         if (guard.isStillValid()) return true

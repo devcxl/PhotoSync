@@ -25,8 +25,8 @@ internal object AiCloudSpecs {
             modifiedLabelRes = R.string.editor_tool_ai_cloud_modified,
             parameterKey = EditParameterKey.AI_CLOUD,
             controlStyle = EditorControlStyle.CLOUD,
-            isModified = { graph -> graph.cloudLayer != null },
-            reset = { graph -> graph.copy(cloudLayer = null) }
+            isModified = { graph -> graph.cloudLayers.isNotEmpty() },
+            reset = { graph -> graph.copy(cloudLayers = emptyList()) }
         )
     )
 }

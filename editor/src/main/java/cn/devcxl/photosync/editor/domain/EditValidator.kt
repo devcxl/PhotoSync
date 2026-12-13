@@ -2,7 +2,7 @@ package cn.devcxl.photosync.editor.domain
 
 /**
  * Sanitizes an [EditGraph] at persistence and UI boundaries, rejecting `NaN`/`Infinity`
- * and clamping every numeric parameter — including the schema v2 AI groups — into its legal
+ * and clamping every numeric parameter — including the schema v3 AI groups — into its legal
  * domain range before it can reach shader uniforms or an external asset loader.
  */
 object EditValidator {
@@ -21,7 +21,7 @@ object EditValidator {
      * Numeric parameters are clamped into their documented range, `NaN`/infinity falls back to the
      * neutral default, and asset references that could escape the app's private storage degrade to
      * "no reference". The schema is raised to [EditGraph.CURRENT_SCHEMA_VERSION] whenever the graph
-     * carries AI groups, so a sanitized graph always serializes its full v2 shape.
+     * carries AI groups, so a sanitized graph always serializes its full v3 shape.
      *
      * @param graph Untrusted graph, typically a decoded Room row or a UI draft.
      * @return A new sanitized graph; [graph] itself is not mutated.
@@ -30,12 +30,12 @@ object EditValidator {
         val subject = sanitizeSubject(graph.subject)
         val inpaint = sanitizeInpaint(graph.inpaint)
         val sky = sanitizeSky(graph.sky)
-        val cloudLayer = sanitizeCloudLayer(graph.cloudLayer)
+        val cloudLayers = sanitizeCloudLayers(graph.cloudLayers)
         val rawDenoise = sanitizeRawDenoise(graph.rawDenoise)
         val carriesAiOps = graph.subject != SubjectOps() ||
             graph.inpaint.isNotEmpty() ||
             graph.sky != SkyOps() ||
-            graph.cloudLayer != null ||
+            graph.cloudLayers.isNotEmpty() ||
             rawDenoise.enabled
         return EditGraph(
             schema = if (carriesAiOps) {
@@ -53,7 +53,7 @@ object EditValidator {
             subject = subject,
             inpaint = inpaint,
             sky = sky,
-            cloudLayer = cloudLayer,
+            cloudLayers = cloudLayers,
             rawDenoise = rawDenoise
         )
     }
@@ -272,8 +272,38 @@ object EditValidator {
             opacity = layer.opacity.clampUnsigned100(),
             featherPx = sanitizeFloat(layer.featherPx, 0.0f, 0.0f, MAX_CLOUD_FEATHER_PX),
             geometryDigest = layer.geometryDigest.trim().take(MAX_GEOMETRY_DIGEST_LENGTH),
-            providerTag = layer.providerTag.trim().take(MAX_PROVIDER_TAG_LENGTH)
+            providerTag = layer.providerTag.trim().take(MAX_PROVIDER_TAG_LENGTH),
+            role = layer.role,
+            // Only a content-addressed SubjectMask may live here; a provider blend mask is rejected
+            // so the renderer's fixed-mask lookup can never read the wrong PNG.
+            fixedMaskRef = layer.fixedMaskRef
+                ?.let(::sanitizeRelativePath)
+                ?.takeIf { FIXED_MASK_NAME.containsMatchIn(it) }
         )
+    }
+
+    /**
+     * Sanitizes the layer set, keeping at most one layer per role.
+     *
+     * The two editable roles are subject and background; a legacy [LayerRole.UNSPECIFIED] entry is
+     * the pre-split **base** layer, not a third editable role. It survives alongside both roles so
+     * adding a background to an old whole-image result never drops the pixels the untouched region
+     * must keep. Duplicate roles collapse to their first surviving entry, so the role count is the
+     * only cap on the list.
+     */
+    private fun sanitizeCloudLayers(layers: List<CloudEditLayerRef>): List<CloudEditLayerRef> {
+        val seen = HashSet<LayerRole>(LayerRole.entries.size)
+        return layers.asSequence()
+            .mapNotNull(::sanitizeCloudLayer)
+            .sortedBy {
+                when (it.role) {
+                    LayerRole.SUBJECT -> 0
+                    LayerRole.BACKGROUND -> 1
+                    LayerRole.UNSPECIFIED -> 2
+                }
+            }
+            .filter { seen.add(it.role) }
+            .toList()
     }
 
     /**
@@ -299,4 +329,7 @@ object EditValidator {
 
     /** Id of the only RAW-denoise artifact this schema knows how to run. */
     private const val RAW_DENOISE_MODEL_ID = "treenet-denoise-light"
+
+    /** A fixed-mask reference must name a content-addressed `SubjectMask` PNG, not a blend mask. */
+    private val FIXED_MASK_NAME = Regex("(?:^|/)subject_mask_[0-9a-fA-F]{64}\\.png$")
 }

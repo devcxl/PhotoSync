@@ -7,6 +7,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
+import cn.devcxl.photosync.editor.domain.EditGraphVersionGate
 import cn.devcxl.photosync.editor.domain.LiquifySession
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
 
@@ -17,6 +18,9 @@ import cn.devcxl.photosync.editor.render.EditorPreviewSession
  * A liquify reference whose payload is missing or fails its SHA-256 check is dropped instead of
  * rendering a warp the user cannot see or repair — the same "source missing" degradation the spec
  * asks for.
+ *
+ * A document written by a newer app version is never decoded: [LoadedState.unsupportedVersion]
+ * reports it so the screen can refuse the edit instead of overwriting the newer data.
  */
 internal class EditorSessionLoader(
     private val photoId: Long,
@@ -27,12 +31,17 @@ internal class EditorSessionLoader(
     /**
      * The state restored by [load].
      *
-     * @property graph The graph to adopt, already stripped of a stale liquify reference.
+     * @property graph The graph to adopt, already stripped of a stale liquify reference. It is the
+     *   neutral graph when [unsupportedVersion] is true, because that document is never decoded.
      * @property hasSource False when the photo's pixels could not be decoded at all.
+     * @property unsupportedVersion True when the stored edit was written by a newer app version. The
+     *   caller must refuse to edit the photo instead of saving over it (see
+     *   [cn.devcxl.photosync.editor.domain.EditGraphVersionGate]).
      */
     internal data class LoadedState(
         val graph: EditGraph,
-        val hasSource: Boolean
+        val hasSource: Boolean,
+        val unsupportedVersion: Boolean = false
     )
 
     /**
@@ -41,17 +50,27 @@ internal class EditorSessionLoader(
      */
     suspend fun load(sourcePath: String, isRaw: Boolean, preferLinear: Boolean): LoadedState =
         withContext(Dispatchers.IO) {
-            val stored = readPersistedGraph()
+            val persisted = readPersistedGraph()
             val source = previewSession.loadSource(
                 sourcePath = sourcePath,
                 isRaw = isRaw,
                 preferLinear = preferLinear
             )
-            val graph = dropMissingArtifacts(stored)
+            val graph = if (persisted.unsupportedVersion) {
+                // The pixels are still staged: only the newer document is left alone, so the caller
+                // can report the version problem instead of a misleading "source missing".
+                persisted.graph
+            } else {
+                dropMissingArtifacts(persisted.graph)
+            }
             // Composing on the IO dispatcher keeps the first frame correct without a UI freeze: the
             // repaired copy of a 24MP preview is a ~33MB buffer copy plus the patch boxes.
-            if (source != null) previewSession.applyInpaintOverlay(graph)
-            LoadedState(graph = graph, hasSource = source != null)
+            if (source != null && !persisted.unsupportedVersion) previewSession.applyInpaintOverlay(graph)
+            LoadedState(
+                graph = graph,
+                hasSource = source != null,
+                unsupportedVersion = persisted.unsupportedVersion
+            )
         }
 
     /**
@@ -74,13 +93,39 @@ internal class EditorSessionLoader(
         return adopted
     }
 
-    private suspend fun readPersistedGraph(): EditGraph {
+    /**
+     * Reads the persisted graph, refusing to decode a document a newer app version wrote.
+     *
+     * The version probe happens on the raw columns and before any decoding or sanitizing, so the
+     * newer document is neither clamped to the current model nor re-serialized on the next save.
+     */
+    private suspend fun readPersistedGraph(): PersistedGraph {
         val existingRecord = EditorHostRegistry.editStore?.getEditForPhoto(photoId)
-        return existingRecord?.graphJson?.let { json ->
+        if (EditGraphVersionGate.isUnsupported(
+                schemaVersion = existingRecord?.schemaVersion,
+                graphJson = existingRecord?.graphJson
+            )
+        ) {
+            Timber.w(
+                "Photo %d holds a schema-%d edit newer than %d; leaving it untouched instead of decoding it",
+                photoId,
+                existingRecord?.schemaVersion,
+                EditGraph.CURRENT_SCHEMA_VERSION
+            )
+            return PersistedGraph(graph = EditGraph(), unsupportedVersion = true)
+        }
+        val graph = existingRecord?.graphJson?.let { json ->
             EditGraphJsonCodec.decode(json) ?: run {
                 Timber.w("Corrupt EditGraph JSON for photoId=%d; resetting to neutral", photoId)
                 EditGraph()
             }
         } ?: EditGraph()
+        return PersistedGraph(graph = graph, unsupportedVersion = false)
     }
+
+    /** The graph to adopt plus whether it was withheld because a newer app version wrote it. */
+    private data class PersistedGraph(
+        val graph: EditGraph,
+        val unsupportedVersion: Boolean
+    )
 }

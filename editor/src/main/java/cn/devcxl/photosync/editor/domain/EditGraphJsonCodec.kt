@@ -3,7 +3,7 @@ package cn.devcxl.photosync.editor.domain
 import java.util.Locale
 
 /**
- * Pure-Kotlin JSON serializer and parser for [EditGraph] v2.
+ * Pure-Kotlin JSON serializer and parser for [EditGraph] v3.
  *
  * The encoder always writes every group, while the decoder treats missing fields as neutral
  * defaults. A schema v1 document therefore decodes losslessly: its absent AI groups fall back to
@@ -15,11 +15,11 @@ import java.util.Locale
 object EditGraphJsonCodec {
 
     /**
-     * Serializes [graph] into the compact schema v2 JSON document persisted in `photo_edits`.
+     * Serializes [graph] into the compact schema v3 JSON document persisted in `photo_edits`.
      *
      * The graph is sanitized first, so the document never carries `NaN`/infinity or an escaping
      * asset path regardless of where the graph came from. Every group is written, including the
-     * neutral AI defaults, which keeps decode symmetric for v2 rows.
+     * neutral AI defaults, which keeps decode symmetric for v3 rows.
      *
      * @param graph Graph to persist; it is sanitized, not mutated.
      * @return The JSON document, safe to store as a Room text column.
@@ -48,7 +48,7 @@ object EditGraphJsonCodec {
         sb.append(',')
         encodeSky(sb, clean.sky)
         sb.append(',')
-        encodeCloudLayer(sb, clean.cloudLayer)
+        encodeCloudLayers(sb, clean.cloudLayers)
         sb.append(',')
         encodeRawDenoise(sb, clean.rawDenoise)
         sb.append('}')
@@ -60,6 +60,30 @@ object EditGraphJsonCodec {
      * structurally invalid.
      */
     fun decode(json: String): EditGraph? = EditGraphJsonDecoder.decode(json)
+
+    /**
+     * Reads the root `schema` of a serialized document without decoding it.
+     *
+     * The newer-schema guard needs to classify a persisted row *before* it is decoded: decoding
+     * clamps the graph to the current model and the next save re-encodes it, so a document written
+     * by a newer app would lose its unknown fields permanently. This probe builds no [EditGraph] and
+     * runs no [EditValidator] sanitizing — it only parses the root object.
+     *
+     * @param json Serialized `EditGraph` document.
+     * @return The root `schema` value, or `null` when [json] is blank, is not a JSON object, or
+     *   carries no numeric `schema` field.
+     */
+    fun schemaOf(json: String): Int? {
+        if (json.isBlank()) return null
+        val root = try {
+            MiniJsonParser(json).parseValue() as? Map<*, *> ?: return null
+        } catch (_: IllegalArgumentException) {
+            return null
+        } catch (_: IndexOutOfBoundsException) {
+            return null
+        }
+        return (root["schema"] as? Number)?.toInt()
+    }
 
     private fun encodeGeometry(sb: StringBuilder, g: GeometryOps) {
         sb.append("\"geometry\":{")
@@ -246,19 +270,21 @@ object EditGraphJsonCodec {
         sb.append('}')
     }
 
-    private fun encodeCloudLayer(sb: StringBuilder, layer: CloudEditLayerRef?) {
-        sb.append("\"cloudLayer\":")
-        if (layer == null) {
-            sb.append("null")
-            return
+    private fun encodeCloudLayers(sb: StringBuilder, layers: List<CloudEditLayerRef>) {
+        sb.append("\"cloudLayers\":[")
+        layers.forEachIndexed { index, layer ->
+            if (index > 0) sb.append(',')
+            sb.append("{\"imageRelPath\":").append(quote(layer.imageRelPath)).append(',')
+            sb.append("\"maskRelPath\":").append(layer.maskRelPath?.let(::quote) ?: "null").append(',')
+            sb.append("\"sha256\":").append(quote(layer.sha256)).append(',')
+            sb.append("\"opacity\":").append(layer.opacity).append(',')
+            sb.append("\"featherPx\":").append(fmt(layer.featherPx)).append(',')
+            sb.append("\"geometryDigest\":").append(quote(layer.geometryDigest)).append(',')
+            sb.append("\"providerTag\":").append(quote(layer.providerTag)).append(',')
+            sb.append("\"role\":").append(quote(layer.role.wireName)).append(',')
+            sb.append("\"fixedMaskRef\":").append(layer.fixedMaskRef?.let(::quote) ?: "null").append('}')
         }
-        sb.append("{\"imageRelPath\":").append(quote(layer.imageRelPath)).append(',')
-        sb.append("\"maskRelPath\":").append(layer.maskRelPath?.let(::quote) ?: "null").append(',')
-        sb.append("\"sha256\":").append(quote(layer.sha256)).append(',')
-        sb.append("\"opacity\":").append(layer.opacity).append(',')
-        sb.append("\"featherPx\":").append(fmt(layer.featherPx)).append(',')
-        sb.append("\"geometryDigest\":").append(quote(layer.geometryDigest)).append(',')
-        sb.append("\"providerTag\":").append(quote(layer.providerTag)).append('}')
+        sb.append(']')
     }
 
     private fun encodeRawDenoise(sb: StringBuilder, ops: RawDenoiseOps) {

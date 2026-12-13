@@ -35,7 +35,7 @@ class OpenAiEditProvider(
     private val credential: ByokCredential,
     private val networkPolicy: CloudNetworkPolicy,
     private val connectTimeoutMs: Int = CloudNetworkPolicy.DEFAULT_CONNECT_TIMEOUT_MS,
-    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS
+    private val readTimeoutMs: Int = CLOUD_DEFAULT_READ_TIMEOUT_MS
 ) : CloudEditProvider {
 
     override val kind: CloudProviderKind = CloudProviderKind.OPENAI_COMPATIBLE
@@ -82,7 +82,13 @@ class OpenAiEditProvider(
         }
         val allowed = (endpoint as EndpointResolution.Allowed).check
         val startedAt = System.nanoTime()
-        val error = probeStatus(networkPolicy, allowed, authHeaders(), connectTimeoutMs, readTimeoutMs)
+        val error = probeStatus(
+            networkPolicy,
+            allowed,
+            authHeaders(credential),
+            connectTimeoutMs,
+            readTimeoutMs
+        )
         return if (error == null) {
             CloudConnectionResult.Reachable((System.nanoTime() - startedAt) / NANOS_PER_MILLI)
         } else {
@@ -121,12 +127,12 @@ class OpenAiEditProvider(
         val body = withPinnedConnection(
             policy = networkPolicy,
             endpoint = (endpoint as EndpointResolution.Allowed).check,
-            headers = authHeaders(),
+            headers = authHeaders(credential),
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = readTimeoutMs
         ) { connection ->
             writeMultipart(connection, multipart)
-            readResponse(connection)
+            readBoundedResponse(networkPolicy, connection)
         }
         return interpret(body)
     }
@@ -173,20 +179,6 @@ class OpenAiEditProvider(
         connection.outputStream.use { multipart.writeTo(it) }
     }
 
-    private fun readResponse(connection: HttpURLConnection): ByteArray {
-        val status = networkPolicy.requireNonRedirectResponse(connection)
-        if (status !in 200..299) {
-            val body = runCatching { networkPolicy.readResponseBody(connection) }.getOrNull()
-            val error = statusToCloudError(
-                status,
-                retryAfterSeconds(connection),
-                providerErrorMessage(body)
-            )
-            throw CloudHttpFailure(error)
-        }
-        return networkPolicy.readResponseBody(connection)
-    }
-
     private suspend fun interpret(body: ByteArray): CloudEditResult {
         val json = parseJsonObject(body)
             ?: return CloudEditResult.Failure(
@@ -224,19 +216,6 @@ class OpenAiEditProvider(
             )
         }
 
-    private fun authHeaders(): Map<String, String> {
-        val headers = LinkedHashMap<String, String>(2)
-        val customName = credential.customAuthHeaderName
-        val customValue = credential.customAuthHeaderValue
-        if (isSafeHeader(customName, customValue)) {
-            headers[checkNotNull(customName)] = checkNotNull(customValue)
-        } else if (credential.apiKey.isNotBlank()) {
-            headers["Authorization"] = "Bearer ${credential.apiKey.trim()}"
-        }
-        headers["Accept"] = "application/json"
-        return headers
-    }
-
     private fun mimeForFormat(format: String): String = when (format.lowercase()) {
         "jpeg", "jpg" -> "image/jpeg"
         "webp" -> "image/webp"
@@ -253,8 +232,5 @@ class OpenAiEditProvider(
         const val MAX_IMAGE_BYTES = 50L * 1024 * 1024
         const val MAX_MASK_BYTES = 4L * 1024 * 1024
         const val NANOS_PER_MILLI = 1_000_000L
-
-        /** OpenAI recommends at least 120 s: generation regularly takes 10-60 s. */
-        const val DEFAULT_READ_TIMEOUT_MS = 120_000
     }
 }

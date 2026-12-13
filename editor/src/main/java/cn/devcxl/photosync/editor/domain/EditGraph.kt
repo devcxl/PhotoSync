@@ -420,10 +420,46 @@ data class SkyOps(
 }
 
 /**
+ * Role of one [CloudEditLayerRef] inside the subject/background [LayerSplit].
+ *
+ * Legacy layers written before the split carry no role and decode to [UNSPECIFIED]. Neither the
+ * renderer nor the asset collector may infer a role from the mere presence of a layer: "a layer
+ * exists" never means "foreground".
+ */
+enum class LayerRole(val wireName: String) {
+    SUBJECT("subject"),
+    BACKGROUND("background"),
+    UNSPECIFIED("");
+
+    companion object {
+        /** Maps a persisted role name; a missing or unknown value means [UNSPECIFIED]. */
+        fun fromWireName(raw: String?): LayerRole =
+            entries.firstOrNull { it.wireName.isNotEmpty() && it.wireName.equals(raw, ignoreCase = true) }
+                ?: UNSPECIFIED
+    }
+}
+
+/**
+ * The layer a new cloud edit is applied to.
+ *
+ * This is current selection state, not an edit parameter: switching it changes no generated pixel
+ * and it is never persisted inside a layer.
+ */
+enum class LayerTarget(val role: LayerRole) {
+    SUBJECT(LayerRole.SUBJECT),
+    BACKGROUND(LayerRole.BACKGROUND)
+}
+
+/**
  * A pixel layer returned by a BYOK cloud edit endpoint (P4).
  *
  * The layer is mounted in the Post-Pass A / Pre-Pass B space and bound to the geometry digest it
- * was generated for; a later geometry change invalidates it.
+ * was generated for; a later geometry change invalidates it. [role] is explicit for every layer the
+ * subject/background split writes; older single-layer results keep [LayerRole.UNSPECIFIED].
+ *
+ * [maskRelPath] is the **provider blend mask** the service persisted (a coverage PNG). [fixedMaskRef]
+ * is the content-addressed `SubjectMask` a role layer was generated against, so the renderer and the
+ * offline collector never confuse the two. Legacy layers leave [fixedMaskRef] `null`.
  */
 data class CloudEditLayerRef(
     val imageRelPath: String,
@@ -432,7 +468,9 @@ data class CloudEditLayerRef(
     val opacity: Int = 100,
     val featherPx: Float = 0.0f,
     val geometryDigest: String = "",
-    val providerTag: String = ""
+    val providerTag: String = "",
+    val role: LayerRole = LayerRole.UNSPECIFIED,
+    val fixedMaskRef: String? = null
 )
 
 /**
@@ -478,11 +516,13 @@ data class RawDenoiseOps(
 }
 
 /**
- * Non-destructive parametric edit graph v2 for a single photo.
+ * Non-destructive parametric edit graph for a single photo.
  *
- * Schema v2 adds the optional AI groups ([subject], [inpaint], [sky], [cloudLayer] and
- * [rawDenoise]). Every one defaults to a neutral value, so a v1 document and an untouched v2 graph
- * both report [isIdentity] and keep the renderer's zero-cost short circuit.
+ * Schema v3 replaces the single optional `cloudLayer` with the [cloudLayers] set of the
+ * subject/background [LayerSplit]. Every AI group defaults to a neutral value, so an untouched
+ * graph reports [isIdentity] and keeps the renderer's zero-cost short circuit. A v1/v2 document
+ * still decodes losslessly: its absent `cloudLayers` falls back to an empty list, and a legacy
+ * single `cloudLayer` becomes the one element of the set with [LayerRole.UNSPECIFIED].
  */
 data class EditGraph(
     val schema: Int = CURRENT_SCHEMA_VERSION,
@@ -496,7 +536,7 @@ data class EditGraph(
     val subject: SubjectOps = SubjectOps(),
     val inpaint: List<InpaintPatchRef> = emptyList(),
     val sky: SkyOps = SkyOps(),
-    val cloudLayer: CloudEditLayerRef? = null,
+    val cloudLayers: List<CloudEditLayerRef> = emptyList(),
     val rawDenoise: RawDenoiseOps = RawDenoiseOps()
 ) {
     /**
@@ -514,8 +554,35 @@ data class EditGraph(
             subject.isIdentity() &&
             inpaint.isEmpty() &&
             sky.isIdentity() &&
-            cloudLayer == null &&
+            cloudLayers.isEmpty() &&
             rawDenoise.isIdentity()
+
+    /** The single layer explicitly carrying [role], or `null`. Never inferred from other layers. */
+    fun layerForRole(role: LayerRole): CloudEditLayerRef? =
+        cloudLayers.firstOrNull { it.role == role }
+
+    /** True when at least one layer carries an explicit subject/background role. */
+    fun hasRoleLayers(): Boolean = cloudLayers.any { it.role != LayerRole.UNSPECIFIED }
+
+    /**
+     * Replaces the layer carrying [updated]'s role, or appends it.
+     *
+     * The other role is left untouched, so a background edit never rewrites the subject layer.
+     * Layers of [LayerRole.UNSPECIFIED] replace the first legacy entry.
+     */
+    fun withLayerReplacing(updated: CloudEditLayerRef): EditGraph {
+        val index = cloudLayers.indexOfFirst { it.role == updated.role }
+        val layers = if (index >= 0) {
+            cloudLayers.toMutableList().also { it[index] = updated }
+        } else {
+            cloudLayers + updated
+        }
+        return copy(cloudLayers = layers)
+    }
+
+    /** Removes every layer carrying [role]; the other role is preserved. */
+    fun withoutRole(role: LayerRole): EditGraph =
+        copy(cloudLayers = cloudLayers.filterNot { it.role == role })
 
     /**
      * True when Pass A (crop, rotate, straighten, perspective, lateral CA or warp mesh) must run;
@@ -525,6 +592,6 @@ data class EditGraph(
         !geometry.isIdentity() || effects.ca.hasLateralCa() || hasWarp
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
     }
 }

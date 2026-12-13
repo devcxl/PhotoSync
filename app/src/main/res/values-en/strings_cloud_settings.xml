@@ -6,7 +6,9 @@
     <string name="cloud_master_title">Enable cloud generative edits (BYOK)</string>
     <string name="cloud_master_desc">Off by default. When enabled, only edits you start send an EXIF-free copy to the endpoint you configured; secrets are encrypted with the on-device AndroidKeyStore.</string>
     <string name="cloud_master_off_hint">Cloud features are off: the app sends nothing to any external endpoint until you enable the switch above.</string>
-    <string name="cloud_intro">Pure BYOK. The app ships no backend; enter your own OpenAI-compatible gateway, Gemini or self-hosted ComfyUI endpoint.</string>
+    <string name="cloud_layered_title">Experimental: layered edits (subject / background)</string>
+    <string name="cloud_layered_desc">Off by default, independent of the BYOK switch above. Only when enabled do the subject/background targets, Ark native decomposition and relight entries appear; those paths still mean extra uploads and extra cost. Turning it off keeps saved layered results opening, previewing offline and exporting, and leaves legacy single-layer edits untouched.</string>
+    <string name="cloud_intro">Pure BYOK. The app ships no backend; enter your own OpenAI-compatible gateway, Gemini, Volcengine Ark or self-hosted ComfyUI endpoint.</string>
 
     <!-- Profile list -->
     <string name="cloud_profiles_title">Provider profiles</string>
@@ -17,10 +19,12 @@
     <string name="cloud_kind_openai">OpenAI compatible</string>
     <string name="cloud_kind_gemini">Gemini Interactions</string>
     <string name="cloud_kind_comfy">ComfyUI (self-hosted)</string>
+    <string name="cloud_kind_ark">Volcengine Ark (Seedream)</string>
     <string-array name="cloud_provider_kinds">
         <item>@string/cloud_kind_openai</item>
         <item>@string/cloud_kind_gemini</item>
         <item>@string/cloud_kind_comfy</item>
+        <item>@string/cloud_kind_ark</item>
     </string-array>
 
     <!-- Form -->
@@ -28,9 +32,9 @@
     <string name="cloud_field_name">Name</string>
     <string name="cloud_field_kind">Provider</string>
     <string name="cloud_field_base_url">Base URL</string>
-    <string name="cloud_base_url_hint">Gateway root without /v1: https://… or an explicitly allowed LAN http://192.168.x.x:8188</string>
+    <string name="cloud_base_url_hint">Gateway root without a version path: https://… or an explicitly allowed LAN http://192.168.x.x:8188; Ark uses https://ark.cn-beijing.volces.com (no /api/v3)</string>
     <string name="cloud_field_model">Model</string>
-    <string name="cloud_model_hint">Enter a model your gateway actually serves (no retired model is hardcoded)</string>
+    <string name="cloud_model_hint">Enter a model your gateway actually serves (no retired model is hardcoded); for Ark use the model id copied from its console</string>
     <string name="cloud_field_api_key">API key / token</string>
     <string name="cloud_api_key_hint_saved">Saved: %1$s (leave blank to keep)</string>
     <string name="cloud_api_key_hint_empty">Enter a secret; it is encrypted on this device</string>
@@ -53,6 +57,66 @@
     <string name="cloud_lan_warning">Warning: cleartext HTTP is visible to others on the same network. Only literal private IPv4 (10.x, 172.16–31.x, 192.168.x or 127.0.0.1) is accepted, and the resolved addresses are checked again.</string>
     <string name="cloud_background">Use background polling (Gemini)</string>
     <string name="cloud_background_desc">More robust for long jobs; a timed-out submit is never retried automatically, so it cannot double-bill.</string>
+
+    <!-- Model list -->
+    <string name="cloud_models_title">Models</string>
+    <string name="cloud_models_hint">One provider can hold several models. Each model declares its own capability, so switching models never means retyping the endpoint or the secret.</string>
+    <string name="cloud_model_add">Add model</string>
+    <string name="cloud_models_empty">This provider has no models yet.</string>
+    <string name="cloud_model_active">Default</string>
+    <string name="cloud_model_default">Make default</string>
+    <string name="cloud_model_edit">Edit</string>
+    <string name="cloud_model_delete">Delete</string>
+    <string name="cloud_model_capability_summary">Tasks: %1$s · Mask: %2$s · Max long edge: %3$s</string>
+    <string name="cloud_model_capability_io">Input: %1$s → Output: %2$s · Max size: %3$s</string>
+    <string name="cloud_model_capability_transparent">Output may carry transparency</string>
+    <string name="cloud_model_capability_safety">Safety: %1$s</string>
+    <string name="cloud_model_capability_workflow">Workflow: %1$s</string>
+    <string name="cloud_model_limit_bytes">%1$d bytes</string>
+    <string name="cloud_model_capability_unknown">Capability unknown (stored, never auto-selected, never sent when picked by hand)</string>
+    <string name="cloud_model_limit_edge">%1$d px</string>
+    <string name="cloud_model_limit_none">not declared</string>
+    <string name="cloud_model_task_whole">whole image</string>
+    <string name="cloud_model_task_painted">painted</string>
+    <string name="cloud_model_task_background">background</string>
+    <string name="cloud_model_task_split">Layer decomposition</string>
+    <string name="cloud_model_task_none">not declared</string>
+    <string name="cloud_model_join">, </string>
+    <string name="cloud_model_mask_hard">hard mask</string>
+    <string name="cloud_model_mask_soft">soft semantics</string>
+    <string name="cloud_model_mask_none">no mask</string>
+    <string name="cloud_model_dialog_add_title">Add model</string>
+    <string name="cloud_model_dialog_edit_title">Edit model</string>
+    <string name="cloud_model_field_display_name">Display name</string>
+    <string name="cloud_model_field_model_name">Model identifier (the provider\'s model field)</string>
+    <string name="cloud_model_field_unknown">Capability unknown (stored, but never used for a task)</string>
+    <string name="cloud_model_field_tasks">Tasks it may run</string>
+    <string name="cloud_model_field_mask">Mask semantics</string>
+    <string name="cloud_model_field_max_edge">Max input long edge (px, optional)</string>
+    <string name="cloud_model_field_max_bytes">Max input bytes (optional)</string>
+    <string name="cloud_model_field_max_layers">Max split layers (blank = provider default)</string>
+    <string name="cloud_model_field_input_formats">Input shapes (comma-separated MIME)</string>
+    <string name="cloud_model_field_output_formats">Output shapes (comma-separated MIME)</string>
+    <string name="cloud_model_field_transparent">Output may carry transparency</string>
+    <string name="cloud_model_field_safety">Safety requirement (optional)</string>
+    <string name="cloud_model_field_workflow">Workflow requirement (optional)</string>
+    <string name="cloud_model_save">Save model</string>
+    <string name="cloud_model_validation_name">Enter the model display name</string>
+    <string name="cloud_model_validation_model_id">Enter the model identifier</string>
+    <string name="cloud_model_validation_tasks">Pick at least one task for a declared capability</string>
+    <string name="cloud_model_validation_max_edge">The long-edge limit must be a positive pixel count</string>
+    <string name="cloud_model_validation_max_bytes">The size limit must be a whole number of bytes</string>
+    <string name="cloud_model_validation_max_layers">The layer limit must be a positive whole number</string>
+    <string name="cloud_model_saved">Model saved</string>
+    <string name="cloud_model_deleted">Model deleted</string>
+    <string name="cloud_model_delete_title">Delete model</string>
+    <string name="cloud_model_delete_message">Delete “%1$s”? Every provider keeps at least one model.</string>
+    <string name="cloud_model_draft_hint">Save the profile first, then add models to it.</string>
+    <string-array name="cloud_model_mask_modes">
+        <item>@string/cloud_model_mask_hard</item>
+        <item>@string/cloud_model_mask_soft</item>
+        <item>@string/cloud_model_mask_none</item>
+    </string-array>
 
     <!-- Actions and status -->
     <string name="cloud_test_connection">Test connection</string>

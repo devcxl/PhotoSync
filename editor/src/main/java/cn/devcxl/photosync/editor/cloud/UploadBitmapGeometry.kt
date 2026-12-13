@@ -59,13 +59,29 @@ internal object UploadBitmapGeometry {
         return oriented
     }
 
+    /**
+     * Fits [width] x [height] inside [maxEdge] while keeping its aspect, rounding each edge
+     * independently.
+     *
+     * Shared with [CloudEditConfirmations.uploadSize], so the confirmation sheet shows the exact
+     * numbers the sanitizer will produce.
+     *
+     * @return The scaled `(width, height)`; unchanged when the long edge already fits.
+     */
+    fun scaledLongEdgeSize(width: Int, height: Int, maxEdge: Int): Pair<Int, Int> {
+        val longEdge = maxOf(width, height)
+        if (longEdge <= maxEdge) return width to height
+        val scale = maxEdge.toDouble() / longEdge
+        val scaledWidth = (width * scale).roundToInt().coerceIn(1, maxEdge)
+        val scaledHeight = (height * scale).roundToInt().coerceIn(1, maxEdge)
+        return scaledWidth to scaledHeight
+    }
+
     /** Scales [source] so its long edge fits [maxLongEdge], recycling it when replaced. */
     fun scaleToLongEdge(source: Bitmap, maxLongEdge: Int): Bitmap {
-        val longEdge = maxOf(source.width, source.height)
-        if (longEdge <= maxLongEdge) return source
-        val scale = maxLongEdge.toDouble() / longEdge
-        val targetWidth = (source.width * scale).roundToInt().coerceIn(1, maxLongEdge)
-        val targetHeight = (source.height * scale).roundToInt().coerceIn(1, maxLongEdge)
+        val (targetWidth, targetHeight) =
+            scaledLongEdgeSize(source.width, source.height, maxLongEdge)
+        if (targetWidth == source.width && targetHeight == source.height) return source
         val scaled = Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
         if (scaled !== source) source.recycle()
         return scaled
@@ -78,11 +94,9 @@ internal object UploadBitmapGeometry {
      * in-memory frame handed in by the editor is still in use after the upload is staged.
      */
     fun scaledCopy(source: Bitmap, maxLongEdge: Int): Bitmap {
-        val longEdge = maxOf(source.width, source.height)
-        if (longEdge <= maxLongEdge) return source
-        val scale = maxLongEdge.toDouble() / longEdge
-        val targetWidth = (source.width * scale).roundToInt().coerceIn(1, maxLongEdge)
-        val targetHeight = (source.height * scale).roundToInt().coerceIn(1, maxLongEdge)
+        val (targetWidth, targetHeight) =
+            scaledLongEdgeSize(source.width, source.height, maxLongEdge)
+        if (targetWidth == source.width && targetHeight == source.height) return source
         return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
     }
 }

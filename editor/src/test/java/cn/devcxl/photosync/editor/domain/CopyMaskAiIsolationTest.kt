@@ -9,7 +9,7 @@ import org.junit.Test
  * Seam under test: [CopyMask] and [PresetGraphMerger] — the strong isolation contract of the
  * pixel-level AI layers.
  *
- * `inpaint` and `cloudLayer` belong to the frame they were generated for. Neither a full-axis copy
+ * `inpaint` and `cloudLayers` belong to the frame they were generated for. Neither a full-axis copy
  * nor a preset may carry them onto another photo, and a preset must never persist them. `SkyOps` is
  * the opposite case: its parameters are a reusable look, so they travel, but the source frame's mask
  * is dropped so the target recomputes its own horizon.
@@ -59,7 +59,7 @@ class CopyMaskAiIsolationTest {
             assetIdOrRelPath = "edits/1/sky_asset_${digest}.png",
             relight = 35
         ),
-        cloudLayer = sourceCloud,
+        cloudLayers = listOf(sourceCloud),
         rawDenoise = RawDenoiseOps(
             enabled = true,
             strength = 88,
@@ -85,7 +85,7 @@ class CopyMaskAiIsolationTest {
         val pasted = allAxesEnabled().apply(sourceGraph(), EditGraph())
 
         assertTrue("inpaint must never travel across photos", pasted.inpaint.isEmpty())
-        assertNull("cloudLayer must never travel across photos", pasted.cloudLayer)
+        assertTrue("cloud layer must never travel across photos", pasted.cloudLayers.isEmpty())
         assertEquals("the subject mask belongs to the source frame", "", pasted.subject.maskRef)
         assertEquals(SubjectBackgroundMode.TRANSPARENT, pasted.subject.bgMode)
         assertEquals(40, pasted.subject.blur)
@@ -99,12 +99,12 @@ class CopyMaskAiIsolationTest {
 
     @Test
     fun shouldKeepTargetLocalInpaintAndCloudLayer_whenCopyingOntoAnEditedPhoto() {
-        val target = EditGraph(inpaint = listOf(targetPatch), cloudLayer = targetCloud)
+        val target = EditGraph(inpaint = listOf(targetPatch), cloudLayers = listOf(targetCloud))
 
         val pasted = allAxesEnabled().apply(sourceGraph(), target)
 
         assertEquals(listOf(targetPatch), pasted.inpaint)
-        assertEquals(targetCloud, pasted.cloudLayer)
+        assertEquals(listOf(targetCloud), pasted.cloudLayers)
     }
 
     @Test
@@ -112,7 +112,7 @@ class CopyMaskAiIsolationTest {
         val extracted = PresetGraphMerger.extractPreset(sourceGraph())
 
         assertTrue(extracted.inpaint.isEmpty())
-        assertNull(extracted.cloudLayer)
+        assertTrue(extracted.cloudLayers.isEmpty())
         assertTrue("presets never carry a tiled inference", extracted.rawDenoise.isIdentity())
         assertEquals("", extracted.subject.maskRef)
         assertEquals(SubjectBackgroundMode.TRANSPARENT, extracted.subject.bgMode)
@@ -125,12 +125,12 @@ class CopyMaskAiIsolationTest {
 
     @Test
     fun shouldKeepTargetAiLayers_whenApplyingAPresetToAnEditedPhoto() {
-        val target = EditGraph(inpaint = listOf(targetPatch), cloudLayer = targetCloud)
+        val target = EditGraph(inpaint = listOf(targetPatch), cloudLayers = listOf(targetCloud))
 
         val merged = PresetGraphMerger.applyPreset(sourceGraph(), target)
 
         assertEquals(listOf(targetPatch), merged.inpaint)
-        assertEquals(targetCloud, merged.cloudLayer)
+        assertEquals(listOf(targetCloud), merged.cloudLayers)
         assertEquals(0.5f, merged.tone.exposure, 1e-4f)
     }
 
@@ -142,7 +142,7 @@ class CopyMaskAiIsolationTest {
         assertEquals(SubjectOps(), reset.subject)
         assertTrue(reset.inpaint.isEmpty())
         assertEquals(SkyOps(), reset.sky)
-        assertNull(reset.cloudLayer)
+        assertTrue(reset.cloudLayers.isEmpty())
         assertEquals(RawDenoiseOps(), reset.rawDenoise)
     }
 
@@ -150,7 +150,7 @@ class CopyMaskAiIsolationTest {
     fun shouldNeverLetAiLayersMakeAPresetLookActive_whenMatchingPresets() {
         val graphWithOnlyAiWork = EditGraph(
             inpaint = listOf(sourcePatch),
-            cloudLayer = sourceCloud
+            cloudLayers = listOf(sourceCloud)
         )
 
         assertNull(

@@ -12,6 +12,9 @@ import org.junit.Test
 
 import cn.devcxl.photosync.editor.contract.UserPresetRecord
 import cn.devcxl.photosync.editor.domain.BuiltinPresets
+import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
+import cn.devcxl.photosync.editor.domain.EditValidator
 
 /**
  * Seam under test: [RoomEditStore] preset CRUD, built-in read-only guards and `LiveTetherPreset`
@@ -35,12 +38,43 @@ class RoomPresetStoreTest {
         val store = store()
 
         store.seedBuiltinPresets()
+        val afterFirstSeed = store.listPresets().filter { it.isBuiltin }
         store.seedBuiltinPresets()
 
         val builtins = store.listPresets().filter { it.isBuiltin }
         assertEquals(BuiltinPresets.specs().size, builtins.size)
         assertEquals(5, builtins.size)
-        assertTrue(builtins.all { it.graphSubsetJson.contains("\"schema\":2") })
+        assertEquals(
+            "the same five ids, never duplicated",
+            BuiltinPresets.specs().map { it.id }.toSet(),
+            builtins.map { it.id }.toSet()
+        )
+        assertEquals(
+            "a repeated seed must leave the stored rows unchanged",
+            afterFirstSeed.map { it.id to it.graphSubsetJson },
+            builtins.map { it.id to it.graphSubsetJson }
+        )
+        for (record in builtins) {
+            // Read the raw document instead of the decoded graph: the codec defaults a missing
+            // `schema` to the current version, so decoding first would let a document that declares
+            // no version at all pass a "declares the current schema" check.
+            val declared = SCHEMA_FIELD.find(record.graphSubsetJson)?.groupValues?.get(1)?.toIntOrNull()
+            assertEquals(
+                "persisted built-in ${record.id} must declare the current schema literally",
+                EditGraph.CURRENT_SCHEMA_VERSION,
+                declared
+            )
+            // And the document must still decode back to that built-in's own look, not just to
+            // some valid graph, so a version bump cannot silently drop a look's semantics.
+            val decoded = checkNotNull(EditGraphJsonCodec.decode(record.graphSubsetJson)) {
+                "built-in ${record.id} no longer decodes"
+            }
+            assertEquals(
+                "the stored document must keep the semantics of ${record.id}",
+                EditValidator.sanitize(checkNotNull(BuiltinPresets.graphFor(record.id))),
+                decoded
+            )
+        }
     }
 
     @Test
@@ -177,5 +211,10 @@ class RoomPresetStoreTest {
 
         assertNull(store.getLiveTetherPresetId())
         assertNull(prefs.values[RoomEditStore.PREF_LIVE_TETHER_PRESET_ID])
+    }
+
+    private companion object {
+        /** Matches the literal `schema` field of a persisted document, so a missing field is null. */
+        val SCHEMA_FIELD = Regex("\"schema\"\\s*:\\s*(-?\\d+)")
     }
 }

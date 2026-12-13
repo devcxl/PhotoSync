@@ -107,7 +107,7 @@ class EditGraphV2CodecTest {
         assertEquals(SubjectOps(), decoded.subject)
         assertTrue(decoded.inpaint.isEmpty())
         assertEquals(SkyOps(), decoded.sky)
-        assertNull(decoded.cloudLayer)
+        assertTrue(decoded.cloudLayers.isEmpty())
         assertEquals(RawDenoiseOps(), decoded.rawDenoise)
         assertFalse(decoded.isIdentity())
     }
@@ -119,7 +119,7 @@ class EditGraphV2CodecTest {
         assertEquals(1, decoded.schema)
         assertEquals(1.5f, decoded.tone.exposure, 1e-4f)
         assertTrue(decoded.inpaint.isEmpty())
-        assertNull(decoded.cloudLayer)
+        assertTrue(decoded.cloudLayers.isEmpty())
         assertEquals(SubjectBackgroundMode.ORIGINAL, decoded.subject.bgMode)
         assertEquals(SkyAssetType.NONE, decoded.sky.assetType)
         assertEquals(RawDenoiseOps(), decoded.rawDenoise)
@@ -167,14 +167,16 @@ class EditGraphV2CodecTest {
                 horizonFeather = 25,
                 edgeShift = -1
             ),
-            cloudLayer = CloudEditLayerRef(
-                imageRelPath = "edits/7/cloud_layer_${digest}.png",
-                maskRelPath = "edits/7/cloud_mask_${digest}.png",
-                sha256 = digest,
-                opacity = 80,
-                featherPx = 12.5f,
-                geometryDigest = "geo_0123456789abcdef",
-                providerTag = "openai-compatible"
+            cloudLayers = listOf(
+                CloudEditLayerRef(
+                    imageRelPath = "edits/7/cloud_layer_${digest}.png",
+                    maskRelPath = "edits/7/cloud_mask_${digest}.png",
+                    sha256 = digest,
+                    opacity = 80,
+                    featherPx = 12.5f,
+                    geometryDigest = "geo_0123456789abcdef",
+                    providerTag = "openai-compatible"
+                )
             ),
             rawDenoise = RawDenoiseOps(
                 enabled = true,
@@ -242,11 +244,13 @@ class EditGraphV2CodecTest {
                 horizonFeather = 150,
                 edgeShift = -9
             ),
-            cloudLayer = CloudEditLayerRef(
-                imageRelPath = "/absolute/layer.png",
-                maskRelPath = "../mask.png",
-                opacity = 500,
-                featherPx = Float.NaN
+            cloudLayers = listOf(
+                CloudEditLayerRef(
+                    imageRelPath = "/absolute/layer.png",
+                    maskRelPath = "../mask.png",
+                    opacity = 500,
+                    featherPx = Float.NaN
+                )
             ),
             rawDenoise = RawDenoiseOps(
                 enabled = true,
@@ -275,7 +279,7 @@ class EditGraphV2CodecTest {
         assertEquals(0.0f, clean.sky.horizonOffset, 1e-4f)
         assertEquals(100, clean.sky.horizonFeather)
         assertEquals(-2, clean.sky.edgeShift)
-        assertNull(clean.cloudLayer)
+        assertTrue(clean.cloudLayers.isEmpty())
         assertEquals(100, clean.rawDenoise.strength)
         assertEquals(50, clean.rawDenoise.isoOverride)
         assertEquals("", clean.rawDenoise.modelId)
@@ -315,10 +319,15 @@ class EditGraphV2CodecTest {
 
         val decoded = checkNotNull(EditGraphJsonCodec.decode(json))
 
-        assertNotNull(decoded.cloudLayer)
-        assertEquals(100, decoded.cloudLayer?.opacity)
-        assertEquals(0.0f, decoded.cloudLayer?.featherPx ?: -1.0f, 1e-4f)
-        assertNull(decoded.cloudLayer?.maskRelPath)
+        val layer = decoded.cloudLayers.single()
+        assertEquals(100, layer.opacity)
+        assertEquals(0.0f, layer.featherPx, 1e-4f)
+        assertNull(layer.maskRelPath)
+        assertEquals(
+            "a legacy single layer carries no role and must never be read as foreground",
+            LayerRole.UNSPECIFIED,
+            layer.role
+        )
     }
 
     @Test
@@ -345,7 +354,9 @@ class EditGraphV2CodecTest {
         assertFalse(EditGraph(sky = SkyOps(assetType = SkyAssetType.PROCEDURAL)).isIdentity())
         assertFalse(EditGraph(sky = SkyOps(relight = 1)).isIdentity())
         assertFalse(
-            EditGraph(cloudLayer = CloudEditLayerRef(imageRelPath = "edits/7/layer.png")).isIdentity()
+            EditGraph(
+                cloudLayers = listOf(CloudEditLayerRef(imageRelPath = "edits/7/layer.png"))
+            ).isIdentity()
         )
         assertTrue(EditGraph(rawDenoise = RawDenoiseOps(enabled = false, strength = 90)).isIdentity())
         assertFalse(

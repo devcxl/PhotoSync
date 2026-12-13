@@ -79,6 +79,29 @@ class CloudLayerBlender(private val assetStore: AiAssetStore) {
         width: Int,
         height: Int
     ): CloudLayerLoad {
+        val loaded = prepareImage(layer, geometry, width, height)
+        if (loaded is CloudLayerLoad.NotApplied) return loaded
+        val pixels = (loaded as CloudLayerLoad.Ready).pixels
+        val maskPath = layer?.maskRelPath
+        if (maskPath == null) return loaded
+        val coverage = readCoverage(layer, width, height) ?: return invalid()
+        return CloudLayerLoad.Ready(
+            CloudLayerPixels(width, height, pixels.argb, coverage, pixels.opacity)
+        )
+    }
+
+    /**
+     * Decodes and resamples only the layer pixels, ignoring any per-layer blend mask.
+     *
+     * The subject/background split re-pastes every layer through the one local fixed mask, so the
+     * per-layer mask a provider request carried is not part of that composite.
+     */
+    fun prepareImage(
+        layer: CloudEditLayerRef?,
+        geometry: GeometryOps,
+        width: Int,
+        height: Int
+    ): CloudLayerLoad {
         if (layer == null) return CloudLayerLoad.NotApplied(CloudBlendStatus.NO_LAYER)
         if (width <= 0 || height <= 0) {
             return CloudLayerLoad.NotApplied(CloudBlendStatus.ASSET_INVALID)
@@ -94,11 +117,9 @@ class CloudLayerBlender(private val assetStore: AiAssetStore) {
             ?: return invalid()
         val bytes = assetStore.read(layer.imageRelPath, imageDigest) ?: return invalid()
         val bitmap = decode(bytes) ?: return invalid()
-        try {
+        return try {
             val argb = resampleArgb(bitmap, width, height) ?: return invalid()
-            val coverage = readCoverage(layer, width, height)
-            if (layer.maskRelPath != null && coverage == null) return invalid()
-            return CloudLayerLoad.Ready(CloudLayerPixels(width, height, argb, coverage, opacity))
+            CloudLayerLoad.Ready(CloudLayerPixels(width, height, argb, null, opacity))
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }

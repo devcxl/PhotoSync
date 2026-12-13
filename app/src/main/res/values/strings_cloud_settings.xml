@@ -6,7 +6,9 @@
     <string name="cloud_master_title">启用云端生成式增强（BYOK）</string>
     <string name="cloud_master_desc">默认关闭。开启后，只有你主动发起的编辑才会把经过 EXIF 清洗的图片发送到你自行配置的端点；密钥仅加密保存在本机 AndroidKeyStore 中。</string>
     <string name="cloud_master_off_hint">云端功能已关闭：在你开启总开关之前，应用不会向任何外部端点发起请求。</string>
-    <string name="cloud_intro">纯 BYOK，应用不提供任何官方后端。请填写你自己的 OpenAI 兼容网关、Gemini 或自建 ComfyUI 地址。</string>
+    <string name="cloud_layered_title">实验功能：分层改图（主体 / 背景）</string>
+    <string name="cloud_layered_desc">默认关闭，与上面的 BYOK 总开关互相独立。开启后才会出现主体 / 背景图层选择、方舟原生拆图与补光入口；这些路径仍等同于额外上传与额外费用。关闭后，已保存的分层结果仍可正常打开、离线预览与导出，旧的单层编辑不受影响。</string>
+    <string name="cloud_intro">纯 BYOK，应用不提供任何官方后端。请填写你自己的 OpenAI 兼容网关、Gemini、火山方舟或自建 ComfyUI 地址。</string>
 
     <!-- Profile list -->
     <string name="cloud_profiles_title">服务配置</string>
@@ -17,10 +19,12 @@
     <string name="cloud_kind_openai">OpenAI 兼容</string>
     <string name="cloud_kind_gemini">Gemini Interactions</string>
     <string name="cloud_kind_comfy">ComfyUI（自建）</string>
+    <string name="cloud_kind_ark">火山方舟（Seedream）</string>
     <string-array name="cloud_provider_kinds">
         <item>@string/cloud_kind_openai</item>
         <item>@string/cloud_kind_gemini</item>
         <item>@string/cloud_kind_comfy</item>
+        <item>@string/cloud_kind_ark</item>
     </string-array>
 
     <!-- Form -->
@@ -28,9 +32,9 @@
     <string name="cloud_field_name">名称</string>
     <string name="cloud_field_kind">提供商</string>
     <string name="cloud_field_base_url">Base URL</string>
-    <string name="cloud_base_url_hint">网关根地址（不含 /v1）：https://… 或已允许的局域网 http://192.168.x.x:8188</string>
+    <string name="cloud_base_url_hint">网关根地址（不含版本路径）：https://… 或已允许的局域网 http://192.168.x.x:8188；火山方舟填 https://ark.cn-beijing.volces.com（不含 /api/v3）</string>
     <string name="cloud_field_model">模型名</string>
-    <string name="cloud_model_hint">填写你的网关实际支持的模型名（不会硬编码任何已退役模型）</string>
+    <string name="cloud_model_hint">填写你的网关实际支持的模型名（不会硬编码任何已退役模型）；火山方舟填方舟控制台复制的模型 ID</string>
     <string name="cloud_field_api_key">API Key / 令牌</string>
     <string name="cloud_api_key_hint_saved">已保存：%1$s（留空保持不变）</string>
     <string name="cloud_api_key_hint_empty">输入密钥，仅加密保存在本机</string>
@@ -53,6 +57,66 @@
     <string name="cloud_lan_warning">警告：明文 HTTP 会让同一网络中的其他人看到传输内容。仅对字面量私有 IPv4（10.x、172.16–31.x、192.168.x 或 127.0.0.1）生效，且会再次校验解析结果。</string>
     <string name="cloud_background">使用 background 异步轮询（Gemini）</string>
     <string name="cloud_background_desc">长任务更稳；提交超时不会自动重试，避免重复计费。</string>
+
+    <!-- Model list -->
+    <string name="cloud_models_title">模型清单</string>
+    <string name="cloud_models_hint">同一服务下可保存多个模型；每个模型单独声明能力，换模型不必重填端点或密钥。</string>
+    <string name="cloud_model_add">新增模型</string>
+    <string name="cloud_models_empty">该服务下还没有模型。</string>
+    <string name="cloud_model_active">默认</string>
+    <string name="cloud_model_default">设为默认</string>
+    <string name="cloud_model_edit">编辑</string>
+    <string name="cloud_model_delete">删除</string>
+    <string name="cloud_model_capability_summary">任务：%1$s · 掩码：%2$s · 长边上限：%3$s</string>
+    <string name="cloud_model_capability_io">输入：%1$s → 输出：%2$s · 大小上限：%3$s</string>
+    <string name="cloud_model_capability_transparent">输出可带透明通道</string>
+    <string name="cloud_model_capability_safety">安全要求：%1$s</string>
+    <string name="cloud_model_capability_workflow">工作流要求：%1$s</string>
+    <string name="cloud_model_limit_bytes">%1$d 字节</string>
+    <string name="cloud_model_capability_unknown">能力未知（可保存，不参与自动选择；手动选中时不会发送）</string>
+    <string name="cloud_model_limit_edge">%1$d px</string>
+    <string name="cloud_model_limit_none">未声明</string>
+    <string name="cloud_model_task_whole">整图</string>
+    <string name="cloud_model_task_painted">涂抹</string>
+    <string name="cloud_model_task_background">换背景</string>
+    <string name="cloud_model_task_split">拆图（原生图层拆分）</string>
+    <string name="cloud_model_task_none">未声明</string>
+    <string name="cloud_model_join">、</string>
+    <string name="cloud_model_mask_hard">硬蒙版</string>
+    <string name="cloud_model_mask_soft">软语义</string>
+    <string name="cloud_model_mask_none">无蒙版</string>
+    <string name="cloud_model_dialog_add_title">新增模型</string>
+    <string name="cloud_model_dialog_edit_title">编辑模型</string>
+    <string name="cloud_model_field_display_name">显示名称</string>
+    <string name="cloud_model_field_model_name">模型标识（发给端点的 model 字段）</string>
+    <string name="cloud_model_field_unknown">能力未知（可保存，但不得用于任务）</string>
+    <string name="cloud_model_field_tasks">可执行任务</string>
+    <string name="cloud_model_field_mask">掩码语义</string>
+    <string name="cloud_model_field_max_edge">输入长边上限（px，可留空）</string>
+    <string name="cloud_model_field_max_bytes">输入大小上限（字节，可留空）</string>
+    <string name="cloud_model_field_max_layers">最大拆分图层数（留空则由服务商默认）</string>
+    <string name="cloud_model_field_input_formats">输入形态（逗号分隔 MIME）</string>
+    <string name="cloud_model_field_output_formats">输出形态（逗号分隔 MIME）</string>
+    <string name="cloud_model_field_transparent">输出可带透明通道</string>
+    <string name="cloud_model_field_safety">安全要求（可留空）</string>
+    <string name="cloud_model_field_workflow">工作流要求（可留空）</string>
+    <string name="cloud_model_save">保存模型</string>
+    <string name="cloud_model_validation_name">请填写模型显示名称</string>
+    <string name="cloud_model_validation_model_id">请填写模型标识</string>
+    <string name="cloud_model_validation_tasks">已声明能力时至少选择一个任务</string>
+    <string name="cloud_model_validation_max_edge">长边上限必须是正整数像素</string>
+    <string name="cloud_model_validation_max_bytes">大小上限必须是整数字节数</string>
+    <string name="cloud_model_validation_max_layers">最大拆分图层数必须是正整数</string>
+    <string name="cloud_model_saved">模型已保存</string>
+    <string name="cloud_model_deleted">模型已删除</string>
+    <string name="cloud_model_delete_title">删除模型</string>
+    <string name="cloud_model_delete_message">确定删除「%1$s」吗？每个服务至少保留一个模型。</string>
+    <string name="cloud_model_draft_hint">先保存配置，再为它添加模型。</string>
+    <string-array name="cloud_model_mask_modes">
+        <item>@string/cloud_model_mask_hard</item>
+        <item>@string/cloud_model_mask_soft</item>
+        <item>@string/cloud_model_mask_none</item>
+    </string-array>
 
     <!-- Actions and status -->
     <string name="cloud_test_connection">连通性测试</string>

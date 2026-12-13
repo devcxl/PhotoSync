@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+import cn.devcxl.photosync.data.entity.PhotoEditEntity
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.ToneOps
 
@@ -68,6 +69,77 @@ class RoomEditStoreTest {
     }
 
     @Test
+    fun shouldKeepANewerSchemaRowUntouched_whenSavingACurrentVersionGraph() = runBlocking {
+        val dao = FakePhotoEditDao()
+        val futureJson = """{"schema":99,"futureAxis":42}"""
+        dao.editsByPhotoId[42L] = futureRow(futureJson)
+        val cleanedPhotoIds = mutableListOf<Long>()
+        val store = store(editDao = dao, cleaned = cleanedPhotoIds)
+
+        store.saveEditForPhoto(
+            photoId = 42L,
+            graph = EditGraph(tone = ToneOps(exposure = 1.25f)),
+            previewCachePath = "/cache/edits/42/preview.jpg"
+        )
+
+        val row = dao.editsByPhotoId.getValue(42L)
+        assertEquals("the newer document must survive verbatim", futureJson, row.graphJson)
+        assertEquals(99, row.schemaVersion)
+        assertEquals("/cache/edits/42/future.jpg", row.previewCachePath)
+        assertEquals(FUTURE_UPDATED_AT, row.updatedAt)
+        assertTrue("the newer preview cache must not be invalidated", cleanedPhotoIds.isEmpty())
+    }
+
+    @Test
+    fun shouldKeepANewerSchemaRow_whenTheIncomingGraphIsIdentity() = runBlocking {
+        val dao = FakePhotoEditDao()
+        val futureJson = """{"schema":99,"futureAxis":42}"""
+        dao.editsByPhotoId[42L] = futureRow(futureJson)
+        val cleanedPhotoIds = mutableListOf<Long>()
+        val store = store(editDao = dao, cleaned = cleanedPhotoIds)
+
+        store.saveEditForPhoto(photoId = 42L, graph = EditGraph(), previewCachePath = null)
+
+        val row = dao.editsByPhotoId[42L]
+        assertNotNull("an identity save must not delete a newer row", row)
+        assertEquals(futureJson, row?.graphJson)
+        assertEquals(99, row?.schemaVersion)
+        assertTrue("nothing may be cleared for a newer row", cleanedPhotoIds.isEmpty())
+    }
+
+    @Test
+    fun shouldOverwriteACurrentSchemaRow_whenSavingANewerGraph() = runBlocking {
+        val dao = FakePhotoEditDao()
+        val store = store(editDao = dao)
+
+        store.saveEditForPhoto(
+            photoId = 42L,
+            graph = EditGraph(tone = ToneOps(exposure = 0.5f)),
+            previewCachePath = "/cache/edits/42/first.jpg"
+        )
+        store.saveEditForPhoto(
+            photoId = 42L,
+            graph = EditGraph(tone = ToneOps(exposure = 1.75f)),
+            previewCachePath = "/cache/edits/42/second.jpg"
+        )
+
+        val row = dao.editsByPhotoId.getValue(42L)
+        assertEquals(EditGraph.CURRENT_SCHEMA_VERSION, row.schemaVersion)
+        assertTrue(row.graphJson.contains("\"exposure\":1.75"))
+        assertEquals("/cache/edits/42/second.jpg", row.previewCachePath)
+    }
+
+    /** A row exactly as a newer app build would have left it: schema 99 plus a field this build cannot read. */
+    private fun futureRow(graphJson: String): PhotoEditEntity = PhotoEditEntity(
+        id = 1L,
+        photoId = 42L,
+        schemaVersion = 99,
+        graphJson = graphJson,
+        previewCachePath = "/cache/edits/42/future.jpg",
+        updatedAt = FUTURE_UPDATED_AT
+    )
+
+    @Test
     fun shouldHideThePreset_whenTheMasterSwitchIsOffAndRestoreIt_whenEnabledAgain() {
         var enabled = true
         val prefs = RecordingPrefs()
@@ -106,5 +178,10 @@ class RoomEditStoreTest {
             )
         )
         assertTrue(statements[2].contains("CREATE TABLE IF NOT EXISTS `user_presets`"))
+    }
+
+    private companion object {
+        /** Deliberately old, so a guard that rewrites the row is visible in `updated_at` too. */
+        const val FUTURE_UPDATED_AT = 1_000L
     }
 }
