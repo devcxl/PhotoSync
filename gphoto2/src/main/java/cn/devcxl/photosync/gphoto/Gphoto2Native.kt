@@ -22,4 +22,18 @@ internal object Gphoto2Native {
 
     @JvmStatic
     external fun sessionClose(): String
+
+    @JvmStatic
+    external fun sessionEnumerate(refresh: Boolean): String
+
+    @JvmStatic
+    external fun sessionDownload(
+        folder: String,
+        name: String,
+        stagingPath: String,
+        listener: GphotoTransferListener?,
+    ): String
+
+    @JvmStatic
+    external fun sessionCancelDownload(): String
 }

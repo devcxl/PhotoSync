@@ -32,6 +32,23 @@ class GphotoSessionTest {
     }
 
     @Test
+    fun shouldParseStorageBaseDirectory_whenNativeReportsIt() {
+        val native = FakeSessionNative().apply {
+            openResponse = """
+                OK
+                model=Canon EOS R5
+                storage_supported=1
+                storage=Card A|Main card|0|64000000|32000000|/store_00010001
+            """.trimIndent()
+        }
+        val session = GphotoSession(native)
+
+        val info = session.open(42, "/lib", "/files")
+
+        assertEquals("/store_00010001", info.storages.single().baseDirectory)
+    }
+
+    @Test
     fun shouldAcceptEmptyStorageList_whenCameraReportsStorageNotSupported() {
         val native = FakeSessionNative().apply {
             openResponse = """

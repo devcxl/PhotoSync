@@ -16,10 +16,19 @@ class GphotoSessionRuntime internal constructor(
     private val fdHandle: GphotoFdHandle,
     private val camlibDirectory: String,
     private val homeDirectory: String,
-) {
+) : GphotoFileAccess {
     fun open(): GphotoSessionInfo = session.open(fdHandle.fd, camlibDirectory, homeDirectory)
 
     fun describe(): GphotoSessionInfo? = session.describe()
+
+    override fun enumerate(refresh: Boolean): GphotoEnumeration = session.enumerate(refresh)
+
+    override fun download(
+        request: GphotoDownloadRequest,
+        listener: GphotoTransferListener?,
+    ): GphotoDownloadResult = session.download(request, listener)
+
+    override fun cancelDownload() = session.cancelDownload()
 
     /** Returns the native close error, if any; the fd is always released afterwards. */
     fun close(): String? {

@@ -7,6 +7,8 @@ data class GphotoStorageInfo(
     val readOnly: Boolean,
     val capacityKb: Long,
     val freeKb: Long,
+    /** Camera folder that roots this storage; empty when upstream did not report one. */
+    val baseDirectory: String = "",
 )
 
 /** Model and storage information read once during a gphoto2 session open. */

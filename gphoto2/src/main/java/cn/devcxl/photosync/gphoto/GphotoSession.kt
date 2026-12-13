@@ -14,6 +14,8 @@ internal class GphotoSession(
     private var opened = false
     private var everOpened = false
     private var info: GphotoSessionInfo? = null
+    private var cachedEnumeration: GphotoEnumeration? = null
+    private var transferActive = false
 
     @Synchronized
     fun open(fd: Int, camlibDirectory: String, homeDirectory: String): GphotoSessionInfo {
@@ -37,12 +39,111 @@ internal class GphotoSession(
             throw error
         }
         info = parsed
+        cachedEnumeration = null
         opened = true
         return parsed
     }
 
     @Synchronized
     fun describe(): GphotoSessionInfo? = info
+
+    /**
+     * Walks every storage, or `/` when upstream reports no storage, and returns a fresh view.
+     *
+     * `refresh = false` only reuses this session's last snapshot; `true` always asks the native
+     * library again. The native side invalidates libgphoto2's frontend folder cache before it
+     * walks, because that cache otherwise hides photos taken after the session opened.
+     */
+    @Synchronized
+    fun enumerate(refresh: Boolean = true): GphotoEnumeration {
+        requireOpen()
+        rejectNestedCall()
+        if (!refresh) {
+            cachedEnumeration?.let { return it }
+        }
+        val parsed = GphotoFileFrameParser.parseEnumeration(native.enumerate(refresh))
+        cachedEnumeration = parsed
+        return parsed
+    }
+
+    /**
+     * Streams one original into the caller's staging file.
+     *
+     * The native side opens the target with `O_CREAT|O_EXCL|O_NOFOLLOW`, writes through a file
+     * descriptor and removes the partial file on failure or cancellation. The Kotlin side only
+     * validates the request and maps the typed frame.
+     */
+    @Synchronized
+    fun download(
+        request: GphotoDownloadRequest,
+        listener: GphotoTransferListener? = null,
+    ): GphotoDownloadResult {
+        requireOpen()
+        rejectNestedCall()
+        validate(request)
+        transferActive = true
+        return try {
+            GphotoFileFrameParser.parseDownload(
+                native.download(
+                    folder = request.entry.folder,
+                    name = request.entry.name,
+                    stagingPath = request.stagingFile.absolutePath,
+                    listener = listener,
+                ),
+            )
+        } finally {
+            transferActive = false
+        }
+    }
+
+    /**
+     * Requests cancellation without taking the session monitor.
+     *
+     * The in-flight native download owns this monitor; waiting for it here would make cancel
+     * unusable exactly when it is needed. The native layer only flips an atomic flag that its
+     * `GPContext` cancel callback reads.
+     */
+    fun cancelDownload() {
+        native.cancelDownload()
+    }
+
+    private fun requireOpen() {
+        if (!opened) {
+            throw GphotoSessionException(0, "no open camera session")
+        }
+    }
+
+    private fun rejectNestedCall() {
+        if (transferActive) {
+            throw GphotoSessionException(
+                0,
+                "a transfer is already running; progress listeners must not call back into the session",
+            )
+        }
+    }
+
+    private fun validate(request: GphotoDownloadRequest) {
+        val folder = request.entry.folder
+        if (!folder.startsWith('/') || hasTraversal(folder)) {
+            throw GphotoSessionException(0, "camera folder must be an absolute path without '..'")
+        }
+        val name = request.entry.name
+        if (name.isBlank() || name == "." || name == ".." ||
+            name.any { it == '/' || it == '\\' || it == '\u0000' }
+        ) {
+            throw GphotoSessionException(0, "camera file name is not a single path component")
+        }
+        val staging = request.stagingFile
+        if (!staging.isAbsolute || staging.name.isBlank() || hasTraversal(staging.path)) {
+            throw GphotoSessionException(
+                0,
+                "staging target must be an absolute path without '..'",
+            )
+        }
+    }
+
+    private fun hasTraversal(path: String): Boolean =
+        path.split('/', '\\').any { it == ".." }
 
     /**
      * Closes the native session and returns a native close error, if any.
@@ -54,6 +155,7 @@ internal class GphotoSession(
         if (!opened) return null
         opened = false
         info = null
+        cachedEnumeration = null
         val lines = frameLines(native.close())
         if (lines.firstOrNull() == "OK") return null
         return errorFrom(lines).message
@@ -79,8 +181,9 @@ internal class GphotoSession(
     }
 
     private fun parseStorage(value: String): GphotoStorageInfo {
+        // v1 frames had five fields; the base directory is appended so parsers stay tolerant.
         val parts = value.split('|')
-        if (parts.size != 5) {
+        if (parts.size != 5 && parts.size != 6) {
             throw GphotoSessionException(0, "native session returned a malformed storage row")
         }
         val readOnly = when (parts[2]) {
@@ -98,6 +201,7 @@ internal class GphotoSession(
             readOnly = readOnly,
             capacityKb = capacity,
             freeKb = free,
+            baseDirectory = parts.getOrNull(5).orEmpty(),
         )
     }
 

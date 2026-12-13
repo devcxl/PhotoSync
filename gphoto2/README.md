@@ -184,6 +184,82 @@ libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY, 1);
 5. 再次连接：预期出现明确的“restart the app”阻断错误；这是当前上游 fd 缓存限制，不是静默降级。
 6. 若需验证十次开合，必须先取得上游 fd 失效/重建方案及真机证据；本轮未修改上游、未在真机执行。
 
+## 文件枚举与流式下载（issue 06 预研）
+
+`GphotoSessionRuntime` 同时实现 `GphotoFileAccess`，这是下一步 debug adapter 唯一需要接的
+类型化入口：
+
+```kotlin
+fun enumerate(refresh: Boolean = true): GphotoEnumeration
+fun download(
+    request: GphotoDownloadRequest,
+    listener: GphotoTransferListener? = null,
+): GphotoDownloadResult
+fun cancelDownload()
+```
+
+接线示例（adapter 在自己的 `Dispatchers.IO` 上调用，本模块不引入协程依赖）：
+
+```kotlin
+val runtime = GphotoSessionRuntime.create(
+    fdHandle = fdHandle,
+    camlibDirectory = context.applicationInfo.nativeLibraryDir,
+    homeDirectory = context.filesDir.absolutePath,
+)
+runtime.open()
+val files: GphotoFileAccess = runtime
+
+val listing = files.enumerate(refresh = true)
+val entry = listing.entries.firstOrNull { it.name.endsWith(".JPG", ignoreCase = true) }
+    ?: return
+val staging = File(context.cacheDir, "ingest-${UUID.randomUUID()}.part")
+when (val result = files.download(
+    GphotoDownloadRequest(entry, staging),
+    listener = { bytes, total -> /* 投递到 UI；不要在这里做阻塞 I/O */ },
+)) {
+    is GphotoDownloadResult.Success -> { /* 调用方把 staging 原子移动到最终路径并入库 */ }
+    is GphotoDownloadResult.Cancelled -> { /* 暂存已被清理 */ }
+    is GphotoDownloadResult.Failure -> { /* 按 code 归因；stagingFileRemoved=false 需要调用方清理 */ }
+}
+```
+
+行为约束：
+
+- **真实跨存储枚举**：按 `gp_camera_get_storageinfo` 的存储顺序，深度优先遍历每个
+  `basedir`；存储信息不可用时回退到 `/`。顺序稳定：存储顺序、目录内文件、再子目录。
+- **部分失败不丢**：单个目录列举、文件信息读取、根目录预热或缓存刷新失败都会进入
+  `failures`，成功项照常返回；`complete` 只有在没有任何失败时才为 true。
+- **刷新缓存**：`enumerate(refresh = true)` 调用 `gp_filesystem_reset` 清空 libgphoto2
+  的前端目录缓存后再查询；`false` 只复用本会话上一份快照。`gp_filesystem_reset` 是
+  2.5.34 安装头文件与导出符号中唯一可用的前端缓存失效入口，未修改上游。缓存失效后先
+  列一次 `/` 以恢复存储伪目录。
+- **对象身份**：公开 libgphoto2 API 不暴露 PTP object handle，因此枚举项一律是
+  `GphotoObjectIdentity.Unknown(NO_STABLE_OBJECT_IDENTIFIER)`。路径、文件名、大小、mtime
+  只作为展示/候选字段，永远不会被提升为 `Stable`；只有外部已验证的强标识才能通过
+  `GphotoObjectIdentity.fromStrongIdentifier` 构造 `Stable`。
+- **单个原件流式下载**：`gp_file_new_from_fd` 把调用方指定的暂存路径直接交给 libgphoto2，
+  不经过整图内存；原生侧用 `O_CREAT|O_EXCL|O_NOFOLLOW` 创建 0600 文件，成功后 `fsync`，
+  失败/取消时删除半写文件。已知总大小时，成功前还会校验实际写入字节数；不一致按
+  `GP_ERROR_IO_READ` 归类并清理。暂存路径由调用方负责选择绝对路径；已存在、符号链接、
+  相对路径或含 `..` 的请求直接拒绝。
+- **取消与进度**：`cancelDownload()` 只翻转原生原子标志，不等待会话串行锁；下载线程通过
+  `GPContext` 取消回调在下一个可中断点退出。进度按“已写字节 / 总字节”回调，总大小未知
+  时回调为 `0/0`（Kotlin 侧映射为 `totalBytes=null`，UI 应显示不确定进度）。进度回调运行在
+  串行会话锁内，禁止回调里再次调用 `enumerate` / `download`；嵌套相机会话调用会显式抛出
+  `GphotoSessionException`。
+- **禁止操作**：本路径只调用 `gp_camera_folder_list_*`、`gp_camera_file_get_info` 和
+  `gp_camera_file_get`；不删除、不触发快门、不上传、不修改相机配置。
+
+静态边界检查与打包检查：
+
+```bash
+./gphoto2/scripts/verify-file-api-boundary.sh
+./gphoto2/scripts/verify-packaging.sh debug app/build/outputs/apk/debug/app-debug.apk
+```
+
+`verify-packaging.sh` 在检查 APK 前会先跑边界脚本，并额外确认探针导出了
+`sessionEnumerate` / `sessionDownload` / `sessionCancelDownload`。
+
 ## 许可与通知
 
 第三方声明、文件名映射与替换说明见仓库根目录 `THIRD_PARTY_NOTICES.md` 的
