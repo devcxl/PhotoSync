@@ -14,10 +14,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
+import cn.devcxl.photosync.data.sync.SyncPendingEntry
 import cn.devcxl.photosync.data.sync.SyncPendingResolution
 import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
 import cn.devcxl.photosync.data.sync.SyncRecordKey
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
+import cn.devcxl.photosync.ptp.camera.CameraManualMode
 import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
 import cn.devcxl.photosync.ptp.camera.SyncReconcilePlan
 import cn.devcxl.photosync.ptp.camera.occurrenceKeys
@@ -47,6 +49,8 @@ internal class PendingPhotoChannel(
     private val isCurrentOwner: suspend (CameraSession, Long) -> Boolean,
     private val downloadDirectory: () -> File?,
     private val diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
+    /** The single-photo acceptance build: one JPEG at a time, no batch and no non-JPEG. */
+    private val manualSingleJpeg: Boolean = CameraManualMode.enabled,
 ) {
     private val stateLock = Mutex()
     private val operationLock = Mutex()
@@ -78,6 +82,7 @@ internal class PendingPhotoChannel(
         val items = plan.pending
             .asSequence()
             .filter { it.key in visible }
+            .filter { !manualSingleJpeg || CameraManualMode.isJpeg(it.key.descriptor.fileName) }
             .distinctBy { it.key }
             .map { entry -> VisiblePending(idOf(token, records.deviceKey, entry), entry, writable) }
             .sortedWith(compareBy({ it.photo.folder }, { it.photo.name }, { it.photo.sizeBytes ?: 0L }))
@@ -99,6 +104,47 @@ internal class PendingPhotoChannel(
         }
     }
 
+    /**
+     * Adds one weak event candidate to the live snapshot.
+     *
+     * The candidate was already persisted by the session's records; this only makes it
+     * visible/selectable now instead of waiting for the next reconnect. Path/name is still
+     * weak evidence: the user decides, and no camera object is downloaded or deleted here.
+     */
+    suspend fun publishAdditional(
+        session: CameraSession,
+        epoch: Long,
+        entry: SyncPendingEntry,
+    ) = withContext(ioDispatcher) {
+        if (manualSingleJpeg && !CameraManualMode.isJpeg(entry.key.descriptor.fileName)) {
+            return@withContext
+        }
+        stateLock.withLock {
+            val current = snapshot ?: return@withLock
+            if (current.session !== session || current.epoch != epoch) return@withLock
+            if (!current.writable) return@withLock
+            if (current.items.any { it.entry.key == entry.key }) return@withLock
+            if (current.catalogue.objects.any { it == entry.key.descriptor }) return@withLock
+            val catalogue = CameraEnumeration(
+                objects = current.catalogue.objects + entry.key.descriptor,
+                complete = current.catalogue.complete,
+            )
+            val item = VisiblePending(
+                id = idOf(current.token, current.records.deviceKey, entry),
+                entry = entry,
+                writable = current.writable,
+            )
+            applyLocked(
+                current.copy(
+                    catalogue = catalogue,
+                    items = (current.items + item).sortedWith(
+                        compareBy({ it.photo.folder }, { it.photo.name }, { it.photo.sizeBytes ?: 0L }),
+                    ),
+                ),
+            )
+        }
+    }
+
     /** Drops one session's published list; leaves a newer session's list untouched. */
     suspend fun clear(session: CameraSession) {
         stateLock.withLock {
@@ -116,12 +162,19 @@ internal class PendingPhotoChannel(
      */
     suspend fun importSelected(ids: Set<String>): Boolean = withContext(ioDispatcher) {
         if (ids.isEmpty()) return@withContext false
+        // The acceptance build allows exactly one JPEG per user decision; a batch is refused
+        // before any import starts, not partially applied.
+        if (manualSingleJpeg && ids.size != 1) return@withContext false
         operationLock.withLock {
             val current = stateLock.withLock { snapshot } ?: return@withLock false
             if (!current.writable || !isCurrentOwner(current.session, current.epoch)) return@withLock false
             val byId = current.items.associateBy { it.id }
             val requested = ids.map { id -> byId[id] }
             if (requested.all { it == null }) return@withLock false
+            if (manualSingleJpeg) {
+                val only = requested.singleOrNull() ?: return@withLock false
+                if (!CameraManualMode.isJpeg(only.entry.key.descriptor.fileName)) return@withLock false
+            }
 
             var allSucceeded = requested.all { it != null }
             val removed = mutableSetOf<SyncRecordKey>()
@@ -202,6 +255,7 @@ internal class PendingPhotoChannel(
      */
     suspend fun markHandled(ids: Set<String>): Boolean = withContext(ioDispatcher) {
         if (ids.isEmpty()) return@withContext false
+        if (manualSingleJpeg && ids.size != 1) return@withContext false
         operationLock.withLock {
             val current = stateLock.withLock { snapshot } ?: return@withLock false
             if (!current.writable || !isCurrentOwner(current.session, current.epoch)) return@withLock false

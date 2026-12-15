@@ -23,6 +23,9 @@ interface PhotoDao {
     @Query("SELECT * FROM photos WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): PhotoEntity?
 
+    @Query("SELECT * FROM photos WHERE path = :path LIMIT 1")
+    suspend fun getByPath(path: String): PhotoEntity?
+
     @Query("SELECT * FROM photos WHERE id IN (:ids) ORDER BY created_at ASC")
     suspend fun getByIds(ids: List<Long>): List<PhotoEntity>
 

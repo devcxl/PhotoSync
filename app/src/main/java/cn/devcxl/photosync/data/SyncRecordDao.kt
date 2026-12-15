@@ -45,6 +45,34 @@ interface SyncRecordDao {
     @Query("DELETE FROM sync_pending_entries WHERE device_uuid = :deviceUuid AND row_key IN (:rowKeys)")
     suspend fun deletePending(deviceUuid: String, rowKeys: List<String>)
 
+    @Query(
+        "DELETE FROM sync_record_entries WHERE device_uuid = :deviceUuid " +
+            "AND storage_key = :storageKey AND strong_id = :strongId"
+    )
+    suspend fun deleteEntriesByStrongId(
+        deviceUuid: String,
+        storageKey: String,
+        strongId: String,
+    ): Int
+
+    @Query(
+        "DELETE FROM sync_pending_entries WHERE device_uuid = :deviceUuid " +
+            "AND storage_key = :storageKey AND strong_id = :strongId"
+    )
+    suspend fun deletePendingByStrongId(
+        deviceUuid: String,
+        storageKey: String,
+        strongId: String,
+    ): Int
+
+    /** Removes recorded/queued rows for one storage+handle in one transaction. */
+    @Transaction
+    suspend fun removeByStrongId(deviceUuid: String, storageKey: String, strongId: String): Int {
+        val entries = deleteEntriesByStrongId(deviceUuid, storageKey, strongId)
+        val pending = deletePendingByStrongId(deviceUuid, storageKey, strongId)
+        return entries + pending
+    }
+
     /**
      * Persists the whole view for one device in a single transaction.
      *

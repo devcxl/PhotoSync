@@ -24,8 +24,15 @@ internal sealed interface LegacySyncRecord {
     /** The device synced, but the handle list cannot be parsed: uncertain, so ask. */
     data class Corrupt(val reason: String) : LegacySyncRecord
 
-    /** The device synced with a well-formed handle list this stack still cannot map. */
-    data class Present(val handleCount: Int) : LegacySyncRecord
+    /**
+     * The device synced with a well-formed handle list.
+     *
+     * [handles] are the old stack's signed PTP handles exactly as they were persisted. The
+     * list is read-only; migrating it into the new ledger never writes the legacy row.
+     */
+    data class Present(val handles: List<Int>) : LegacySyncRecord {
+        val handleCount: Int get() = handles.size
+    }
 }
 
 /**
@@ -47,14 +54,22 @@ internal fun classifyLegacySyncRecord(record: SyncDevice?): LegacySyncRecord {
         return LegacySyncRecord.Corrupt("empty_slot")
     }
     val handles = tokens.map { token ->
-        val value = token.toLongOrNull() ?: return LegacySyncRecord.Corrupt("invalid_token")
-        if (value <= 0 || value > Int.MAX_VALUE.toLong()) {
-            return LegacySyncRecord.Corrupt("out_of_range")
+        // Old rows store signed Int values, so a high-bit handle is a negative token. Parse
+        // with Int semantics and keep the sign; an unsigned spelling such as 4294967295 is
+        // not something the old writer ever produced and stays out of range.
+        val value = token.toIntOrNull()
+            ?: return if (token.toLongOrNull() != null) {
+                LegacySyncRecord.Corrupt("out_of_range")
+            } else {
+                LegacySyncRecord.Corrupt("invalid_token")
+            }
+        if (PtpHandleIdentity.isReserved(value)) {
+            return LegacySyncRecord.Corrupt("reserved_handle")
         }
         value
     }
     if (handles.toSet().size != handles.size) {
         return LegacySyncRecord.Corrupt("duplicate_handle")
     }
-    return LegacySyncRecord.Present(handleCount = handles.size)
+    return LegacySyncRecord.Present(handles = handles)
 }

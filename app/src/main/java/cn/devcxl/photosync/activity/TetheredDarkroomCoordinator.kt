@@ -2,16 +2,10 @@ package cn.devcxl.photosync.activity
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.view.View
 
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
-import cn.devcxl.photosync.App
 import cn.devcxl.photosync.adapter.PhotoPagerAdapter
 import cn.devcxl.photosync.data.PhotoDao
 import cn.devcxl.photosync.databinding.ActivityMainBinding
@@ -80,18 +74,6 @@ internal class TetheredDarkroomCoordinator(
 
     /** Repaints the strip for a caller-supplied [graph]. */
     fun refreshQuickStrip(graph: EditGraph) = quickStrip.refresh(graph)
-
-    /** Keeps the USB transfer card consistent when transfers complete while the editor was open. */
-    fun observeTransferState() {
-        val app = context.applicationContext as? App ?: return
-        owner.lifecycleScope.launch {
-            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.transferActive.collect { active ->
-                    if (!active) binding.transferStatusCard.visibility = View.GONE
-                }
-            }
-        }
-    }
 
     private inner class QuickStripHost : TetheredQuickStripController.Host {
         override fun onPresetSelected(

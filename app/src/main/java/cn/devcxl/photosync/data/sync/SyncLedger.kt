@@ -15,6 +15,10 @@ package cn.devcxl.photosync.data.sync
  * - [SyncIdentityEvidence.STRONG] is a verified stable, unique, non-reused identifier within
  *   one device and storage. Only this grade may skip an object as already handled or let a
  *   genuinely new one download on its own.
+ * - [SyncIdentityEvidence.HANDLE] is a real PTP object handle reported by the current stack.
+ *   It is not a stable file identity (devices reuse handles), but the upgrade path keeps the
+ *   old stack's "already handled" set, so the automatic path matches it against the ledger.
+ *   It is never a deletion authorization and is never derived from a path or file name.
  * - [SyncIdentityEvidence.WEAK] is `folder + name + size + modification time`. The migration
  *   spec forbids using it to skip automatically, even when this stack recorded that exact
  *   tuple itself: a camera that reuses a file name would otherwise silently lose a photo.
@@ -35,8 +39,15 @@ package cn.devcxl.photosync.data.sync
 /** Bumped whenever the meaning of the rows below changes; older rows then read as unreadable. */
 internal const val SYNC_RECORD_FORMAT_VERSION = 1
 
+/** Internal entry source that records "a complete baseline was established". */
+internal const val BASELINE_MARKER_SOURCE = "baseline_marker"
+
 internal enum class SyncIdentityEvidence {
     STRONG,
+
+    /** A real per-device PTP handle; see [PtpHandleIdentity] for its limits. */
+    HANDLE,
+
     WEAK,
     PARTIAL,
 }
@@ -86,11 +97,13 @@ internal enum class SyncPendingReason {
  *
  * @param storageKey the camera-reported storage descriptor, or null when it has none; never
  *   a fabricated fingerprint
- * @param strongId a verified stable, unique and non-reused identifier, or null
+ * @param strongId a verified stable, unique and non-reused identifier, or an explicitly
+ *   encoded [PtpHandleIdentity] handle, or null
  * @param folder the camera-reported folder, used only inside a weak tuple
  * @param fileName the camera-reported file name
  * @param sizeBytes the camera-reported size
  * @param modifiedAtEpochSeconds the camera-reported modification time
+ * @param objectFormat the camera-reported object format code, when known
  */
 internal data class SyncObjectDescriptor(
     val storageKey: String? = null,
@@ -99,10 +112,15 @@ internal data class SyncObjectDescriptor(
     val fileName: String? = null,
     val sizeBytes: Long? = null,
     val modifiedAtEpochSeconds: Long? = null,
+    val objectFormat: Int? = null,
 ) {
     /** How safely this object can be recognized. */
     val evidence: SyncIdentityEvidence
         get() = when {
+            ptpHandle != null -> SyncIdentityEvidence.HANDLE
+            // A reserved/invalid handle must never fall through to being treated as a stable
+            // strong id merely because it uses the handle namespace.
+            PtpHandleIdentity.isHandleNamespace(strongId) -> SyncIdentityEvidence.PARTIAL
             !strongId.isNullOrBlank() -> SyncIdentityEvidence.STRONG
             fileName.isNullOrBlank() || sizeBytes == null || modifiedAtEpochSeconds == null ->
                 SyncIdentityEvidence.PARTIAL
@@ -130,6 +148,8 @@ internal data class SyncLedgerEntry(
     val recordedAt: Long,
     val source: String,
     val stale: Boolean = false,
+    /** Local photo row this imported camera object belongs to; null for older/baseline rows. */
+    val photoId: Long? = null,
 )
 
 /** One object instance waiting for the user's decision. */
@@ -143,6 +163,13 @@ internal data class SyncPendingEntry(
 internal data class SyncLedger(
     val deviceKey: String = "",
     val formatVersion: Int = SYNC_RECORD_FORMAT_VERSION,
+    /**
+     * True once a complete first scan was explicitly recorded, even when it had no objects.
+     *
+     * Without this flag an empty first card is indistinguishable from "no baseline yet", and
+     * the first photo after a reconnect would be baselined instead of imported.
+     */
+    val baselineEstablished: Boolean = false,
     val entries: List<SyncLedgerEntry> = emptyList(),
     val pending: List<SyncPendingEntry> = emptyList(),
 ) {

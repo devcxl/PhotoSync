@@ -194,6 +194,9 @@ build_abi() {
     tar -xf "${CACHE_DIR}/${LIBTOOL_TARBALL}"
     tar -xf "${CACHE_DIR}/${LIBUSB_TARBALL}"
     tar -xf "${CACHE_DIR}/${GPHOTO_TARBALL}"
+    [ -f "${ROOT}/scripts/apply-libgphoto2-object-handles.sh" ] \
+        || fail "missing object-handle patch script"
+    bash "${ROOT}/scripts/apply-libgphoto2-object-handles.sh" "libgphoto2-${GPHOTO_VERSION}"
 
     echo "[${abi}] libltdl ${LIBTOOL_VERSION}"
     (
@@ -231,6 +234,12 @@ build_abi() {
     [ -n "${ptp2}" ] || fail "[${abi}] ptp2.so was not built"
     [ -n "${usb1}" ] || fail "[${abi}] usb1.so was not built"
 
+    local symbol count
+    for symbol in gp_camera_list_object_handles gp_camera_object_handle_list_free gp_camera_list_object_handle_refs gp_camera_object_handle_ref_list_free gp_camera_get_object_handle_detail gp_camera_object_handle_detail_free gp_camera_file_get_by_handle gp_camera_file_delete_by_handle gp_camera_get_device_serial; do
+        count="$("${READELF}" -Ws "${stage}/lib/libgphoto2.so" | grep -F -c "${symbol}")"
+        [ "${count}" -gt 0 ] || fail "[${abi}] libgphoto2.so is missing ${symbol}"
+    done
+
     local unexpected
     unexpected="$(find "${stage}/lib/libgphoto2" -type f -name '*.so' ! -name 'ptp2.so' -print)"
     [ -z "${unexpected}" ] || fail "[${abi}] unexpected camlib(s) built: ${unexpected}"
@@ -239,6 +248,7 @@ build_abi() {
     "${CC}" -shared -fPIC -O2 -Wall -Wextra -Werror \
         -o "${output}/libgphoto2_driver_probe.so" \
         "${ROOT}/src/main/cpp/gphoto2_driver_probe.c" \
+        "${ROOT}/src/main/cpp/gphoto2_session.c" \
         -I"${stage}/include" -L"${stage}/lib" \
         -Wl,-soname,libgphoto2_driver_probe.so \
         -lgphoto2 -lgphoto2_port -lusb-1.0 || fail "[${abi}] JNI probe failed to compile"

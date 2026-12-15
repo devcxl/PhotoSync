@@ -13,6 +13,13 @@ package cn.devcxl.photosync.data.sync
  *   decided automatically — not even one with a strong identifier.
  * - a real serial number makes the key unique per unit, so records and identifiers may be
  *   trusted.
+ *
+ * Only serial numbers are trusted sources: the USB descriptor serial used by
+ * `AndroidDeviceSyncRecords`, or the PTP `DeviceInfo` serial when a future session exposes it.
+ * Manufacturer/product/model, USB bus/address, storage keys, folders and paths are not unique
+ * per unit and must never be promoted to a stable identity. The legacy row's stored serial
+ * belongs to whichever unit last populated a possibly shared row, so it cannot prove the
+ * currently connected unit either.
  */
 internal data class SyncDeviceIdentity(
     val deviceKey: String,

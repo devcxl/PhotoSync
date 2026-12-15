@@ -31,6 +31,7 @@ usage() {
 MODE="$1"
 APK="$2"
 [ -f "${APK}" ] || fail "APK not found: ${APK}"
+"${ROOT}/scripts/verify-file-api-boundary.sh"
 command -v unzip >/dev/null 2>&1 || fail "missing host tool: unzip"
 command -v sha256sum >/dev/null 2>&1 || fail "missing host tool: sha256sum"
 
@@ -147,7 +148,15 @@ check_module() {
                 || fail "${entry} is missing usb1 entry points" ;;
         libgphoto2_driver_probe.so)
             "${nm}" -D --defined-only "${file}" | grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe' \
-                || fail "${entry} is missing the JNI probe symbol" ;;
+                || fail "${entry} is missing the JNI probe symbol"
+            for symbol in sessionOpen sessionDescribe sessionClose sessionEnumerate \
+                sessionListObjectHandles sessionListObjectHandleRefs sessionGetObjectHandleDetail \
+                sessionDownload sessionDownloadByHandle sessionDeleteObjectByHandle \
+                sessionCancelDownload; do
+                "${nm}" -D --defined-only "${file}" \
+                    | grep -q "Java_cn_devcxl_photosync_gphoto_Gphoto2Native_${symbol}" \
+                    || fail "${entry} is missing the JNI ${symbol} symbol"
+            done ;;
     esac
 
     aligns="$("${readelf}" -lW "${file}" | awk '$1 == "LOAD" {print $NF}' | sort -u | tr '\n' ' ')"

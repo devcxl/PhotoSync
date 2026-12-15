@@ -14,18 +14,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
+import cn.devcxl.photosync.activity.MainLooperTransferStatusScheduler
+import cn.devcxl.photosync.activity.TransferStatusController
+import cn.devcxl.photosync.activity.TransferStatusUiState
 import cn.devcxl.photosync.activity.clearPhotoEditCacheDir
 import cn.devcxl.photosync.data.AppDatabase
 import cn.devcxl.photosync.data.RoomEditStore
+import cn.devcxl.photosync.data.ImportSuccessMarker
 import cn.devcxl.photosync.data.RoomTetheredPhotoCommitter
+import cn.devcxl.photosync.data.sync.SyncObjectDescriptor
+import cn.devcxl.photosync.data.sync.ptpHandle
 import cn.devcxl.photosync.data.TetheredIngestResult
 import cn.devcxl.photosync.data.TetheredPhotoIngestor
 import cn.devcxl.photosync.data.settings.AppSettings
@@ -48,6 +52,11 @@ import cn.devcxl.photosync.editor.vision.OrtSessionRuntimeConfig
 import cn.devcxl.photosync.editor.vision.SkyMask
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.export.MediaStoreGallerySink
+import cn.devcxl.photosync.ptp.camera.CameraFilePublisher
+import cn.devcxl.photosync.ptp.camera.CameraMediaKind
+import cn.devcxl.photosync.ptp.camera.CameraPhotoIngest
+import cn.devcxl.photosync.ptp.camera.CameraSuccessRecorder
+import cn.devcxl.photosync.ptp.camera.RoomCameraImportJournal
 import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
 import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
@@ -98,10 +107,12 @@ class App : Application() {
     @Volatile
     private var tetheredIngestor: TetheredPhotoIngestor? = null
 
-    private val _transferActive = MutableStateFlow(false)
+    private val transferStatusController = TransferStatusController(
+        scheduler = MainLooperTransferStatusScheduler(),
+    )
 
-    /** True while the USB reader is between file-transfer progress ticks and completion. */
-    val transferActive: StateFlow<Boolean> = _transferActive.asStateFlow()
+    /** Main-thread transfer card state shared by the process and the gallery activity. */
+    internal val transferStatus: StateFlow<TransferStatusUiState> = transferStatusController.state
 
     /** Process-wide always-on rolling USB/PTP diagnostic log store (`2 × 256 KB` cap). */
     val ptpDiagnosticStore: RollingPtpDiagnosticStore by lazy {
@@ -112,7 +123,71 @@ class App : Application() {
     }
 
     val usbPtpConnectionController: UsbPtpConnectionController by lazy {
-        UsbPtpConnectionController(this, diagnosticSink = ptpDiagnosticStore)
+        UsbPtpConnectionController(this, diagnosticSink = ptpDiagnosticStore).also { controller ->
+            controller.setPhotoIngest(photoIngestAdapter)
+            controller.setCameraImportJournal(importJournal)
+            controller.setCameraImportPublisher(importPublisher)
+        }
+    }
+
+    /** Durable import journal: partial/complete/committed states survive a crash. */
+    private val importJournal: RoomCameraImportJournal by lazy {
+        RoomCameraImportJournal(AppDatabase.getInstance(this).cameraImportJobDao())
+    }
+
+    /**
+     * Publisher that refuses names already owned by a photo row, even when the file is gone.
+     * A deleted file whose row survives can therefore never be reused for another photo.
+     */
+    private val importPublisher = CameraFilePublisher(
+        isPathRegistered = { file ->
+            AppDatabase.getInstance(this).photoDao().getByPath(file.absolutePath) != null
+        },
+    )
+
+    /**
+     * Bridges the new stack's incremental import to the existing tethered ingest pipeline.
+     *
+     * The ingest call is suspended until the photo row (and any preset work) is durable; the
+     * success marker handed to the ingestor updates the journal in that same Room transaction,
+     * so a photo row and its marker commit together. The library event then reaches the UI
+     * through the ingestor's existing callback.
+     */
+    private val photoIngestAdapter = object : CameraPhotoIngest {
+        override suspend fun ingest(
+            stagedFile: File,
+            descriptor: SyncObjectDescriptor,
+            mediaKind: CameraMediaKind,
+        ): Boolean = ingestFile(stagedFile, descriptor, mediaKind, recorder = null)
+
+        override suspend fun ingestTagged(
+            stagedFile: File,
+            descriptor: SyncObjectDescriptor,
+            mediaKind: CameraMediaKind,
+            recorder: CameraSuccessRecorder?,
+        ): Boolean = ingestFile(stagedFile, descriptor, mediaKind, recorder)
+
+        private suspend fun ingestFile(
+            file: File,
+            descriptor: SyncObjectDescriptor,
+            mediaKind: CameraMediaKind,
+            recorder: CameraSuccessRecorder?,
+        ): Boolean {
+            val ingestor = tetheredIngestor ?: return false
+            val marker = recorder?.let { success ->
+                ImportSuccessMarker { photoId -> success.markCommitted(photoId) }
+            }
+            val result = ingestor.onFileDownloaded(
+                file = file,
+                objectHandle = descriptor.ptpHandle,
+                isRaw = mediaKind == CameraMediaKind.RAW,
+                isJpeg = mediaKind == CameraMediaKind.JPEG,
+                marker = marker,
+            )
+            // A duplicate path row is NOT a successful import for the new stack: the path was
+            // reserved fresh, so a duplicate means the row belongs to something else.
+            return result is TetheredIngestResult.Ingested
+        }
     }
 
     /** Typed tether/gallery settings, shared by the ingest pipeline and the gallery. */
@@ -257,8 +332,15 @@ class App : Application() {
             Timber.w("externalCacheDir unavailable; falling back to internal cacheDir for sync")
         }
         usbPtpConnectionController.setFileDownloadPath(downloadDir.absolutePath)
+        usbPtpConnectionController.setFileTransferListener { _, totalBytes, transferredBytes ->
+            transferStatusController.onProgress(totalBytes, transferredBytes)
+        }
+        usbPtpConnectionController.setFileTransferFinishedListener { success ->
+            transferStatusController.onFinished(success)
+        }
         usbPtpConnectionController.setFileDownloadedListener { fileHandle, file, _ ->
-            _transferActive.value = false
+            // Old-stack downloads complete through the ingest listener, not the new-stack one.
+            transferStatusController.onFinished(true)
             val ingestor = tetheredIngestor
             if (ingestor == null) {
                 Timber.w("Tethered ingest pipeline is unavailable; the photo was not imported")
@@ -268,14 +350,9 @@ class App : Application() {
         }
     }
 
-    /** Marks that a USB file transfer is currently active so UI cards can reflect live state. */
-    fun notifyTransferStarted() {
-        _transferActive.value = true
-    }
-
-    /** Clears the active USB transfer flag when a session disconnects or errors out. */
+    /** Clears the transfer card state when a session disconnects, errors out or exits. */
     fun clearTransferActive() {
-        _transferActive.value = false
+        transferStatusController.clear()
     }
 
     private fun resolveBuiltinPresetName(id: String): String {

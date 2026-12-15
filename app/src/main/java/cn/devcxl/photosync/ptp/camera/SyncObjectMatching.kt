@@ -3,6 +3,7 @@ package cn.devcxl.photosync.ptp.camera
 import cn.devcxl.photosync.data.sync.SyncIdentityEvidence
 import cn.devcxl.photosync.data.sync.SyncObjectDescriptor
 import cn.devcxl.photosync.data.sync.SyncRecordKey
+import cn.devcxl.photosync.data.sync.ptpHandle
 
 /**
  * Matching rules for [SyncObjectDescriptor]s.
@@ -16,9 +17,22 @@ import cn.devcxl.photosync.data.sync.SyncRecordKey
 
 /** True when both carry the same verified identifier inside the same storage. */
 internal fun strongMatches(first: SyncObjectDescriptor, second: SyncObjectDescriptor): Boolean =
-    !first.strongId.isNullOrBlank() &&
+    first.evidence == SyncIdentityEvidence.STRONG &&
+        second.evidence == SyncIdentityEvidence.STRONG &&
         first.strongId == second.strongId &&
         first.storageKey == second.storageKey
+
+/**
+ * True when both carry the same real PTP handle.
+ *
+ * The old record stores a flat handle list without storage metadata, so the device scope is
+ * the only scope both sides share. A handle is not a stable file identity; see
+ * [cn.devcxl.photosync.data.sync.PtpHandleIdentity].
+ */
+internal fun handleMatches(first: SyncObjectDescriptor, second: SyncObjectDescriptor): Boolean {
+    val handle = first.ptpHandle ?: return false
+    return handle == second.ptpHandle
+}
 
 /** True when the complete weak tuple is identical in the same storage. */
 internal fun weakTupleEquals(first: SyncObjectDescriptor, second: SyncObjectDescriptor): Boolean =
@@ -49,6 +63,7 @@ internal fun couldBeTheSameObject(
     second: SyncObjectDescriptor,
 ): Boolean = first == second ||
     strongMatches(first, second) ||
+    handleMatches(first, second) ||
     weakTupleEquals(first, second) ||
     weakTupleMatchesIgnoringStrongId(first, second)
 

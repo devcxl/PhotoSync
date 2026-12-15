@@ -1,0 +1,8 @@
+OK
+model=Contract Camera
+serial_status=present
+serial_length=13
+serial_hex=523130302D5054502D30303031
+storage_supported=1
+storage=Card A|Main card||0|64000000|32000000
+storage=Card B|Backup|/store_00010002|1|1000|500

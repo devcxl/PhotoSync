@@ -443,6 +443,35 @@ class TetheredPhotoIngestorTest {
     }
 
     @Test
+    fun shouldIngestRawCr3WithRawPreviewPath_whenRawMediaKindIsUsed() = runBlocking {
+        val store = FakeEditStore(
+            presets = mapOf("p1" to preset("p1", gradedGraph(contrast = 4))),
+            activePresetId = "p1"
+        )
+        val committer = RecordingCommitter()
+        val renderRawFlags = mutableListOf<Boolean>()
+        val ingestor = ingestor(store, committer) { _, isRaw, _, _ ->
+            renderRawFlags += isRaw
+            null
+        }
+        val file = sourceFile("IMG_0001.CR3")
+
+        val result = ingestor.onFileDownloaded(
+            file,
+            objectHandle = null,
+            isRaw = true,
+            isJpeg = false
+        )
+
+        val ingested = result as TetheredIngestResult.Ingested
+        assertEquals(7L, ingested.photoId)
+        assertEquals(listOf(true), renderRawFlags)
+        val photo = committer.commits.single().photo
+        assertEquals(file.absolutePath, photo.path)
+        assertEquals("IMG_0001.CR3", photo.name)
+    }
+
+    @Test
     fun shouldBuildValidPresetJson_whenApplyingABuiltin() = runBlocking {
         val spec = BuiltinPresets.specs().first { it.id == BuiltinPresets.FILM_CHROME_ID }
         val builtin = UserPresetRecord(

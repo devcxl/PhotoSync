@@ -60,7 +60,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 3),
+            LegacySyncRecord.Present(handles = List(3) { it + 1 }),
             enumerate(
                 photo("IMG_0001.JPG", strongId = "id-1"),
                 photo("IMG_0002.JPG", strongId = "id-2"),
@@ -80,7 +80,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 1),
+            LegacySyncRecord.Present(handles = List(1) { it + 1 }),
             enumerate(photo("IMG_0001.JPG", strongId = "id-1")),
         )
 
@@ -95,7 +95,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
 
         val first = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(descriptor, descriptor),
         )
 
@@ -109,7 +109,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
         // Resolving one leaves the other queued, and the queue does not grow on the next scan.
         val second = book(now = 2_000L).reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(descriptor, descriptor),
         )
         assertEquals(listOf(0, 1), second.pending.map { it.key.occurrenceIndex })
@@ -128,7 +128,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(
                 photo("IMG_0009.JPG", storage = "store_00010001", strongId = "id-new"),
                 photo("IMG_0100.JPG", storage = "store_00020002", strongId = "id-b"),
@@ -153,7 +153,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(photo("IMG_0001.JPG", strongId = "id-1"), complete = false),
         )
 
@@ -173,7 +173,7 @@ class SyncRecordReconciliationTest : SyncRecordBookFixtures() {
 
         book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(photo("IMG_0001.JPG", strongId = "id-1"), complete = false),
         )
 

@@ -49,7 +49,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
             enumerate(photo("IMG_0001.JPG"), photo("IMG_0002.JPG"), complete = false),
         )
 
-        assertEquals(2, plan.baseline.size)
+        assertTrue(plan.baseline.isEmpty())
         assertTrue(plan.newObjects.isEmpty())
         assertTrue(store.load(deviceKey) is SyncRecordsLoad.Missing)
     }
@@ -60,7 +60,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 3),
+            LegacySyncRecord.Present(handles = List(3) { it + 1 }),
             enumerate(*card.toTypedArray()),
         )
 
@@ -105,7 +105,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(*card.toTypedArray()),
         )
 
@@ -119,14 +119,14 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
         val card = listOf(photo("IMG_0001.JPG"), photo("IMG_0002.JPG"), photo("IMG_0003.CR3"))
         book(now = 1_000L).reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 3),
+            LegacySyncRecord.Present(handles = List(3) { it + 1 }),
             enumerate(*card.toTypedArray()),
         )
 
         // A fresh book stands in for the next session: the queue is in the store, not in memory.
         val second = book(now = 2_000L).reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 3),
+            LegacySyncRecord.Present(handles = List(3) { it + 1 }),
             enumerate(*card.toTypedArray()),
         )
 
@@ -189,11 +189,11 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
     fun shouldIgnoreTheVisibleSet_whenTheCameraReportsNoObjects() = runBlocking {
         book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 3),
+            LegacySyncRecord.Present(handles = List(3) { it + 1 }),
             enumerate(photo("IMG_0001.JPG")),
         )
 
-        val empty = book().reconcile(deviceKey, LegacySyncRecord.Present(handleCount = 3), enumerate())
+        val empty = book().reconcile(deviceKey, LegacySyncRecord.Present(handles = List(3) { it + 1 }), enumerate())
 
         assertTrue(empty.baseline.isEmpty())
         assertTrue(empty.pending.isEmpty())
@@ -208,7 +208,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val second = book(now = 2_000L).reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(*card.toTypedArray()),
         )
 
@@ -270,7 +270,7 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val plan = book().reconcile(
             deviceKey,
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = List(2) { it + 1 }),
             enumerate(*card.toTypedArray()),
             identityStable = false,
         )
@@ -302,7 +302,11 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val failure = runCatching {
             runBlocking {
-                book().reconcile(deviceKey, LegacySyncRecord.Present(handleCount = 1), enumerate(photo("IMG_0001.JPG")))
+                book().reconcile(
+                    deviceKey,
+                    LegacySyncRecord.Present(handles = listOf(1)),
+                    enumerate(photo("IMG_0001.JPG")),
+                )
             }
         }.exceptionOrNull()
 
@@ -315,7 +319,11 @@ class SyncRecordBookTest : SyncRecordBookFixtures() {
 
         val failure = runCatching {
             runBlocking {
-                book().reconcile(deviceKey, LegacySyncRecord.Present(handleCount = 1), enumerate(photo("IMG_0001.JPG")))
+                book().reconcile(
+                    deviceKey,
+                    LegacySyncRecord.Present(handles = listOf(1)),
+                    enumerate(photo("IMG_0001.JPG")),
+                )
             }
         }.exceptionOrNull()
 

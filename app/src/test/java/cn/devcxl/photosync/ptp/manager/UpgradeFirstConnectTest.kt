@@ -88,12 +88,14 @@ class UpgradeFirstConnectTest {
             deviceSyncRecords = if (withRecords) records else null,
         )
         val environments = mutableListOf<CameraSyncEnvironment>()
+        var describeInfo: CameraSessionInfo? = null
 
         init {
             gateway.attach(camera)
             gateway.grant(camera)
             gateway.configureSession = { session ->
                 session.catalogue = catalogue
+                session.describeInfo = describeInfo
                 session.syncBody = { environment -> environments += environment }
             }
         }
@@ -309,6 +311,21 @@ class UpgradeFirstConnectTest {
         assertEquals(0, harness.latestSession().syncCalls)
         assertEquals(1, harness.latestSession().catalogueCalls)
     }
+
+    @Test
+    fun shouldPassSessionPtpSerialToDeviceSyncRecords_whenTheSessionDescribesIt() = runBlocking {
+        val harness = Harness(legacy = legacyRecord())
+        harness.describeInfo = CameraSessionInfo(
+            model = "Canon EOS R100",
+            storages = emptyList(),
+            serialNumber = "R100-PTP-0001",
+        )
+
+        harness.connect()
+
+        assertEquals(UsbPtpConnectionState.Connected(camera), harness.controller.connectionState.value)
+        assertEquals("R100-PTP-0001", harness.records.lastPtpSerial)
+    }
 }
 
 /** [DeviceSyncRecords] over an in-memory store, recording how it was used. */
@@ -319,6 +336,7 @@ internal class ScriptedDeviceSyncRecords(
     var legacy: LegacySyncRecord,
 ) : DeviceSyncRecords {
     var provided = 0
+    var lastPtpSerial: String? = null
 
     /** When set, `forDevice` suspends here so a test can unplug mid-preparation. */
     var gate: CompletableDeferred<Unit>? = null
@@ -326,8 +344,9 @@ internal class ScriptedDeviceSyncRecords(
     /** When set, `forDevice` fails after the gate. */
     var failure: Exception? = null
 
-    override suspend fun forDevice(deviceId: UsbPtpDeviceId): SessionSyncRecords {
+    override suspend fun forDevice(deviceId: UsbPtpDeviceId, ptpSerial: String?): SessionSyncRecords {
         provided += 1
+        lastPtpSerial = ptpSerial
         gate?.await()
         failure?.let { throw it }
         return SessionSyncRecords(syncDeviceIdentity(deviceKey, serial), legacy, book)
