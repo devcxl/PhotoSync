@@ -221,7 +221,6 @@ class EditorWorkspaceController(
 
     private fun installTopBarTouchTargets() {
         installTouchTarget(binding.btnDoneSlot, binding.btnDone)
-        installTouchTarget(binding.baseLookToggleSlot, binding.baseLookToggle)
         installTouchTarget(binding.btnUndoSlot, binding.btnUndo)
         installTouchTarget(binding.btnRedoSlot, binding.btnRedo)
         installTouchTarget(binding.btnExportSlot, binding.btnExport)

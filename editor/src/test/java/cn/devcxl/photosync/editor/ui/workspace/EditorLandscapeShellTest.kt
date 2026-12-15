@@ -9,9 +9,11 @@ import android.content.res.Configuration
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 
 import androidx.appcompat.view.ContextThemeWrapper
 
@@ -213,7 +215,11 @@ class EditorLandscapeShellTest {
             assertNotNull("$slotId must expose a >=44dp touch target", slot.touchDelegate)
         }
         assertDpHeight(binding.baseLookToggleSlot, 44f)
-        assertDpHeight(binding.baseLookToggle, 36f)
+        assertDpHeight(binding.baseLookToggle, 44f)
+        assertTrue(
+            "baseLookToggleSlot must not remap touches on the composite toggle",
+            binding.baseLookToggleSlot.touchDelegate == null
+        )
 
         val context = binding.root.context
         assertEquals(context.getString(R.string.editor_done), binding.btnDone.contentDescription)
@@ -225,6 +231,48 @@ class EditorLandscapeShellTest {
         val statusParams = binding.editorStatusSlot.layoutParams as LinearLayout.LayoutParams
         assertEquals(0, statusParams.width)
         assertEquals(1f, statusParams.weight, TOLERANCE)
+    }
+
+    @Test
+    fun shouldDeliverEachBaseLookHalfClickWith44dpTargets_whenRawToggleVisible() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        binding.baseLookToggleSlot.visibility = View.VISIBLE
+        binding.baseLookToggle.visibility = View.VISIBLE
+        host.clear()
+
+        val cameraDefault = binding.baseLookToggle.findViewById<TextView>(R.id.baseLookCameraDefault)
+        val linearNeutral = binding.baseLookToggle.findViewById<TextView>(R.id.baseLookLinearNeutral)
+        listOf(cameraDefault, linearNeutral).forEach { half ->
+            assertTrue("${half.id} must be clickable", half.isClickable)
+            assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, half.layoutParams.height)
+            assertTrue("${half.id} width must be >= 44dp", half.minimumWidth >= dpToPx(44f))
+            assertTrue("${half.id} height must be >= 44dp", half.minimumHeight >= dpToPx(44f))
+        }
+        assertEquals(dpToPx(44f), binding.baseLookToggle.layoutParams.height)
+
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(dpToPx(400f), View.MeasureSpec.AT_MOST)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(dpToPx(44f), View.MeasureSpec.EXACTLY)
+        binding.baseLookToggle.measure(widthSpec, heightSpec)
+        binding.baseLookToggle.layout(
+            0,
+            0,
+            binding.baseLookToggle.measuredWidth,
+            binding.baseLookToggle.measuredHeight
+        )
+        assertEquals(dpToPx(44f), cameraDefault.height)
+        assertEquals(dpToPx(44f), linearNeutral.height)
+        assertTrue(cameraDefault.width >= dpToPx(44f))
+        assertTrue(linearNeutral.width >= dpToPx(44f))
+
+        assertTrue(cameraDefault.performClick())
+        assertEquals(listOf(BaseLook.CAMERA_DEFAULT), host.baseLooks)
+
+        assertTrue(linearNeutral.performClick())
+        assertEquals(
+            listOf(BaseLook.CAMERA_DEFAULT, BaseLook.LINEAR_NEUTRAL),
+            host.baseLooks
+        )
     }
 
     @Test
@@ -399,6 +447,7 @@ class EditorLandscapeShellTest {
     }
 
     private fun topBarChildIds(): List<Int> {
+
         val bar = binding.editorTopBar
         return (0 until bar.childCount).map { bar.getChildAt(it).id }
     }
@@ -465,12 +514,14 @@ class EditorLandscapeShellTest {
         val categorySelections = mutableListOf<Pair<EditorGroup, EditorTool>>()
         val toolSelections = mutableListOf<EditorTool>()
         val drawerEvents = mutableListOf<Boolean>()
+        val baseLooks = mutableListOf<BaseLook>()
 
         fun clear() {
             layouts.clear()
             categorySelections.clear()
             toolSelections.clear()
             drawerEvents.clear()
+            baseLooks.clear()
         }
 
         override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) {
@@ -495,7 +546,9 @@ class EditorLandscapeShellTest {
 
         override fun onCompareChanged(comparing: Boolean) = Unit
 
-        override fun onBaseLookSelected(baseLook: BaseLook) = Unit
+        override fun onBaseLookSelected(baseLook: BaseLook) {
+            baseLooks += baseLook
+        }
 
         override fun onSaveAndFinishRequested() = Unit
 
