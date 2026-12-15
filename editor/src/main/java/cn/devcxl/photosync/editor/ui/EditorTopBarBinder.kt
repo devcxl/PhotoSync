@@ -37,6 +37,7 @@ internal class EditorTopBarBinder(
     /** Shows the `BaseLook` pill only for linear RAW sources and selects [baseLook]. */
     fun updateBaseLookPill(baseLook: BaseLook, visible: Boolean) {
         binding.baseLookToggle.visibility = if (visible) View.VISIBLE else View.GONE
+        binding.baseLookToggleSlot.visibility = if (visible) View.VISIBLE else View.GONE
         binding.baseLookToggle.setLook(baseLook)
     }
 

@@ -1,110 +1,645 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout
+<FrameLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/editorRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/editor_bg">
+    android:background="@color/editor_bg"
+    android:keepScreenOn="true">
 
-    <!-- Central GLES 3.0 preview canvas -->
-    <android.opengl.GLSurfaceView
-        android:id="@+id/glSurfaceView"
+    <!-- Opaque full-width top bar background; extends into the top safe inset, content stays safe -->
+    <View
+        android:id="@+id/editorTopBarBackground"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/editor_top_bar_height"
+        android:background="@color/editor_surface" />
+
+    <!-- Canvas column: GL surface and all four tool overlays share the same rectangle -->
+    <FrameLayout
+        android:id="@+id/canvasContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/editor_bg">
+
+        <!-- Central GLES 3.0 preview canvas -->
+        <android.opengl.GLSurfaceView
+            android:id="@+id/glSurfaceView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Geometry overlay: crop handles, straighten grid and perspective pins -->
+        <cn.devcxl.photosync.editor.ui.widgets.CropOverlayView
+            android:id="@+id/cropOverlayView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Liquify brush overlay: dashed brush ring and displacement strokes -->
+        <cn.devcxl.photosync.editor.ui.widgets.LiquifyBrushOverlayView
+            android:id="@+id/liquifyBrushOverlayView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <!-- Body guide overlay: draggable waist / hip lines for Body Reshaping -->
+        <cn.devcxl.photosync.editor.ui.widgets.BodyGuideOverlayView
+            android:id="@+id/bodyGuideOverlayView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <!-- P2 inpainting brush overlay: single-finger mask, two-finger zoom/pan -->
+        <cn.devcxl.photosync.editor.ui.widgets.InpaintBrushOverlayView
+            android:id="@+id/inpaintBrushOverlayView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <!-- Compare-original status pill (ticket 03 migrates this into the status slot) -->
+        <TextView
+            android:id="@+id/compareStatusPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="12dp"
+            android:background="@color/editor_glass_bg"
+            android:paddingStart="14dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="6dp"
+            android:text="@string/editor_comparing_original"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            tools:visibility="visible" />
+
+        <!-- Quiet "+N new photos" pill: background ingest must never steal focus from a gesture -->
+        <TextView
+            android:id="@+id/newSyncedPhotoPill"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="48dp"
+            android:background="@drawable/bg_editor_new_photos_pill"
+            android:clickable="true"
+            android:focusable="false"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            tools:text="+3 新照片"
+            tools:visibility="visible" />
+    </FrameLayout>
+
+    <!-- Right-side push drawer: existing parameter panels inside one vertical scroll region -->
+    <FrameLayout
+        android:id="@+id/bottomPanel"
         android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        android:layout_height="match_parent"
+        android:background="@color/editor_surface"
+        android:visibility="gone">
 
-    <!-- Geometry overlay: crop handles, straighten grid and perspective pins -->
-    <cn.devcxl.photosync.editor.ui.widgets.CropOverlayView
-        android:id="@+id/cropOverlayView"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+        <ScrollView
+            android:id="@+id/drawerScroll"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:scrollbars="none">
 
-    <!-- Liquify brush overlay: dashed brush ring and displacement strokes -->
-    <cn.devcxl.photosync.editor.ui.widgets.LiquifyBrushOverlayView
-        android:id="@+id/liquifyBrushOverlayView"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+            <LinearLayout
+                android:id="@+id/drawerContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="16dp">
 
-    <!-- Body guide overlay: draggable waist / hip lines for Body Reshaping -->
-    <cn.devcxl.photosync.editor.ui.widgets.BodyGuideOverlayView
-        android:id="@+id/bodyGuideOverlayView"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+            <!-- Non-blocking async AI inference bar: label, determinate progress and cancel -->
+            <LinearLayout
+                android:id="@+id/aiInferenceBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone"
+                tools:visibility="visible">
 
-    <!-- P2 inpainting brush overlay: single-finger mask, two-finger zoom/pan -->
-    <cn.devcxl.photosync.editor.ui.widgets.InpaintBrushOverlayView
-        android:id="@+id/inpaintBrushOverlayView"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
-        android:visibility="gone"
-        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent" />
+                <TextView
+                    android:id="@+id/aiInferenceLabel"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/editor_ai_inference_running"
+                    android:textColor="@color/editor_text_secondary"
+                    android:textSize="11sp"
+                    tools:text="正在分析人像发丝 (MODNet)…" />
 
-    <!-- Compare-original status pill -->
-    <TextView
-        android:id="@+id/compareStatusPill"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="60dp"
-        android:background="@color/editor_glass_bg"
-        android:paddingStart="14dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="6dp"
-        android:text="@string/editor_comparing_original"
-        android:textColor="@color/editor_text_primary"
-        android:textSize="12sp"
-        android:textStyle="bold"
-        android:visibility="gone"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        tools:visibility="visible" />
+                <ProgressBar
+                    android:id="@+id/aiInferenceProgress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="64dp"
+                    android:layout_height="4dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="8dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressBackgroundTint="@color/editor_text_muted"
+                    android:progressTint="@color/editor_accent_blue" />
 
-    <!-- Top floating bar -->
+                <TextView
+                    android:id="@+id/aiInferenceCancel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_editor_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingStart="10dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="4dp"
+                    android:text="@string/editor_ai_inference_cancel"
+                    android:textColor="@color/editor_text_primary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <include android:id="@+id/portraitPreviewStatus" layout="@layout/editor_portrait_preview_status" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/activeToolLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/editor_tool_exposure"
+                    android:textColor="@color/editor_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:text="@string/editor_double_tap_reset_hint"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/activeValueText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:textColor="@color/editor_accent_blue"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    tools:text="+0.00 EV" />
+            </LinearLayout>
+
+            <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
+                android:id="@+id/dialSeekBar"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp" />
+
+            <include
+                android:id="@+id/subjectPanel"
+                layout="@layout/editor_subject_panel" />
+
+            <include
+                android:id="@+id/skyPanel"
+                layout="@layout/editor_sky_panel" />
+
+            <include
+                android:id="@+id/rawDenoisePanel"
+                layout="@layout/editor_raw_denoise_panel" />
+
+            <cn.devcxl.photosync.editor.ui.widgets.InpaintPanelView
+                android:id="@+id/inpaintPanelView"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:visibility="gone" />
+
+            <cn.devcxl.photosync.editor.ui.widgets.CloudPanelView
+                android:id="@+id/cloudPanelView"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:visibility="gone" />
+
+            <include
+                android:id="@+id/rotateFlipPanel"
+                layout="@layout/editor_rotate_flip_panel" />
+
+            <include
+                android:id="@+id/colorPanels"
+                layout="@layout/editor_color_panels" />
+
+            <include
+                android:id="@+id/detailPanels"
+                layout="@layout/editor_detail_panels" />
+
+            <include
+                android:id="@+id/effectPanels"
+                layout="@layout/editor_effect_panels" />
+
+            <include
+                android:id="@+id/portraitPanels"
+                layout="@layout/editor_portrait_panels" />
+
+            <include
+                android:id="@+id/presetPanel"
+                layout="@layout/editor_preset_panel" />
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/subToolChipContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <!-- Tier 2b: crop aspect-ratio lock chips -->
+            <HorizontalScrollView
+                android:id="@+id/aspectChipScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/aspectChipContainer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
+            <!-- Tier 1b: liquify brush controls (mode, size, strength, reset) -->
+            <LinearLayout
+                android:id="@+id/liquifyPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:id="@+id/liquifyModeChipContainer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal" />
+
+                    <Space
+                        android:layout_width="0dp"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
+
+                    <ImageButton
+                        android:id="@+id/liquifyResetButton"
+                        android:layout_width="32dp"
+                        android:layout_height="32dp"
+                        android:background="@drawable/bg_editor_icon_btn"
+                        android:contentDescription="@string/editor_liquify_reset"
+                        android:padding="7dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_editor_reset_24"
+                        app:tint="@color/editor_text_secondary" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/editor_liquify_size_label"
+                        android:textColor="@color/editor_text_secondary"
+                        android:textSize="11sp" />
+
+                    <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
+                        android:id="@+id/liquifySizeSeekBar"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/editor_liquify_strength_label"
+                        android:textColor="@color/editor_text_secondary"
+                        android:textSize="11sp" />
+
+                    <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
+                        android:id="@+id/liquifyStrengthSeekBar"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1" />
+                </LinearLayout>
+            </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <!-- Right category rail: seven fixed-order category entries, full rail width -->
+    <ScrollView
+        android:id="@+id/categoryRail"
+        android:layout_width="48dp"
+        android:layout_height="match_parent"
+        android:background="@color/editor_surface"
+        android:fillViewport="false"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/categoryRailItems"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/railPreset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_preset"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_preset"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_preset"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/railGeometry"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_geometry"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_geometry"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_geometry"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/railTone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_tone"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_tone"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_tone"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/railColor"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_color"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_color"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_color"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/railDetail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_detail"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_detail"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_detail"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/railPortrait"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_portrait"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_portrait"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_portrait"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/railAi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_editor_rail_item"
+                android:clickable="true"
+                android:contentDescription="@string/editor_tab_ai"
+                android:focusable="true"
+                android:gravity="center_horizontal"
+                android:minHeight="@dimen/editor_rail_min_item_height"
+                android:orientation="vertical"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_editor_cat_ai"
+                    app:tint="@color/editor_text_secondary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:maxLines="2"
+                    android:text="@string/editor_tab_ai"
+                    android:textColor="@color/editor_text_muted"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- Fixed full-width top bar content, 44dp high; padding 8dp + 44dp slots with 36dp visuals -->
     <LinearLayout
         android:id="@+id/editorTopBar"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/editor_top_bar_height"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="12dp"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
 
         <FrameLayout
-            android:layout_width="@dimen/editor_top_btn_height"
-            android:layout_height="@dimen/editor_top_btn_height">
+            android:id="@+id/btnDoneSlot"
+            android:layout_width="@dimen/editor_top_btn_slot_size"
+            android:layout_height="@dimen/editor_top_btn_slot_size">
 
             <ImageButton
                 android:id="@+id/btnDone"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
+                android:layout_width="@dimen/editor_top_btn_height"
+                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_gravity="center"
                 android:background="@drawable/bg_editor_primary_icon_btn"
                 android:contentDescription="@string/editor_done"
                 android:padding="8dp"
@@ -123,53 +658,79 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <cn.devcxl.photosync.editor.ui.widgets.BaseLookToggleView
-            android:id="@+id/baseLookToggle"
+        <FrameLayout
+            android:id="@+id/baseLookToggleSlot"
             android:layout_width="wrap_content"
-            android:layout_height="@dimen/editor_top_btn_height"
-            android:layout_marginStart="8dp"
-            android:background="@color/editor_accent_blue_pill"
-            android:visibility="gone"
-            tools:visibility="visible" />
+            android:layout_height="@dimen/editor_top_btn_slot_size"
+            android:layout_marginStart="4dp">
 
-        <Space
+            <cn.devcxl.photosync.editor.ui.widgets.BaseLookToggleView
+                android:id="@+id/baseLookToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_gravity="center_vertical"
+                android:background="@color/editor_accent_blue_pill"
+                android:visibility="gone"
+                tools:visibility="visible" />
+        </FrameLayout>
+
+        <!-- Center status slot placeholder for ticket 07 content (compare/feedback/new photos) -->
+        <FrameLayout
+            android:id="@+id/editorStatusSlot"
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-
-        <ImageButton
-            android:id="@+id/btnUndo"
-            android:layout_width="@dimen/editor_top_btn_height"
-            android:layout_height="@dimen/editor_top_btn_height"
+            android:layout_height="@dimen/editor_top_btn_slot_size"
+            android:layout_marginStart="8dp"
             android:layout_marginEnd="8dp"
-            android:background="@drawable/bg_editor_icon_btn"
-            android:contentDescription="@string/editor_undo"
-            android:padding="8dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_editor_undo_24"
-            app:tint="@color/editor_text_primary" />
-
-        <ImageButton
-            android:id="@+id/btnRedo"
-            android:layout_width="@dimen/editor_top_btn_height"
-            android:layout_height="@dimen/editor_top_btn_height"
-            android:layout_marginEnd="8dp"
-            android:background="@drawable/bg_editor_icon_btn"
-            android:contentDescription="@string/editor_redo"
-            android:padding="8dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_editor_redo_24"
-            app:tint="@color/editor_text_primary" />
+            android:layout_weight="1"
+            android:clickable="false"
+            android:focusable="false" />
 
         <FrameLayout
-            android:layout_width="@dimen/editor_top_btn_height"
-            android:layout_height="@dimen/editor_top_btn_height"
-            android:layout_marginEnd="8dp">
+            android:id="@+id/btnUndoSlot"
+            android:layout_width="@dimen/editor_top_btn_slot_size"
+            android:layout_height="@dimen/editor_top_btn_slot_size">
+
+            <ImageButton
+                android:id="@+id/btnUndo"
+                android:layout_width="@dimen/editor_top_btn_height"
+                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_editor_icon_btn"
+                android:contentDescription="@string/editor_undo"
+                android:padding="8dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_editor_undo_24"
+                app:tint="@color/editor_text_primary" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:id="@+id/btnRedoSlot"
+            android:layout_width="@dimen/editor_top_btn_slot_size"
+            android:layout_height="@dimen/editor_top_btn_slot_size">
+
+            <ImageButton
+                android:id="@+id/btnRedo"
+                android:layout_width="@dimen/editor_top_btn_height"
+                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_editor_icon_btn"
+                android:contentDescription="@string/editor_redo"
+                android:padding="8dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_editor_redo_24"
+                app:tint="@color/editor_text_primary" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:id="@+id/btnExportSlot"
+            android:layout_width="@dimen/editor_top_btn_slot_size"
+            android:layout_height="@dimen/editor_top_btn_slot_size">
 
             <ImageButton
                 android:id="@+id/btnExport"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
+                android:layout_width="@dimen/editor_top_btn_height"
+                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_gravity="center"
                 android:background="@drawable/bg_editor_icon_btn"
                 android:contentDescription="@string/editor_export"
                 android:padding="8dp"
@@ -188,443 +749,34 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <ImageButton
-            android:id="@+id/btnCompare"
-            android:layout_width="@dimen/editor_top_btn_height"
-            android:layout_height="@dimen/editor_top_btn_height"
-            android:background="@drawable/bg_editor_icon_btn"
-            android:contentDescription="@string/editor_compare"
-            android:padding="8dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_editor_compare_24"
-            app:tint="@color/editor_text_primary" />
-    </LinearLayout>
+        <FrameLayout
+            android:id="@+id/btnCompareSlot"
+            android:layout_width="@dimen/editor_top_btn_slot_size"
+            android:layout_height="@dimen/editor_top_btn_slot_size">
 
-    <!-- Quiet "+N new photos" pill: background ingest must never steal focus from a gesture -->
-    <TextView
-        android:id="@+id/newSyncedPhotoPill"
-        android:layout_width="wrap_content"
-        android:layout_height="28dp"
-        android:layout_marginTop="62dp"
-        android:background="@drawable/bg_editor_new_photos_pill"
-        android:clickable="true"
-        android:focusable="false"
-        android:gravity="center"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp"
-        android:textColor="@color/editor_text_primary"
-        android:textSize="12sp"
-        android:textStyle="bold"
-        android:visibility="gone"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/editorTopBar"
-        tools:text="+3 新照片"
-        tools:visibility="visible" />
-
-    <!-- Bottom 3-tier drawer (Variant A + B hybrid) -->
-    <LinearLayout
-        android:id="@+id/bottomPanel"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:background="@color/editor_surface"
-        android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="16dp"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent">
-
-        <!-- Non-blocking async AI inference bar: label, determinate progress and cancel -->
-        <LinearLayout
-            android:id="@+id/aiInferenceBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:visibility="gone"
-            tools:visibility="visible">
-
-            <TextView
-                android:id="@+id/aiInferenceLabel"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="@string/editor_ai_inference_running"
-                android:textColor="@color/editor_text_secondary"
-                android:textSize="11sp"
-                tools:text="正在分析人像发丝 (MODNet)…" />
-
-            <ProgressBar
-                android:id="@+id/aiInferenceProgress"
-                style="?android:attr/progressBarStyleHorizontal"
-                android:layout_width="72dp"
-                android:layout_height="4dp"
-                android:layout_marginStart="8dp"
-                android:layout_marginEnd="8dp"
-                android:max="100"
-                android:progress="0"
-                android:progressBackgroundTint="@color/editor_text_muted"
-                android:progressTint="@color/editor_accent_blue" />
-
-            <TextView
-                android:id="@+id/aiInferenceCancel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+            <ImageButton
+                android:id="@+id/btnCompare"
+                android:layout_width="@dimen/editor_top_btn_height"
+                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_gravity="center"
                 android:background="@drawable/bg_editor_icon_btn"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingStart="10dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="10dp"
-                android:paddingBottom="4dp"
-                android:text="@string/editor_ai_inference_cancel"
-                android:textColor="@color/editor_text_primary"
-                android:textSize="11sp" />
-        </LinearLayout>
-
-        <include android:id="@+id/portraitPreviewStatus" layout="@layout/editor_portrait_preview_status" />
-
-        <!-- Tier 1: Parameter Header & DialSeekBar -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/activeToolLabel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/editor_tool_exposure"
-                android:textColor="@color/editor_text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="@string/editor_double_tap_reset_hint"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="11sp" />
-
-            <TextView
-                android:id="@+id/activeValueText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:textColor="@color/editor_accent_blue"
-                android:textSize="13sp"
-                android:textStyle="bold"
-                tools:text="+0.00 EV" />
-        </LinearLayout>
-
-        <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
-            android:id="@+id/dialSeekBar"
-            android:layout_width="match_parent"
-            android:layout_height="40dp"
-            android:layout_marginTop="4dp" />
-
-        <include
-            android:id="@+id/subjectPanel"
-            layout="@layout/editor_subject_panel" />
-
-        <include
-            android:id="@+id/skyPanel"
-            layout="@layout/editor_sky_panel" />
-
-        <include
-            android:id="@+id/rawDenoisePanel"
-            layout="@layout/editor_raw_denoise_panel" />
-
-        <cn.devcxl.photosync.editor.ui.widgets.InpaintPanelView
-            android:id="@+id/inpaintPanelView"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:visibility="gone" />
-
-        <cn.devcxl.photosync.editor.ui.widgets.CloudPanelView
-            android:id="@+id/cloudPanelView"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:visibility="gone" />
-
-        <include
-            android:id="@+id/rotateFlipPanel"
-            layout="@layout/editor_rotate_flip_panel" />
-
-        <include
-            android:id="@+id/colorPanels"
-            layout="@layout/editor_color_panels" />
-
-        <include
-            android:id="@+id/detailPanels"
-            layout="@layout/editor_detail_panels" />
-
-        <include
-            android:id="@+id/effectPanels"
-            layout="@layout/editor_effect_panels" />
-
-        <include
-            android:id="@+id/portraitPanels"
-            layout="@layout/editor_portrait_panels" />
-
-        <include
-            android:id="@+id/presetPanel"
-            layout="@layout/editor_preset_panel" />
-
-        <!-- Tier 2: Sub-tool chip row -->
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/subToolChipContainer"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <!-- Tier 2b: crop aspect-ratio lock chips -->
-        <HorizontalScrollView
-            android:id="@+id/aspectChipScroll"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:scrollbars="none"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:id="@+id/aspectChipContainer"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <!-- Tier 1b: liquify brush controls (mode, size, strength, reset) -->
-        <LinearLayout
-            android:id="@+id/liquifyPanel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <LinearLayout
-                    android:id="@+id/liquifyModeChipContainer"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal" />
-
-                <Space
-                    android:layout_width="0dp"
-                    android:layout_height="0dp"
-                    android:layout_weight="1" />
-
-                <ImageButton
-                    android:id="@+id/liquifyResetButton"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
-                    android:background="@drawable/bg_editor_icon_btn"
-                    android:contentDescription="@string/editor_liquify_reset"
-                    android:padding="7dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_editor_reset_24"
-                    app:tint="@color/editor_text_secondary" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/editor_liquify_size_label"
-                    android:textColor="@color/editor_text_secondary"
-                    android:textSize="11sp" />
-
-                <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
-                    android:id="@+id/liquifySizeSeekBar"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/editor_liquify_strength_label"
-                    android:textColor="@color/editor_text_secondary"
-                    android:textSize="11sp" />
-
-                <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
-                    android:id="@+id/liquifyStrengthSeekBar"
-                    android:layout_width="0dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Tier 3: 7 equal-width fixed category tabs (auto-sized so no label truncates) -->
-        <LinearLayout
-            android:id="@+id/categoryTabRow"
-            android:layout_width="match_parent"
-            android:layout_height="36dp"
-            android:layout_marginTop="10dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:weightSum="7">
-
-            <TextView
-                android:id="@+id/tabPreset"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_preset"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="12sp"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-
-            <TextView
-                android:id="@+id/tabGeometry"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_geometry"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="12sp"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-
-            <TextView
-                android:id="@+id/tabTone"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="@color/editor_surface_elevated"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_tone"
-                android:textColor="@color/editor_text_primary"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-
-            <TextView
-                android:id="@+id/tabColor"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_color"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="12sp"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-
-            <TextView
-                android:id="@+id/tabDetail"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_detail"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="12sp"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-
-            <TextView
-                android:id="@+id/tabPortrait"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_portrait"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="12sp"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-
-            <TextView
-                android:id="@+id/tabAi"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="@string/editor_tab_ai"
-                android:textColor="@color/editor_text_muted"
-                android:textSize="12sp"
-                app:autoSizeMaxTextSize="12sp"
-                app:autoSizeMinTextSize="8sp"
-                app:autoSizeStepGranularity="0.5sp"
-                app:autoSizeTextType="uniform" />
-        </LinearLayout>
+                android:contentDescription="@string/editor_compare"
+                android:padding="8dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_editor_compare_24"
+                app:tint="@color/editor_text_primary" />
+        </FrameLayout>
     </LinearLayout>
 
     <!-- Dedicated full-resolution bake progress overlay -->
     <FrameLayout
         android:id="@+id/exportProgressOverlay"
-        android:layout_width="0dp"
-        android:layout_height="0dp"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:background="#8C000000"
         android:clickable="true"
         android:focusable="true"
-        android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        android:visibility="gone">
 
         <LinearLayout
             android:layout_width="wrap_content"
@@ -665,4 +817,4 @@
         </LinearLayout>
     </FrameLayout>
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+</FrameLayout>
