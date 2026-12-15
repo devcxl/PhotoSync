@@ -100,6 +100,7 @@ import cn.devcxl.photosync.export.RawExportDenoiseSettings
 import cn.devcxl.photosync.export.RawExportOutcome
 import cn.devcxl.photosync.export.RawExportRequest
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
+import cn.devcxl.photosync.ptp.manager.CameraDeleteRequest
 import cn.devcxl.photosync.ptp.manager.cameraDeleteBlockedBy
 import cn.devcxl.photosync.utils.ExtensionUtils
 import cn.devcxl.photosync.wrapper.LinearRawBuffer
@@ -169,6 +170,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var adapter: PhotoPagerAdapter
+    private val photoDeleteGate = PhotoDeleteGate()
     private lateinit var filmstripAdapter: FilmstripAdapter
     private lateinit var darkroom: TetheredDarkroomCoordinator
     private val originalPreviewCache = OriginalPreviewCache()
@@ -242,9 +244,8 @@ class MainActivity : AppCompatActivity() {
         setupTetheredDarkroom()
         observeDatabase()
         observeConnectionState()
-        observePendingPhotos()
+        observeTransferStatus()
         setupButtons()
-        configureConnectionController()
         applySystemBarVisibility(showOverlays = true)
         cameraSessionLifecycle.onHostCreated()
     }
@@ -272,7 +273,6 @@ class MainActivity : AppCompatActivity() {
             subjectPresetPreparer = (application as? App)?.tetheredSubjectPreparer,
             skyPresetPreparer = (application as? App)?.tetheredSkyPreparer
         ).also { it.bind() }
-        darkroom.observeTransferState()
     }
 
     /** Re-reads the edited record of [photoId] and repaints the pager, filmstrip and strip. */
@@ -794,22 +794,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun observePendingPhotos() {
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                connectionController.pendingPhotos.collect { pending ->
-                    renderPendingEntry(pending.size)
-                }
-            }
-        }
-    }
-
-    /** Shows the re-entrant count entry only while the queue has items; the old stack stays empty. */
-    private fun renderPendingEntry(count: Int) {
-        binding.pendingConfirmButton.visibility = if (count > 0) View.VISIBLE else View.GONE
-        binding.pendingConfirmButton.text = getString(R.string.pending_confirm_entry, count)
-    }
-
     private fun renderRemoteShutter() {
         val available = connectionState is UsbPtpConnectionState.Connected &&
             connectionController.canRemoteCapture()
@@ -1051,9 +1035,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         binding.connectButton.setOnClickListener { onConnectButtonClick() }
-        binding.pendingConfirmButton.setOnClickListener {
-            startActivity(PendingPhotosActivity.newIntent(this))
-        }
         binding.emptyActionButton.setOnClickListener {
             if (connectionState is UsbPtpConnectionState.Connected &&
                 connectionController.canRemoteCapture()
@@ -1124,9 +1105,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(hideFeedbackRunnable)
-        connectionController.setFileTransferListener(null)
-        // The download sink belongs to `App`, not to this activity: clearing it here would stop the
-        // tethered ingest pipeline as soon as the gallery is recreated.
+        if (isFinishing && !isChangingConfigurations) {
+            (application as App).clearTransferActive()
+        }
+        // The transfer listeners and download sink belong to `App`, not to this activity: clearing
+        // them here would drop progress or stop the ingest pipeline as soon as the gallery is
+        // recreated, and a transfer that finishes in the background must still end the card state.
         // The session belongs to the process, not to this activity (docs/adr/0001):
         // a system-driven recreate must not tear down a healthy session, so only a real
         // exit releases the camera.
@@ -1134,21 +1118,24 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun configureConnectionController() {
-        connectionController.setFileTransferListener { _, totalByteLength, transterByteLength ->
-            (application as App).notifyTransferStarted()
-            val progressPercent = resolveTransferPercent(transterByteLength, totalByteLength)
-            lifecycleScope.launch(Dispatchers.Main) {
-                if (binding.transferStatusCard.visibility != View.VISIBLE) {
-                    binding.transferStatusCard.visibility = View.VISIBLE
-                }
-                binding.transferPercentText.text =
-                    getString(R.string.sync_transfer_percent, progressPercent)
-                binding.progressBar.progress = progressPercent
+    /** Renders the process-owned transfer state and re-applies it whenever the host restarts. */
+    private fun observeTransferStatus() {
+        val app = application as App
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.transferStatus.collect { state -> renderTransferStatus(state) }
             }
         }
-        // The download sink belongs to `App`: an import that finishes while the editor is in front must
-        // still be committed with its `LiveTetherPreset`.
+    }
+
+    private fun renderTransferStatus(state: TransferStatusUiState) {
+        if (!state.visible) {
+            binding.transferStatusCard.visibility = View.GONE
+            return
+        }
+        binding.transferStatusCard.visibility = View.VISIBLE
+        binding.transferPercentText.text = getString(R.string.sync_transfer_percent, state.percent)
+        binding.progressBar.progress = state.percent
     }
 
     /**
@@ -1169,7 +1156,6 @@ class MainActivity : AppCompatActivity() {
             }
             is UsbPtpConnectionState.Disconnected -> {
                 (application as App).clearTransferActive()
-                binding.transferStatusCard.visibility = View.GONE
                 if (state.reason == "no_device" && previousState !is UsbPtpConnectionState.Disconnected) {
                     showInlineFeedback(getString(R.string.toast_no_usb_device))
                 } else if (state.reason == "user_request" &&
@@ -1180,7 +1166,6 @@ class MainActivity : AppCompatActivity() {
             }
             is UsbPtpConnectionState.Error -> {
                 (application as App).clearTransferActive()
-                binding.transferStatusCard.visibility = View.GONE
                 if (state.reason == "permission_denied") {
                     showInlineFeedback(getString(R.string.usb_permission_denied))
                 } else if (state.reason == "camera_storage_unavailable") {
@@ -1942,6 +1927,7 @@ class MainActivity : AppCompatActivity() {
 
         val index = binding.viewPager.currentItem.coerceIn(0, adapter.itemCount - 1)
         val entity = adapter.getItem(index) ?: return
+        val pendingDelete = PendingPhotoDelete.from(entity)
 
         val blocker = cameraDeleteBlockedBy(
             connected = connectionState is UsbPtpConnectionState.Connected,
@@ -1980,44 +1966,65 @@ class MainActivity : AppCompatActivity() {
                 if (canDeleteOnCamera) {
                     appSettings.deleteOnCamera = deleteOnCameraCheck.isChecked
                 }
-                deleteCurrent(index, deleteOnCameraCheck.isChecked)
+                deleteCurrent(pendingDelete, deleteOnCameraCheck.isChecked)
             }
             .setNegativeButton(getString(R.string.dialog_cancel), null)
             .show()
     }
 
     /**
-     * Deletes the photo at the given index.
+     * Deletes the photo captured when the confirmation dialog opened.
+     *
+     * The pager index is never trusted after the dialog opens: the current list is re-resolved
+     * by photoId and the row identity is checked again. If the list changed so the selected
+     * photo is gone or another row now occupies that id/path/handle, nothing is deleted.
+     * Duplicate/concurrent confirmations for the same photo id are ignored.
      *
      * When [deleteOnCamera] is set the camera's copy goes first: if the camera refuses,
      * nothing is deleted locally and the reason is shown, so the user can retry instead of
      * losing the only copy they can still see.
-     *
-     * @param index The index of the photo to delete.
-     * @param deleteOnCamera Whether the camera's original should be deleted too.
      */
-    private fun deleteCurrent(index: Int, deleteOnCamera: Boolean) {
-        val entity = adapter.getItem(index) ?: return
+    private fun deleteCurrent(pendingDelete: PendingPhotoDelete, deleteOnCamera: Boolean) {
+        if (!photoDeleteGate.tryBegin(pendingDelete.photoId)) return
+        val currentPhotos = (0 until adapter.itemCount).mapNotNull { adapter.getItem(it) }
+        val entity = resolvePendingPhotoDelete(currentPhotos, pendingDelete)
+        if (entity == null) {
+            photoDeleteGate.finish(pendingDelete.photoId)
+            showInlineFeedback(getString(R.string.toast_delete_failed))
+            return
+        }
         val displayName = entity.name ?: getString(R.string.photo_default_name)
 
         showInlineFeedback(getString(R.string.toast_deleting, displayName))
 
         lifecycleScope.launch {
-            if (deleteOnCamera) {
-                val objectHandle = entity.objectHandle
-                if (objectHandle == null) {
-                    showInlineFeedback(getString(R.string.camera_delete_failed_not_found))
-                    return@launch
+            try {
+                if (deleteOnCamera) {
+                    val objectHandle = entity.objectHandle
+                    if (objectHandle == null) {
+                        showInlineFeedback(getString(R.string.camera_delete_failed_not_found))
+                        return@launch
+                    }
+                    val localFile = java.io.File(entity.path)
+                    val request = CameraDeleteRequest(
+                        photoId = entity.id,
+                        objectHandle = objectHandle,
+                        localPath = entity.path,
+                        localName = entity.name,
+                        localSizeBytes = if (localFile.isFile) localFile.length() else null,
+                    )
+                    val result = connectionController.deleteOnCamera(request)
+                    val failureMessage = cameraDeleteFailureMessage(result)
+                    if (failureMessage != null) {
+                        Timber.w("deleteOnCamera refused: %s", result)
+                        showInlineFeedback(getString(failureMessage))
+                        return@launch
+                    }
                 }
-                val result = connectionController.deleteOnCamera(objectHandle)
-                val failureMessage = cameraDeleteFailureMessage(result)
-                if (failureMessage != null) {
-                    Timber.w("deleteOnCamera refused: %s", result)
-                    showInlineFeedback(getString(failureMessage))
-                    return@launch
-                }
+                deleteLocalCopy(entity, displayName)
+            } finally {
+                photoDeleteGate.finish(pendingDelete.photoId)
             }
-            deleteLocalCopy(entity, displayName)
         }
     }
 
