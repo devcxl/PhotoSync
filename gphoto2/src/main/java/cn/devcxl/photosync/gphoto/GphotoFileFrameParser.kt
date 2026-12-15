@@ -88,10 +88,22 @@ internal object GphotoFileFrameParser {
                     message = fields["reason"]?.takeIf { it.isNotEmpty() } ?: "native download failed",
                     bytesWritten = optionalLong(fields, "bytes") ?: 0,
                     stagingFileRemoved = fields["cleanup"] != "failed",
+                    kind = parseFailureKind(fields["kind"]),
                 )
             }
             else -> throw malformed("download frame has no OK, CANCELLED or ERROR status")
         }
+    }
+
+    private fun parseFailureKind(value: String?): GphotoDownloadFailureKind = when (value) {
+        null, "" -> GphotoDownloadFailureKind.OTHER
+        "busy" -> GphotoDownloadFailureKind.BUSY
+        "missing" -> GphotoDownloadFailureKind.MISSING
+        "link_lost" -> GphotoDownloadFailureKind.LINK_LOST
+        "local_io" -> GphotoDownloadFailureKind.LOCAL_IO
+        "cancelled" -> GphotoDownloadFailureKind.CANCELLED
+        "other" -> GphotoDownloadFailureKind.OTHER
+        else -> throw malformed("unknown download failure kind '$value'")
     }
 
     private fun parseStorage(payload: String): StorageRow {
@@ -153,8 +165,17 @@ internal object GphotoFileFrameParser {
         when (lines.firstOrNull()) {
             "OK" -> Unit
             "ERROR" -> throw errorFrom(lines)
+            "REFRESH_UNAVAILABLE" -> throw refreshUnavailableFrom(lines)
             else -> throw malformed("$operation frame has no OK or ERROR status")
         }
+    }
+
+    private fun refreshUnavailableFrom(lines: List<String>): GphotoRefreshUnavailableException {
+        val reason = lines.firstOrNull { it.startsWith("reason=") }
+            ?.removePrefix("reason=")
+            ?.takeIf { it.isNotEmpty() }
+            ?: "native refresh is unavailable"
+        return GphotoRefreshUnavailableException(reason)
     }
 
     private fun errorFrom(lines: List<String>): GphotoSessionException {

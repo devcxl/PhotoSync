@@ -86,6 +86,16 @@ data class GphotoDownloadRequest(
     val stagingFile: File,
 )
 
+/** Semantics of a failed native download, used by the import loop's retry policy. */
+enum class GphotoDownloadFailureKind {
+    BUSY,
+    MISSING,
+    LINK_LOST,
+    LOCAL_IO,
+    CANCELLED,
+    OTHER,
+}
+
 sealed interface GphotoDownloadResult {
     data class Success(val bytesWritten: Long, val totalBytes: Long?) : GphotoDownloadResult
 
@@ -99,6 +109,7 @@ sealed interface GphotoDownloadResult {
         val message: String,
         val bytesWritten: Long,
         val stagingFileRemoved: Boolean,
+        val kind: GphotoDownloadFailureKind = GphotoDownloadFailureKind.OTHER,
     ) : GphotoDownloadResult
 }
 
@@ -118,7 +129,12 @@ fun interface GphotoTransferListener {
  * lock; [cancelDownload] is deliberately the only operation that does not wait for it.
  */
 interface GphotoFileAccess {
-    fun enumerate(refresh: Boolean = true): GphotoEnumeration
+    /**
+     * Returns the current snapshot by default. `refresh = true` asks for a trusted new walk;
+     * when the native library cannot provide one, it throws [GphotoRefreshUnavailableException]
+     * and leaves the snapshot untouched instead of presenting cached data as new.
+     */
+    fun enumerate(refresh: Boolean = false): GphotoEnumeration
 
     fun download(
         request: GphotoDownloadRequest,

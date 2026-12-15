@@ -27,11 +27,43 @@ internal object Gphoto2Native {
     external fun sessionEnumerate(refresh: Boolean): String
 
     @JvmStatic
+    external fun sessionListObjectHandles(storageFolder: String?): String
+
+    @JvmStatic
+    external fun sessionListObjectHandleRefs(storageFolder: String?): String
+
+    @JvmStatic
+    external fun sessionGetObjectHandleDetail(storageId: Long, handle: Long): String
+
+    @JvmStatic
     external fun sessionDownload(
         folder: String,
         name: String,
         stagingPath: String,
         listener: GphotoTransferListener?,
+    ): String
+
+    @JvmStatic
+    external fun sessionDownloadByHandle(
+        handle: Long,
+        storageId: Long,
+        objectFormat: Int,
+        sizeBytes: Long,
+        modifiedEpochSeconds: Long,
+        nameHex: String,
+        stagingPath: String,
+        listener: GphotoTransferListener?,
+    ): String
+
+    @JvmStatic
+    external fun sessionDeleteObjectByHandle(
+        handle: Long,
+        storageId: Long,
+        objectFormat: Int,
+        sizeBytes: Long,
+        modifiedEpochSeconds: Long,
+        nameHex: String,
+        folderHex: String,
     ): String
 
     @JvmStatic

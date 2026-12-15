@@ -124,6 +124,18 @@ class GphotoFileFrameParserTest {
     }
 
     @Test
+    fun shouldRaiseTypedRefreshUnavailable_whenNativeCannotRefresh() {
+        val error = runCatching {
+            GphotoFileFrameParser.parseEnumeration(
+                "REFRESH_UNAVAILABLE\nreason=ptp2 folder cache cannot be invalidated safely\n",
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is GphotoRefreshUnavailableException)
+        assertTrue((error as GphotoRefreshUnavailableException).message.orEmpty().contains("cannot be invalidated"))
+    }
+
+    @Test
     fun shouldPropagateNativeEnumerationError() {
         val frame = "ERROR\ncode=-7\nreason=I/O problem\n"
 
