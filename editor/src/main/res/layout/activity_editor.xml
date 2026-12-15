@@ -104,10 +104,37 @@
         android:background="@color/editor_surface"
         android:visibility="gone">
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <!-- Minimal single-window close entry; the fixed multi-level header arrives in ticket 04 -->
+            <FrameLayout
+                android:id="@+id/drawerCloseRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone">
+
+                <ImageButton
+                    android:id="@+id/btnDrawerClose"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginEnd="8dp"
+                    android:background="@drawable/bg_editor_icon_btn"
+                    android:contentDescription="@string/editor_drawer_close"
+                    android:padding="10dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_editor_close_24"
+                    app:tint="@color/editor_text_primary" />
+            </FrameLayout>
+
         <ScrollView
             android:id="@+id/drawerScroll"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
             android:fillViewport="true"
             android:scrollbars="none">
 
@@ -376,6 +403,7 @@
             </LinearLayout>
             </LinearLayout>
         </ScrollView>
+        </LinearLayout>
     </FrameLayout>
 
     <!-- Right category rail: seven fixed-order category entries, full rail width -->

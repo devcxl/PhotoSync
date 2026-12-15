@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.View
 import android.widget.Toast
 
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -51,6 +52,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
+import cn.devcxl.photosync.editor.ui.workspace.EditorLayoutMode
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceLayout
@@ -97,6 +99,14 @@ class EditorActivity : AppCompatActivity(),
 
     private val settleFullQualityRunnable = Runnable { renderCoordinator.renderCurrentGraph(useProxy = false) }
 
+    private val workspaceBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (::workspaceController.isInitialized && workspaceController.handleBackPressed()) return
+            isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -134,6 +144,7 @@ class EditorActivity : AppCompatActivity(),
         )
         overlaySync.syncBrush()
         initActionHosts()
+        onBackPressedDispatcher.addCallback(this, workspaceBackCallback)
         workspaceController = EditorWorkspaceController(
             binding = binding,
             host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost()
@@ -561,6 +572,8 @@ class EditorActivity : AppCompatActivity(),
         override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) {
             // Shell geometry is applied by EditorWorkspaceController; later tickets forward the
             // canvas rectangle to the renderer, overlays and gesture transforms here.
+            workspaceBackCallback.isEnabled =
+                layout.mode == EditorLayoutMode.SINGLE_WINDOW && layout.drawerExpanded
         }
 
         override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {
