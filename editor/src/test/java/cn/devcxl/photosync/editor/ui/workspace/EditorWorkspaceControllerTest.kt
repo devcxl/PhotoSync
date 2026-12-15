@@ -56,8 +56,6 @@ class EditorWorkspaceControllerTest {
 
     @Test
     fun shouldInflateRealLandscapeLayoutAndBindFakeHost_withoutStartingGlOrModels() {
-        val landscapePanelWidth =
-            binding.root.resources.getDimensionPixelSize(R.dimen.editor_side_panel_width)
         val editStoreBefore = EditorHostRegistry.editStore
         val gallerySinkBefore = EditorHostRegistry.gallerySink
         val ortBefore = EditorHostRegistry.ortSessionManager
@@ -66,8 +64,6 @@ class EditorWorkspaceControllerTest {
             Configuration.ORIENTATION_LANDSCAPE,
             binding.root.resources.configuration.orientation
         )
-        assertTrue(landscapePanelWidth > 0)
-        assertEquals(landscapePanelWidth, binding.bottomPanel.layoutParams.width)
 
         controller.bind()
 
@@ -75,6 +71,9 @@ class EditorWorkspaceControllerTest {
         assertTrue(host.layouts.isNotEmpty())
         assertEquals(R.id.editorRoot, binding.root.id)
         assertNotNull(binding.glSurfaceView)
+        assertNotNull(binding.editorTopBar)
+        assertNotNull(binding.canvasContainer)
+        assertNotNull(binding.categoryRail)
         assertEquals(editStoreBefore, EditorHostRegistry.editStore)
         assertEquals(gallerySinkBefore, EditorHostRegistry.gallerySink)
         assertEquals(ortBefore, EditorHostRegistry.ortSessionManager)

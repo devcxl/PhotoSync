@@ -6,8 +6,10 @@
     <application>
         <activity
             android:name="cn.devcxl.photosync.editor.ui.EditorActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="false"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.AppCompat.NoActionBar"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

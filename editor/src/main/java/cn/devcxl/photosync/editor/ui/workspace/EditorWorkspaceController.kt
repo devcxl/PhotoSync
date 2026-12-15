@@ -1,11 +1,23 @@
 package cn.devcxl.photosync.editor.ui.workspace
 
 import android.annotation.SuppressLint
+import android.content.res.ColorStateList
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.view.Gravity
 import android.view.MotionEvent
+import android.view.TouchDelegate
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
 
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
+import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
@@ -15,10 +27,11 @@ import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
  * High-level workspace coordinator and test seam for the landscape editor.
  *
  * It owns the layout budget state (safe content rectangle, breakpoints, drawer expansion) and the
- * navigation/chrome state (selected category, sub-tool and top bar actions), computing pure
- * [EditorWorkspaceLayout] budgets and forwarding every external dependency through the narrow
- * [EditorWorkspaceHost]. It never configures GL, starts MediaPipe/ONNX inference or touches the
- * edit store, so a Robolectric test can inflate the real landscape layout and bind a fake host.
+ * navigation/chrome state (selected category, sub-tool and top bar actions), computes pure
+ * [EditorWorkspaceLayout] budgets, applies the shell geometry to the views and forwards every
+ * external dependency through the narrow [EditorWorkspaceHost]. It never configures GL, starts
+ * MediaPipe/ONNX inference or touches the edit store, so a Robolectric test can inflate the real
+ * landscape layout and bind a fake host.
  *
  * @param binding Inflated editor layout binding owned by the activity (or a test).
  * @param host Narrow host implementation receiving layout and interaction callbacks.
@@ -44,6 +57,18 @@ class EditorWorkspaceController(
     var currentLayout: EditorWorkspaceLayout? = null
         private set
 
+    private val railItems: Map<EditorGroup, View> by lazy {
+        mapOf(
+            EditorGroup.PRESET to binding.railPreset,
+            EditorGroup.GEOMETRY to binding.railGeometry,
+            EditorGroup.TONE to binding.railTone,
+            EditorGroup.COLOR to binding.railColor,
+            EditorGroup.DETAIL to binding.railDetail,
+            EditorGroup.PORTRAIT to binding.railPortrait,
+            EditorGroup.AI to binding.railAi
+        )
+    }
+
     private var windowWidthDp = 0f
     private var windowHeightDp = 0f
     private var insetsDp = EditorWorkspaceInsets.None
@@ -54,7 +79,7 @@ class EditorWorkspaceController(
     private var bound = false
 
     /**
-     * Attaches window/layout observation and top bar interaction binding.
+     * Attaches window/layout observation, top bar interaction binding and rail navigation.
      *
      * Calling this more than once is a no-op. The initial budget is calculated immediately from
      * the root view's current size (or display metrics before first layout) and window insets.
@@ -89,6 +114,17 @@ class EditorWorkspaceController(
             }
         }
         bindTopBarChrome()
+        bindRail()
+        installTopBarTouchTargets()
+        updateRailSelection()
+        refreshFromView(binding.root.width, binding.root.height)
+    }
+
+    /** Re-measures the window after the activity handled a configuration change without recreating. */
+    fun onConfigurationChanged() {
+        lastViewWidthPx = -1
+        lastViewHeightPx = -1
+        ViewCompat.requestApplyInsets(binding.root)
         refreshFromView(binding.root.width, binding.root.height)
     }
 
@@ -122,6 +158,7 @@ class EditorWorkspaceController(
         selectedGroup = group
         val defaultTool = EditorToolCatalog.defaultToolFor(group)
         if (defaultTool != EditorTool.NONE) selectedTool = defaultTool
+        updateRailSelection()
         host.onCategorySelected(group, selectedTool)
     }
 
@@ -134,6 +171,7 @@ class EditorWorkspaceController(
         val spec = EditorToolCatalog.specFor(tool) ?: return
         selectedGroup = spec.group
         selectedTool = tool
+        updateRailSelection()
         host.onToolSelected(tool)
     }
 
@@ -147,6 +185,7 @@ class EditorWorkspaceController(
     fun syncPanelSelection(group: EditorGroup, tool: EditorTool) {
         selectedGroup = group
         selectedTool = tool
+        updateRailSelection()
     }
 
     /** Toggles the parameter drawer and recomputes the budget. */
@@ -180,6 +219,61 @@ class EditorWorkspaceController(
         binding.btnExport.setOnClickListener { host.onExportRequested() }
     }
 
+    private fun installTopBarTouchTargets() {
+        installTouchTarget(binding.btnDoneSlot, binding.btnDone)
+        installTouchTarget(binding.btnUndoSlot, binding.btnUndo)
+        installTouchTarget(binding.btnRedoSlot, binding.btnRedo)
+        installTouchTarget(binding.btnExportSlot, binding.btnExport)
+        installTouchTarget(binding.btnCompareSlot, binding.btnCompare)
+    }
+
+    private fun installTouchTarget(slot: View, target: View) {
+        val fallbackSize = dpToPx(44f)
+        slot.touchDelegate = TouchDelegate(Rect(0, 0, fallbackSize, fallbackSize), target)
+        slot.addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
+            val width = right - left
+            val height = bottom - top
+            if (width > 0 && height > 0) {
+                view.touchDelegate = TouchDelegate(Rect(0, 0, width, height), target)
+            }
+        }
+    }
+
+    private fun bindRail() {
+        railItems.forEach { (group, view) ->
+            view.setOnClickListener {
+                if (selectedGroup == group) {
+                    toggleDrawer()
+                } else {
+                    selectCategory(group)
+                    setDrawerExpanded(true)
+                }
+            }
+        }
+    }
+
+    private fun updateRailSelection() {
+        val context = binding.root.context
+        val selectedIconTint = ColorStateList.valueOf(
+            ContextCompat.getColor(context, R.color.editor_accent_blue)
+        )
+        val unselectedIconTint = ColorStateList.valueOf(
+            ContextCompat.getColor(context, R.color.editor_text_secondary)
+        )
+        val selectedTextColor = ContextCompat.getColor(context, R.color.editor_text_primary)
+        val unselectedTextColor = ContextCompat.getColor(context, R.color.editor_text_muted)
+        railItems.forEach { (group, view) ->
+            val selected = group == selectedGroup
+            view.isSelected = selected
+            val row = view as? ViewGroup ?: return@forEach
+            val icon = row.getChildAt(0) as? ImageView ?: return@forEach
+            val label = row.getChildAt(1) as? TextView ?: return@forEach
+            icon.imageTintList = if (selected) selectedIconTint else unselectedIconTint
+            label.setTextColor(if (selected) selectedTextColor else unselectedTextColor)
+            label.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
     private fun refreshFromView(viewWidthPx: Int, viewHeightPx: Int) {
         val metrics = binding.root.resources.displayMetrics
         val density = metrics.density.takeIf { it > 0f && it.isFinite() } ?: 1f
@@ -202,6 +296,85 @@ class EditorWorkspaceController(
         )
         if (computed == currentLayout) return
         currentLayout = computed
+        applyLayoutToViews(computed)
         host.applyWorkspaceLayout(computed)
+    }
+
+    private fun applyLayoutToViews(layout: EditorWorkspaceLayout) {
+        val density = binding.root.resources.displayMetrics.density
+            .takeIf { it > 0f && it.isFinite() } ?: 1f
+        fun px(valueDp: Float): Int = Math.round(valueDp * density)
+
+        setBounds(
+            binding.editorTopBarBackground,
+            0,
+            0,
+            px(windowWidthDp),
+            px(layout.topBarRect.bottom)
+        )
+        setBounds(
+            binding.editorTopBar,
+            px(layout.topBarRect.x),
+            px(layout.topBarRect.y),
+            px(layout.topBarRect.width),
+            px(layout.topBarRect.height)
+        )
+        setBounds(
+            binding.canvasContainer,
+            px(layout.canvasRect.x),
+            px(layout.canvasRect.y),
+            px(layout.canvasRect.width),
+            px(layout.canvasRect.height)
+        )
+        setBounds(
+            binding.bottomPanel,
+            px(layout.drawerRect.x),
+            px(layout.drawerRect.y),
+            px(layout.drawerRect.width),
+            px(layout.drawerRect.height)
+        )
+        setBounds(
+            binding.categoryRail,
+            px(layout.railRect.x),
+            px(layout.railRect.y),
+            px(layout.railRect.width),
+            px(layout.railRect.height)
+        )
+        binding.canvasContainer.visibility =
+            if (layout.canvasVisible) View.VISIBLE else View.GONE
+        binding.bottomPanel.visibility =
+            if (layout.drawerVisible && layout.drawerWidth > 0f) View.VISIBLE else View.GONE
+        binding.categoryRail.visibility =
+            if (layout.railVisible && layout.railWidth > 0f) View.VISIBLE else View.GONE
+    }
+
+    private fun setBounds(view: View, xPx: Int, yPx: Int, widthPx: Int, heightPx: Int) {
+        val existing = view.layoutParams
+        val params = existing as? FrameLayout.LayoutParams
+            ?: FrameLayout.LayoutParams(widthPx, heightPx)
+        val gravity = Gravity.TOP or Gravity.LEFT
+        val unchanged = existing is FrameLayout.LayoutParams &&
+            params.width == widthPx &&
+            params.height == heightPx &&
+            params.leftMargin == xPx &&
+            params.topMargin == yPx &&
+            params.gravity == gravity
+        if (unchanged) return
+        params.width = widthPx
+        params.height = heightPx
+        params.leftMargin = xPx
+        params.topMargin = yPx
+        params.gravity = gravity
+        if (existing !== params) {
+            view.layoutParams = params
+        } else {
+            view.requestLayout()
+        }
+    }
+
+    private fun dpToPx(valueDp: Float): Int {
+        val density = binding.root.resources.displayMetrics.density
+            .takeIf { it > 0f && it.isFinite() } ?: 1f
+        return Math.round(valueDp * density)
     }
 }

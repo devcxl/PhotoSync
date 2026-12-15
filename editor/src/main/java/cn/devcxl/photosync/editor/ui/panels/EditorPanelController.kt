@@ -1,11 +1,8 @@
 package cn.devcxl.photosync.editor.ui.panels
 
 import android.content.Context
-import android.graphics.Typeface
 import android.view.View
-import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import timber.log.Timber
 
@@ -216,15 +213,6 @@ internal class EditorPanelController(
         }
     )
     private val aspectRow = CropAspectChipRow(context, binding, ::applyAspectPreset)
-    private val tabViews: Map<EditorGroup, TextView> = mapOf(
-        EditorGroup.PRESET to binding.tabPreset,
-        EditorGroup.GEOMETRY to binding.tabGeometry,
-        EditorGroup.TONE to binding.tabTone,
-        EditorGroup.COLOR to binding.tabColor,
-        EditorGroup.DETAIL to binding.tabDetail,
-        EditorGroup.PORTRAIT to binding.tabPortrait,
-        EditorGroup.AI to binding.tabAi
-    )
     private val chipRow = SubToolChipRow(
         context = context,
         binding = binding,
@@ -238,7 +226,6 @@ internal class EditorPanelController(
     private var cloudPanelVisible = false
 
     init {
-        tabViews.forEach { (group, view) -> view.setOnClickListener { selectGroup(group) } }
         setupDial()
         liquifyPanel.setVisible(false)
         colorPanels.showFor(null)
@@ -280,7 +267,6 @@ internal class EditorPanelController(
     /** Selects a category tab and, when it has tools, its first sub-tool. */
     fun selectGroup(group: EditorGroup) {
         currentGroup = group
-        tabViews.forEach { (candidate, view) -> bindTab(view, candidate == group) }
         val tools = availableTools(group)
         if (tools.isEmpty()) {
             enterUnavailableGroup(group)
@@ -401,7 +387,7 @@ internal class EditorPanelController(
         presetPanels.setVisible(false)
         rotateFlipPanel.setVisible(false)
         aspectRow.setVisible(false)
-        binding.activeToolLabel.text = tabViews[group]?.text
+        binding.activeToolLabel.setText(groupLabelRes(group))
         binding.activeValueText.setText(R.string.editor_tool_coming_soon)
         Toast.makeText(context, R.string.editor_tool_coming_soon, Toast.LENGTH_SHORT).show()
         host.onEditorToolChanged(EditorTool.NONE)
@@ -476,16 +462,13 @@ internal class EditorPanelController(
         host.onGraphCommitted(updated, parameterKey)
     }
 
-    private fun bindTab(view: TextView, selected: Boolean) {
-        view.setBackgroundColor(
-            if (selected) ContextCompat.getColor(context, R.color.editor_surface_elevated) else 0
-        )
-        view.setTextColor(
-            ContextCompat.getColor(
-                context,
-                if (selected) R.color.editor_text_primary else R.color.editor_text_muted
-            )
-        )
-        view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+    private fun groupLabelRes(group: EditorGroup): Int = when (group) {
+        EditorGroup.PRESET -> R.string.editor_tab_preset
+        EditorGroup.GEOMETRY -> R.string.editor_tab_geometry
+        EditorGroup.TONE -> R.string.editor_tab_tone
+        EditorGroup.COLOR -> R.string.editor_tab_color
+        EditorGroup.DETAIL -> R.string.editor_tab_detail
+        EditorGroup.PORTRAIT -> R.string.editor_tab_portrait
+        EditorGroup.AI -> R.string.editor_tab_ai
     }
 }

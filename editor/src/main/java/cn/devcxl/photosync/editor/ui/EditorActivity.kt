@@ -5,13 +5,20 @@ import java.io.InputStream
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.Toast
 
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
@@ -91,9 +98,14 @@ class EditorActivity : AppCompatActivity(),
     private val settleFullQualityRunnable = Runnable { renderCoordinator.renderCurrentGraph(useProxy = false) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         binding = ActivityEditorBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applyImmersiveMode()
         applyScreenOnPolicy()
         // One coherent settings snapshot per editor session: preview resolution, quality and undo
         // depth all take effect now and stay stable for the lifetime of this activity.
@@ -321,6 +333,7 @@ class EditorActivity : AppCompatActivity(),
 
     override fun onResume() {
         super.onResume()
+        applyImmersiveMode()
         applyScreenOnPolicy()
         binding.glSurfaceView.onResume()
         // The P4 switch may have changed on the settings screen; re-read it so the cloud chip and
@@ -345,6 +358,25 @@ class EditorActivity : AppCompatActivity(),
         // would free the pixels under it. The coordinator recycles once the last reader is done.
         saveCoordinator.releasePreviewSource { mainHandler.post(previewSession::release) }
         super.onDestroy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::workspaceController.isInitialized) workspaceController.onConfigurationChanged()
+    }
+
+    /** Matches the main gallery's edge-to-edge immersive landscape chrome. */
+    private fun applyImmersiveMode() {
+        val controller = WindowCompat.getInsetsController(window, binding.root)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.statusBars())
+        controller.hide(WindowInsetsCompat.Type.navigationBars())
     }
 
     /**
@@ -527,8 +559,8 @@ class EditorActivity : AppCompatActivity(),
      */
     private inner class ActivityWorkspaceHost : EditorWorkspaceHost {
         override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) {
-            // Ticket 01 keeps the legacy activity_editor layout unchanged; the budget is computed
-            // and exposed through this seam for the upcoming geometry/layout tickets.
+            // Shell geometry is applied by EditorWorkspaceController; later tickets forward the
+            // canvas rectangle to the renderer, overlays and gesture transforms here.
         }
 
         override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {
@@ -539,7 +571,8 @@ class EditorActivity : AppCompatActivity(),
         override fun onToolSelected(tool: EditorTool) = panel.selectTool(tool)
 
         override fun onDrawerExpandedChanged(expanded: Boolean) {
-            // The legacy layout has no push-drawer shell yet; state stays in the controller.
+            // The controller applies the push-drawer geometry in one step; later tickets add
+            // drawer navigation state and scroll memory here.
         }
 
         override fun onUndoRequested() = historyCoordinator.undo()
