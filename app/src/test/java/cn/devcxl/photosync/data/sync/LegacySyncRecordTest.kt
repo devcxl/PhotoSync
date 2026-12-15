@@ -49,12 +49,24 @@ class LegacySyncRecordTest {
     @Test
     fun shouldReportPresent_whenTheSyncedRecordHoldsHandles() {
         assertEquals(
-            LegacySyncRecord.Present(handleCount = 3),
+            LegacySyncRecord.Present(handles = listOf(1, 2, 3)),
             classifyLegacySyncRecord(record(syncAt = 100, idList = "1,2,3")),
         )
         assertEquals(
-            LegacySyncRecord.Present(handleCount = 2),
+            LegacySyncRecord.Present(handles = listOf(7, Int.MAX_VALUE)),
             classifyLegacySyncRecord(record(syncAt = 100, idList = " 7 , 2147483647 ")),
+        )
+    }
+
+    @Test
+    fun shouldKeepSignedHighBitHandles_whenTheOldStackWroteNegativeInts() {
+        // The old writer uses List<Int>.toString(), so a high-bit handle is a negative token.
+        // 0xFFFFFFFF (-1) is PTP's reserved all-objects value and is rejected separately.
+        val highBit = listOf(Int.MIN_VALUE, -2_147_483_646, -2)
+
+        assertEquals(
+            LegacySyncRecord.Present(handles = highBit),
+            classifyLegacySyncRecord(record(syncAt = 100, idList = "-2147483648,-2147483646,-2")),
         )
     }
 
@@ -91,15 +103,17 @@ class LegacySyncRecordTest {
     }
 
     @Test
-    fun shouldReportCorrupt_whenAHandleIsZeroOrNegative() {
+    fun shouldReportCorrupt_whenAHandleIsReservedOrOutsideTheSignedIntRange() {
         assertEquals(
-            LegacySyncRecord.Corrupt("out_of_range"),
-            classifyLegacySyncRecord(record(syncAt = 100, idList = "-1")),
-        )
-        assertEquals(
-            LegacySyncRecord.Corrupt("out_of_range"),
+            LegacySyncRecord.Corrupt("reserved_handle"),
             classifyLegacySyncRecord(record(syncAt = 100, idList = "0")),
         )
+        assertEquals(
+            LegacySyncRecord.Corrupt("reserved_handle"),
+            classifyLegacySyncRecord(record(syncAt = 100, idList = "-1")),
+        )
+        // The old writer never emits an unsigned spelling; a huge positive token is a bad
+        // row rather than a high-bit handle.
         assertEquals(
             LegacySyncRecord.Corrupt("out_of_range"),
             classifyLegacySyncRecord(record(syncAt = 100, idList = "4294967295")),

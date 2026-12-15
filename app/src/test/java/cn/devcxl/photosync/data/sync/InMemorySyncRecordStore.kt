@@ -39,6 +39,20 @@ internal class InMemorySyncRecordStore : SyncRecordStore {
         ledgers[ledger.deviceKey] = ledger
     }
 
+    override suspend fun removeByHandle(deviceKey: String, handle: Int, storageKey: String): Int {
+        writeFailure?.let { throw it }
+        val ledger = ledgers[deviceKey] ?: return 0
+        fun matches(descriptor: SyncObjectDescriptor): Boolean =
+            descriptor.ptpHandle == handle && descriptor.storageKey == storageKey
+        val entries = ledger.entries.filterNot { matches(it.key.descriptor) }
+        val pending = ledger.pending.filterNot { matches(it.key.descriptor) }
+        val removed = (ledger.entries.size - entries.size) + (ledger.pending.size - pending.size)
+        if (removed > 0) {
+            ledgers[deviceKey] = ledger.copy(entries = entries, pending = pending)
+        }
+        return removed
+    }
+
     override suspend fun resolvePending(deviceKey: String, resolutions: List<SyncPendingResolution>) {
         resolveCalls += 1
         writeFailure?.let { throw it }

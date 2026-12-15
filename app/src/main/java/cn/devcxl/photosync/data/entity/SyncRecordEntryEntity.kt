@@ -37,6 +37,8 @@ data class SyncRecordEntryEntity(
     val sizeBytes: Long?,
     @ColumnInfo(name = "modified_at")
     val modifiedAt: Long?,
+    @ColumnInfo(name = "object_format")
+    val objectFormat: Int? = null,
     @ColumnInfo(name = "occurrence_index")
     val occurrenceIndex: Int,
     @ColumnInfo(name = "kind")
@@ -47,4 +49,6 @@ data class SyncRecordEntryEntity(
     val source: String,
     @ColumnInfo(name = "stale")
     val stale: Boolean,
+    @ColumnInfo(name = "photo_id")
+    val photoId: Long? = null,
 )

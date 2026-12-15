@@ -37,9 +37,12 @@ internal class RoomSyncRecordStore(
         if (state.formatVersion != SYNC_RECORD_FORMAT_VERSION) {
             return SyncRecordsLoad.Unreadable(SyncRecordsUnreadableReason.UNSUPPORTED_FORMAT)
         }
-        val mappedEntries = entries.map { row ->
-            row.toModel() ?: return SyncRecordsLoad.Unreadable(SyncRecordsUnreadableReason.CORRUPT_ROW)
-        }
+        val baselineEstablished = entries.any { it.source == BASELINE_MARKER_SOURCE }
+        val mappedEntries = entries
+            .filterNot { it.source == BASELINE_MARKER_SOURCE }
+            .map { row ->
+                row.toModel() ?: return SyncRecordsLoad.Unreadable(SyncRecordsUnreadableReason.CORRUPT_ROW)
+            }
         val mappedPending = pending.map { row ->
             row.toModel() ?: return SyncRecordsLoad.Unreadable(SyncRecordsUnreadableReason.CORRUPT_ROW)
         }
@@ -47,6 +50,7 @@ internal class RoomSyncRecordStore(
             SyncLedger(
                 deviceKey = deviceKey,
                 formatVersion = state.formatVersion,
+                baselineEstablished = baselineEstablished,
                 entries = mappedEntries,
                 pending = mappedPending,
             )
@@ -58,16 +62,25 @@ internal class RoomSyncRecordStore(
             "refusing to write a ledger of another format version"
         }
         val now = clock()
+        val entries = ledger.entries.map { it.toEntity(ledger.deviceKey) } +
+            if (ledger.baselineEstablished) listOf(baselineMarkerEntity(ledger.deviceKey, now)) else emptyList()
         dao.write(
             state = SyncRecordStateEntity(
                 deviceUuid = ledger.deviceKey,
                 formatVersion = ledger.formatVersion,
                 reconciledAt = now,
             ),
-            entries = ledger.entries.map { it.toEntity(ledger.deviceKey) },
+            entries = entries,
             pending = ledger.pending.map { it.toEntity(ledger.deviceKey) },
         )
     }
+
+    override suspend fun removeByHandle(deviceKey: String, handle: Int, storageKey: String): Int =
+        if (PtpHandleIdentity.isReserved(handle) || storageKey.isBlank()) {
+            0
+        } else {
+            dao.removeByStrongId(deviceKey, storageKey, PtpHandleIdentity.strongId(handle))
+        }
 
     override suspend fun resolvePending(deviceKey: String, resolutions: List<SyncPendingResolution>) {
         if (resolutions.isEmpty()) return
@@ -86,21 +99,43 @@ internal class RoomSyncRecordStore(
                     recordedAt = now,
                     source = "pending_decision",
                     stale = false,
+                    photoId = resolution.photoId,
                 )
             },
         )
     }
 }
 
+/**
+ * A reserved entry that only records "a complete baseline exists".
+ *
+ * Mapping filters it out before returning the ledger, so it never participates in object
+ * matching or pending decisions. It is written only when [SyncLedger.baselineEstablished] is
+ * true, which makes the distinction between "empty baseline" and "no baseline yet" durable
+ * without a schema change.
+ */
+private fun baselineMarkerEntity(deviceKey: String, now: Long): SyncRecordEntryEntity =
+    SyncRecordKey(SyncObjectDescriptor(strongId = "baseline-marker"))
+        .toEntryEntity(
+            deviceKey = deviceKey,
+            kind = SyncRecordEntryKind.BASELINE,
+            recordedAt = now,
+            source = BASELINE_MARKER_SOURCE,
+            stale = false,
+        )
+
 private fun SyncRecordEntryEntity.toModel(): SyncLedgerEntry? {
     val kind = SyncRecordEntryKind.entries.firstOrNull { it.name == this.kind } ?: return null
     if (formatVersion != SYNC_RECORD_FORMAT_VERSION) return null
     return SyncLedgerEntry(
-        key = keyOf(storageKey, strongId, folder, fileName, sizeBytes, modifiedAt, occurrenceIndex),
+        key = keyOf(
+            storageKey, strongId, folder, fileName, sizeBytes, modifiedAt, objectFormat, occurrenceIndex,
+        ),
         kind = kind,
         recordedAt = recordedAt,
         source = source,
         stale = stale,
+        photoId = photoId,
     )
 }
 
@@ -108,7 +143,9 @@ private fun SyncPendingEntryEntity.toModel(): SyncPendingEntry? {
     val reason = SyncPendingReason.entries.firstOrNull { it.name == this.reason } ?: return null
     if (formatVersion != SYNC_RECORD_FORMAT_VERSION) return null
     return SyncPendingEntry(
-        key = keyOf(storageKey, strongId, folder, fileName, sizeBytes, modifiedAt, occurrenceIndex),
+        key = keyOf(
+            storageKey, strongId, folder, fileName, sizeBytes, modifiedAt, objectFormat, occurrenceIndex,
+        ),
         reason = reason,
         queuedAt = queuedAt,
     )
@@ -121,6 +158,7 @@ private fun keyOf(
     fileName: String?,
     sizeBytes: Long?,
     modifiedAt: Long?,
+    objectFormat: Int?,
     occurrenceIndex: Int,
 ): SyncRecordKey = SyncRecordKey(
     descriptor = SyncObjectDescriptor(
@@ -130,12 +168,13 @@ private fun keyOf(
         fileName = fileName,
         sizeBytes = sizeBytes,
         modifiedAtEpochSeconds = modifiedAt,
+        objectFormat = objectFormat,
     ),
     occurrenceIndex = occurrenceIndex,
 )
 
 private fun SyncLedgerEntry.toEntity(deviceKey: String): SyncRecordEntryEntity =
-    key.toEntryEntity(deviceKey, kind, recordedAt, source, stale)
+    key.toEntryEntity(deviceKey, kind, recordedAt, source, stale, photoId)
 
 private fun SyncPendingEntry.toEntity(deviceKey: String): SyncPendingEntryEntity {
     val descriptor = key.descriptor
@@ -149,6 +188,7 @@ private fun SyncPendingEntry.toEntity(deviceKey: String): SyncPendingEntryEntity
         fileName = descriptor.fileName,
         sizeBytes = descriptor.sizeBytes,
         modifiedAt = descriptor.modifiedAtEpochSeconds,
+        objectFormat = descriptor.objectFormat,
         occurrenceIndex = key.occurrenceIndex,
         reason = reason.name,
         queuedAt = queuedAt,
@@ -161,6 +201,7 @@ private fun SyncRecordKey.toEntryEntity(
     recordedAt: Long,
     source: String,
     stale: Boolean,
+    photoId: Long? = null,
 ): SyncRecordEntryEntity {
     val descriptor = descriptor
     return SyncRecordEntryEntity(
@@ -173,10 +214,12 @@ private fun SyncRecordKey.toEntryEntity(
         fileName = descriptor.fileName,
         sizeBytes = descriptor.sizeBytes,
         modifiedAt = descriptor.modifiedAtEpochSeconds,
+        objectFormat = descriptor.objectFormat,
         occurrenceIndex = occurrenceIndex,
         kind = kind.name,
         recordedAt = recordedAt,
         source = source,
         stale = stale,
+        photoId = photoId,
     )
 }

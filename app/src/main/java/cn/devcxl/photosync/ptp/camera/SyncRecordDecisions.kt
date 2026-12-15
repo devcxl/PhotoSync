@@ -6,15 +6,18 @@ import cn.devcxl.photosync.data.sync.LegacySyncRecord
 import cn.devcxl.photosync.data.sync.SyncIdentityEvidence
 import cn.devcxl.photosync.data.sync.SyncLedger
 import cn.devcxl.photosync.data.sync.SyncLedgerEntry
-import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
 import cn.devcxl.photosync.data.sync.SyncPendingEntry
 import cn.devcxl.photosync.data.sync.SyncPendingReason
+import cn.devcxl.photosync.data.sync.SyncRecordEntryKind
 import cn.devcxl.photosync.data.sync.SyncRecordKey
+import cn.devcxl.photosync.data.sync.ptpHandle
 
 /** One reconciliation outcome: what to do now, and the record view that reflects it. */
 internal data class RecordDecision(
     val plan: SyncReconcilePlan,
     val ledger: SyncLedger,
+    /** Force a write even when [ledger] equals the previous one (empty first baseline). */
+    val save: Boolean = false,
 )
 
 /**
@@ -42,12 +45,27 @@ internal class SyncRecordDecisions(private val now: Long) {
         return SyncReconcilePlan(pending = pending, legacy = legacy)
     }
 
+    /** Delegates the real-handle rules to [HandleAutoSyncDecisions]. */
+    fun decideAutomatic(
+        ledger: SyncLedger,
+        legacy: LegacySyncRecord,
+        enumeration: CameraEnumeration,
+        ledgerUnreadable: Boolean,
+    ): RecordDecision = HandleAutoSyncDecisions(now).decide(
+        ledger = ledger,
+        legacy = legacy,
+        enumeration = enumeration,
+        ledgerUnreadable = ledgerUnreadable,
+    )
+
     fun decide(
         ledger: SyncLedger,
         legacy: LegacySyncRecord,
         enumeration: CameraEnumeration,
         ledgerUnreadable: Boolean,
     ): RecordDecision = when {
+        !enumeration.complete ->
+            partial(ledger, legacy, enumeration, ledgerUnreadable)
         ledgerUnreadable -> degrade(ledger, legacy, enumeration)
         enumeration.objects.isEmpty() -> RecordDecision(SyncReconcilePlan(legacy = legacy), ledger)
         ledger.activeEntries().isEmpty() && ledger.pending.isEmpty() && legacy == LegacySyncRecord.NoRecord ->
@@ -55,6 +73,38 @@ internal class SyncRecordDecisions(private val now: Long) {
         ledger.activeEntries().isEmpty() ->
             queueForConfirmation(ledger, legacy, enumeration, reasonFor(legacy))
         else -> reconcileRecorded(ledger, legacy, enumeration)
+    }
+
+    /**
+     * A partial listing may only confirm what it saw; it never becomes a baseline, never
+     * clears/extends pending, and never creates a download candidate.
+     */
+    private fun partial(
+        ledger: SyncLedger,
+        legacy: LegacySyncRecord,
+        enumeration: CameraEnumeration,
+        ledgerUnreadable: Boolean,
+    ): RecordDecision {
+        if (ledgerUnreadable) {
+            return RecordDecision(
+                plan = SyncReconcilePlan(legacy = legacy, ledgerUnreadable = true),
+                ledger = ledger,
+            )
+        }
+        val active = ledger.activeEntries()
+        val alreadyKnown = occurrenceKeys(enumeration.objects).filter { key ->
+            when (key.descriptor.evidence) {
+                SyncIdentityEvidence.STRONG ->
+                    active.any { strongMatches(it.key.descriptor, key.descriptor) }
+                SyncIdentityEvidence.HANDLE ->
+                    active.any { handleMatches(it.key.descriptor, key.descriptor) }
+                else -> false
+            }
+        }
+        return RecordDecision(
+            plan = SyncReconcilePlan(alreadyKnown = alreadyKnown, legacy = legacy),
+            ledger = ledger,
+        )
     }
 
     /**
@@ -101,7 +151,7 @@ internal class SyncRecordDecisions(private val now: Long) {
         }
         return RecordDecision(
             plan = SyncReconcilePlan(baseline = keys, legacy = legacy),
-            ledger = ledger.copy(entries = entries),
+            ledger = ledger.copy(entries = entries, baselineEstablished = true),
         )
     }
 
@@ -178,6 +228,7 @@ internal class SyncRecordDecisions(private val now: Long) {
         active: List<SyncLedgerEntry>,
         replacedStorages: Set<String?>,
     ): Decided {
+        val conflictingHandles = CameraHandlePolicy.conflictingHandles(keys)
         val alreadyKnown = mutableListOf<SyncRecordKey>()
         val pending = mutableListOf<SyncPendingEntry>()
         val newObjects = mutableListOf<SyncRecordKey>()
@@ -202,7 +253,24 @@ internal class SyncRecordDecisions(private val now: Long) {
                         else -> newObjects += key
                     }
                 }
-                else -> pending += SyncPendingEntry(key, SyncPendingReason.INSUFFICIENT_EVIDENCE, now)
+                SyncIdentityEvidence.HANDLE -> {
+                    val handle = key.descriptor.ptpHandle
+                    when {
+                        !CameraHandlePolicy.isUsable(handle) ||
+                            handle in conflictingHandles ->
+                            pending += SyncPendingEntry(
+                                key,
+                                SyncPendingReason.INSUFFICIENT_EVIDENCE,
+                                now,
+                            )
+                        active.any { handleMatches(it.key.descriptor, key.descriptor) } ->
+                            alreadyKnown += key
+                        else -> newObjects += key
+                    }
+                }
+                SyncIdentityEvidence.WEAK,
+                SyncIdentityEvidence.PARTIAL,
+                -> pending += SyncPendingEntry(key, SyncPendingReason.INSUFFICIENT_EVIDENCE, now)
             }
         }
         return Decided(alreadyKnown = alreadyKnown, pending = pending, newObjects = newObjects)

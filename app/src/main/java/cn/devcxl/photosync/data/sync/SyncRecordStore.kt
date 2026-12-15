@@ -24,6 +24,7 @@ internal sealed interface SyncRecordsLoad {
 internal data class SyncPendingResolution(
     val entry: SyncPendingEntry,
     val outcome: SyncRecordEntryKind,
+    val photoId: Long? = null,
 )
 
 /**
@@ -41,4 +42,14 @@ internal interface SyncRecordStore {
 
     /** Removes exactly these queued instances and records their outcomes in one transaction. */
     suspend fun resolvePending(deviceKey: String, resolutions: List<SyncPendingResolution>)
+
+    /**
+     * Removes every entry/queue row for one storage+handle of [deviceKey] after the camera
+     * confirmed that object was deleted. Stale rows and other sources in the same storage
+     * are removed too so a later reuse of the handle is not mistaken for the deleted object;
+     * rows of another storage that happens to use the same numeric handle are preserved.
+     *
+     * @return number of removed rows
+     */
+    suspend fun removeByHandle(deviceKey: String, handle: Int, storageKey: String): Int
 }

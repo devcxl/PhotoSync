@@ -35,6 +35,8 @@ data class SyncPendingEntryEntity(
     val sizeBytes: Long?,
     @ColumnInfo(name = "modified_at")
     val modifiedAt: Long?,
+    @ColumnInfo(name = "object_format")
+    val objectFormat: Int? = null,
     @ColumnInfo(name = "occurrence_index")
     val occurrenceIndex: Int,
     @ColumnInfo(name = "reason")
