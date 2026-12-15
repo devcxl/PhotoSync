@@ -10,6 +10,21 @@ def gphotoDriversRequired = providers.gradleProperty("photosync.gphoto2.requireD
         .map { it.toBoolean() }
         .orElse(false)
 
+// The incremental directory import is a separate opt-in. requireDrivers alone only enables the
+// read-only test-build session; it must never start listing or downloading photos by itself.
+def gphotoIncrementalImport = providers.gradleProperty("photosync.gphoto2.incrementalImport")
+        .map { it.toBoolean() }
+        .orElse(false)
+
+// Separate, default-off debug event-test switch. It never enables Canon remote/event mode by
+// itself; that mode write needs the second explicit permission below.
+def gphotoEventTest = providers.gradleProperty("photosync.gphoto2.eventTest")
+        .map { it.toBoolean() }
+        .orElse(false)
+def gphotoCanonEosPrepare = providers.gradleProperty("photosync.gphoto2.canonEosPrepare")
+        .map { it.toBoolean() }
+        .orElse(false)
+
 android {
     namespace = "cn.devcxl.photosync"
     compileSdk = 36
@@ -65,9 +80,51 @@ android {
             // load for a pass. The same property also gates packaging the native modules.
             buildConfigField "boolean", "GPHOTO2_DRIVERS_REQUIRED", "${gphotoDriversRequired.get()}"
             buildConfigField "boolean", "GPHOTO2_NEW_STACK", "${gphotoDriversRequired.get()}"
+            buildConfigField "boolean", "GPHOTO2_INCREMENTAL_IMPORT", "${gphotoIncrementalImport.get()}"
+            buildConfigField "boolean", "GPHOTO2_EVENT_TEST", "${gphotoEventTest.get()}"
+            buildConfigField "boolean", "GPHOTO2_CANON_EOS_PREPARE", "${gphotoCanonEosPrepare.get()}"
+            // Compatibility constant for main; the manual build type was removed.
+            buildConfigField "boolean", "GPHOTO2_MANUAL_DEVICE", "false"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_AUTOSYNC", "false"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_ACCEPTANCE", "false"
+        }
+        // Standalone real-handle automatic-import package. It is debug-only, has its own
+        // application id, and enables only the handle path without events. The gateway selects
+        // handle mode from this explicit build switch.
+        handles {
+            initWith debug
+            matchingFallbacks = ['debug']
+            applicationIdSuffix ".handles"
+            versionNameSuffix "-handles"
+            debuggable true
+            signingConfig signingConfigs.debug
+            buildConfigField "boolean", "GPHOTO2_DRIVERS_REQUIRED", "${gphotoDriversRequired.get()}"
+            buildConfigField "boolean", "GPHOTO2_NEW_STACK", "true"
+            buildConfigField "boolean", "GPHOTO2_INCREMENTAL_IMPORT", "true"
+            buildConfigField "boolean", "GPHOTO2_EVENT_TEST", "false"
+            buildConfigField "boolean", "GPHOTO2_CANON_EOS_PREPARE", "false"
+            // Compatibility constant for main; the manual build type was removed.
+            buildConfigField "boolean", "GPHOTO2_MANUAL_DEVICE", "false"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_AUTOSYNC", "true"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_ACCEPTANCE", "false"
+        }
+        // One-shot acceptance package for the R100 1048-handle baseline and exactly one
+        // newly captured JPEG. It is separate from the normal handles package.
+        handlesAcceptance {
+            initWith handles
+            applicationIdSuffix ".handles.acceptance"
+            versionNameSuffix "-handles-acceptance"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_ACCEPTANCE", "true"
         }
         release {
             buildConfigField "boolean", "GPHOTO2_NEW_STACK", "false"
+            buildConfigField "boolean", "GPHOTO2_INCREMENTAL_IMPORT", "false"
+            buildConfigField "boolean", "GPHOTO2_EVENT_TEST", "false"
+            buildConfigField "boolean", "GPHOTO2_CANON_EOS_PREPARE", "false"
+            // Compatibility constant for main; the manual build type was removed.
+            buildConfigField "boolean", "GPHOTO2_MANUAL_DEVICE", "false"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_AUTOSYNC", "false"
+            buildConfigField "boolean", "GPHOTO2_HANDLE_ACCEPTANCE", "false"
             signingConfig = signingConfigs.release
             minifyEnabled = true
             shrinkResources = true
@@ -99,6 +156,16 @@ android {
         viewBinding = true
         buildConfig = true
     }
+    sourceSets {
+        handles {
+            java.srcDirs += ['src/debug/java']
+            resources.srcDirs += ['src/debug/resources']
+        }
+        handlesAcceptance {
+            java.srcDirs += ['src/debug/java']
+            resources.srcDirs += ['src/debug/resources']
+        }
+    }
     testOptions {
         unitTests.includeAndroidResources = true
     }
@@ -111,6 +178,12 @@ androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
         variant.packaging.jniLibs.useLegacyPackaging.set(true)
     }
+    onVariants(selector().withBuildType("handles")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+    onVariants(selector().withBuildType("handlesAcceptance")) { variant ->
+        variant.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
 }
 
 dependencies {
@@ -119,6 +192,8 @@ dependencies {
     // Test builds only: release deliberately has no classpath entry, no JNI libs and no
     // driver catalog service implementation.
     debugImplementation project(':gphoto2')
+    handlesImplementation project(':gphoto2')
+    handlesAcceptanceImplementation project(':gphoto2')
 
     implementation libs.androidx.core.ktx
     implementation libs.androidx.lifecycle.runtime.ktx

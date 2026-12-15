@@ -541,7 +541,7 @@ internal class PendingRecordsProvider(
 ) : DeviceSyncRecords {
     var provided = 0
 
-    override suspend fun forDevice(deviceId: UsbPtpDeviceId): SessionSyncRecords {
+    override suspend fun forDevice(deviceId: UsbPtpDeviceId, ptpSerial: String?): SessionSyncRecords {
         provided += 1
         return SessionSyncRecords(syncDeviceIdentity(deviceKey, serial), legacy, book)
     }

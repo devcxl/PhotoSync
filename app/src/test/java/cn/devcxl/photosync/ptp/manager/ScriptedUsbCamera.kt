@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 
 import cn.devcxl.photosync.data.sync.SyncRecordKey
 import cn.devcxl.photosync.ptp.camera.CameraEnumeration
+import cn.devcxl.photosync.ptp.camera.CameraObjectSource
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
@@ -105,6 +106,8 @@ internal class ScriptedCameraSession(
 ) : CameraSession {
     override var supportsObjectDeletion: Boolean = true
     override var supportsRemoteCapture: Boolean = false
+    override var newStackImportAllowed: Boolean = true
+    override var supportsHandleLedgerDeletion: Boolean = false
 
     var openFailure: Exception? = null
     var closeFailure: Exception? = null
@@ -127,6 +130,14 @@ internal class ScriptedCameraSession(
     /** Objects this session can enumerate; null means the session has no catalogue. */
     var catalogue: CameraEnumeration? = null
     var catalogueCalls = 0
+
+    /** Real-handle catalogue; non-null selects the automatic handle path. */
+    var handleCatalogue: CameraEnumeration? = null
+    var handleCatalogueCalls = 0
+
+    /** Directory/stream source for the polling import; null keeps the old sync body path. */
+    var objectSource: CameraObjectSource? = null
+    var openSourceCalls = 0
 
     /** Whether this session can download an object on request. */
     var importSupported = false
@@ -152,6 +163,8 @@ internal class ScriptedCameraSession(
     var deleteResponse: Int = 0
     var deleteFailure: Exception? = null
     var deleteCalls = 0
+    var objectSnapshotCalls = 0
+    var lastDeleteSnapshot: CameraObjectSnapshot? = null
 
     lateinit var syncEnvironment: CameraSyncEnvironment
 
@@ -174,6 +187,17 @@ internal class ScriptedCameraSession(
         return catalogue
     }
 
+    override suspend fun handleObjectCatalogue(): CameraEnumeration? {
+        handleCatalogueCalls += 1
+        return handleCatalogue
+    }
+
+    override suspend fun openObjectSource(environment: CameraSyncEnvironment): CameraObjectSource? {
+        openSourceCalls += 1
+        syncEnvironment = environment
+        return objectSource
+    }
+
     override suspend fun importObject(key: SyncRecordKey, destination: File?): Boolean? {
         if (!importSupported) return null
         importGate?.await()
@@ -193,7 +217,10 @@ internal class ScriptedCameraSession(
         return remoteCaptureResult
     }
 
-    override suspend fun objectSnapshot(handle: Int): CameraObjectSnapshot? = objectSnapshotResult
+    override suspend fun objectSnapshot(handle: Int): CameraObjectSnapshot? {
+        objectSnapshotCalls += 1
+        return objectSnapshotResult
+    }
 
     override suspend fun storageAcceptsWrites(storageId: Int): Boolean = storageAcceptsWritesResult
 
@@ -201,6 +228,11 @@ internal class ScriptedCameraSession(
         deleteCalls += 1
         deleteFailure?.let { throw it }
         return deleteResponse
+    }
+
+    override suspend fun deleteObject(handle: Int, snapshot: CameraObjectSnapshot): Int {
+        lastDeleteSnapshot = snapshot
+        return deleteObject(handle)
     }
 
     override suspend fun runSync(environment: CameraSyncEnvironment) {

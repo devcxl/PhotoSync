@@ -10,7 +10,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.protocol.PtpStatus
@@ -25,6 +27,9 @@ import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
  * see: the connection state, which session the gateway opened, and whether it was released.
  */
 class UsbPtpConnectionControllerTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private val camera = testCameraId()
     private val otherCamera = testCameraId(deviceId = 12, name = "/dev/bus/usb/001/003", vendorId = 0x054c)
 
@@ -279,8 +284,8 @@ class UsbPtpConnectionControllerTest {
 
         val first = RecordingDownloadedListener()
         val second = RecordingDownloadedListener()
-        val firstFile = File("/tmp/first.jpg")
-        val secondFile = File("/tmp/second.jpg")
+        val firstFile = tempFolder.newFile("first.jpg")
+        val secondFile = tempFolder.newFile("second.jpg")
         controller.setFileDownloadedListener(first)
         gateway.lastSession.syncEnvironment.downloadedListener.onFileDownloaded(1, firstFile, 5)
         controller.setFileDownloadedListener(second)
@@ -288,6 +293,55 @@ class UsbPtpConnectionControllerTest {
 
         assertEquals(listOf(firstFile), first.files)
         assertEquals(listOf(secondFile), second.files)
+    }
+
+    @Test
+    fun shouldRouteTransferFinishedToNewestListener_whenListenerIsReplaced() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+
+        val first = mutableListOf<String>()
+        val second = mutableListOf<String>()
+        controller.setFileTransferFinishedListener { success -> first += "first:$success" }
+        gateway.lastSession.syncEnvironment.transferFinishedListener.onFileTransferFinished(true)
+        controller.setFileTransferFinishedListener { success -> second += "second:$success" }
+        gateway.lastSession.syncEnvironment.transferFinishedListener.onFileTransferFinished(false)
+
+        assertEquals(listOf("first:true"), first)
+        assertEquals(listOf("second:false"), second)
+    }
+
+    @Test
+    fun shouldKeepNewTransferFinishedSeparateFromOldDownloadedIngest() {
+        val gateway = ScriptedUsbCameraGateway()
+        gateway.grant(camera)
+        val controller = controller(gateway)
+        controller.connectToAvailableCamera()
+
+        val progress = mutableListOf<Int>()
+        val downloaded = mutableListOf<File>()
+        var finished = 0
+        controller.setFileTransferListener { handle, _, _ -> progress += handle }
+        controller.setFileDownloadedListener { _, file, _ -> downloaded += file }
+        controller.setFileTransferFinishedListener { _ -> finished++ }
+        val environment = gateway.lastSession.syncEnvironment
+
+        // Old stack: progress, then the downloaded listener performs ingest once.
+        environment.transferListener.onFileTransfer(1, 100, 50)
+        val oldFile = tempFolder.newFile("old-stack.jpg")
+        environment.downloadedListener.onFileDownloaded(1, oldFile, 5)
+
+        assertEquals(listOf(1), progress)
+        assertEquals(listOf(oldFile), downloaded)
+        assertEquals("old ingest must not fire the new-stack finish callback", 0, finished)
+
+        // New stack: completion ends transfer state without invoking the old ingest listener.
+        environment.transferFinishedListener.onFileTransferFinished(true)
+
+        assertEquals(1, finished)
+        assertEquals("new-stack finish must not re-trigger old ingest", listOf(oldFile), downloaded)
     }
 
     @Test

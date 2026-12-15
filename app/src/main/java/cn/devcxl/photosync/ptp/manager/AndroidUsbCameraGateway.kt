@@ -231,6 +231,9 @@ internal class PtpCameraSession(
                 storageId = info.storageId,
                 isFolder = info.isFolder,
                 isProtected = info.isProtected,
+                name = info.filename,
+                sizeBytes = info.sizeBytes,
+                objectFormat = info.formatCode,
             )
         }
 
