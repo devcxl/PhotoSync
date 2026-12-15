@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.io.InputStream
+
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -42,6 +44,9 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceLayout
 
 /**
  * Full-screen non-destructive photo editor: 16-bit linear RAW + `BaseLook`, Pass A geometry /
@@ -50,7 +55,6 @@ import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
  */
 class EditorActivity : AppCompatActivity(),
     EditorPanelController.Host,
-    EditorTopBarBinder.Host,
     EditorCanvasBinder.Host {
 
     private lateinit var binding: ActivityEditorBinding
@@ -70,6 +74,7 @@ class EditorActivity : AppCompatActivity(),
     private lateinit var rawDenoiseCoordinator: EditorRawDenoiseCoordinator
     private lateinit var gestureHost: EditorGestureHost
     private lateinit var aiTools: EditorAiToolHost
+    private lateinit var workspaceController: EditorWorkspaceController
     private val modelImport = EditorModelImportLauncher(this)
     private val renderer = EditorGlRenderer()
     private lateinit var renderSettings: EditorRenderSettings
@@ -105,7 +110,7 @@ class EditorActivity : AppCompatActivity(),
         canvas = EditorCanvasBinder(binding, renderer, undoController, liquifySession, this)
         preferLinearSource = canvas.configureSurfaceView()
         canvas.attachOverlays()
-        topBar = EditorTopBarBinder(binding, historyCoordinator, this).also { it.bind() }
+        topBar = EditorTopBarBinder(binding, historyCoordinator)
         panel = EditorPanelController(this, binding, undoController, this, lutStore, this)
         overlaySync = EditorOverlaySync(
             binding = binding,
@@ -117,6 +122,10 @@ class EditorActivity : AppCompatActivity(),
         )
         overlaySync.syncBrush()
         initActionHosts()
+        workspaceController = EditorWorkspaceController(
+            binding = binding,
+            host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost()
+        ).also { it.bind() }
         panel.selectGroup(EditorGroup.TONE)
         loadInitialPhotoAndEditState()
     }
@@ -360,6 +369,9 @@ class EditorActivity : AppCompatActivity(),
         aiTools.onToolChanged(tool)
         renderCoordinator.renderCurrentGraph(useProxy = false)
         renderCoordinator.updateHistoryButtons()
+        if (::workspaceController.isInitialized) {
+            workspaceController.syncPanelSelection(panel.currentGroup, tool)
+        }
     }
 
     override fun onGraphEdited(graph: EditGraph, parameterKey: EditParameterKey) {
@@ -442,7 +454,7 @@ class EditorActivity : AppCompatActivity(),
     override fun onBodyGuidesCommitted() = gestureHost.onBodyGuidesCommitted()
     override fun onCompareChanged(comparing: Boolean) = gestureHost.onCompareChanged(comparing)
 
-    override fun onBaseLookSelected(baseLook: BaseLook) {
+    private fun onBaseLookSelected(baseLook: BaseLook) {
         val current = undoController.currentGraph
         if (current.baseLook == baseLook) return
         undoController.onParameterDrag(current.copy(baseLook = baseLook), EditParameterKey.BASE_LOOK)
@@ -451,7 +463,7 @@ class EditorActivity : AppCompatActivity(),
         renderCoordinator.applyHistoryGraph(undoController.currentGraph)
     }
 
-    override fun onDoneRequested() {
+    private fun onDoneRequested() {
         EditorFinishAction.saveAndFinish(
             scope = lifecycleScope,
             snapshot = {
@@ -483,7 +495,7 @@ class EditorActivity : AppCompatActivity(),
         finish()
     }
 
-    override fun onExportRequested() {
+    private fun onExportRequested() {
         exportCoordinator.export(sourcePath, photoId, isRaw, undoController.currentGraph)
     }
 
@@ -506,6 +518,46 @@ class EditorActivity : AppCompatActivity(),
             aiTools.restoreSubject(loaded.graph)
             aiTools.restoreSky(loaded.graph)
             rawDenoiseCoordinator.onSourceLoaded(loaded.graph)
+        }
+    }
+
+    /**
+     * Production adapter that forwards the workspace seam to the existing coordinators without
+     * changing their edit, export, model-import or save semantics.
+     */
+    private inner class ActivityWorkspaceHost : EditorWorkspaceHost {
+        override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) {
+            // Ticket 01 keeps the legacy activity_editor layout unchanged; the budget is computed
+            // and exposed through this seam for the upcoming geometry/layout tickets.
+        }
+
+        override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {
+            panel.selectGroup(group)
+            if (tool != EditorTool.NONE && panel.currentTool != tool) panel.selectTool(tool)
+        }
+
+        override fun onToolSelected(tool: EditorTool) = panel.selectTool(tool)
+
+        override fun onDrawerExpandedChanged(expanded: Boolean) {
+            // The legacy layout has no push-drawer shell yet; state stays in the controller.
+        }
+
+        override fun onUndoRequested() = historyCoordinator.undo()
+
+        override fun onRedoRequested() = historyCoordinator.redo()
+
+        override fun onCompareChanged(comparing: Boolean) =
+            this@EditorActivity.onCompareChanged(comparing)
+
+        override fun onBaseLookSelected(baseLook: BaseLook) =
+            this@EditorActivity.onBaseLookSelected(baseLook)
+
+        override fun onSaveAndFinishRequested() = this@EditorActivity.onDoneRequested()
+
+        override fun onExportRequested() = this@EditorActivity.onExportRequested()
+
+        override fun launchModelImport(importer: (InputStream) -> Unit) {
+            modelImport.launch(importer)
         }
     }
 

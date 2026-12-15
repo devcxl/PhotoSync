@@ -1,7 +1,5 @@
 package cn.devcxl.photosync.editor.ui
 
-import android.annotation.SuppressLint
-import android.view.MotionEvent
 import android.view.View
 
 import androidx.core.content.ContextCompat
@@ -11,45 +9,18 @@ import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.BaseLook
 
 /**
- * Binds the floating editor top bar (undo, redo, press-and-hold compare, `BaseLook` toggle and
- * Done) and keeps its enabled/visibility states in sync with the edit history.
+ * Binds the visual state of the editor top bar (undo/redo enablement and alpha, `BaseLook` toggle,
+ * Done/Export spinners, compare pill) to the edit history.
+ *
+ * Click and touch handlers are wired by [cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController]
+ * so the activity only assembles and forwards through the narrow workspace host.
  */
 internal class EditorTopBarBinder(
     private val binding: ActivityEditorBinding,
-    private val historyCoordinator: EditorHistoryCoordinator,
-    private val host: Host
+    private val historyCoordinator: EditorHistoryCoordinator
 ) {
 
-    /** Callbacks the activity implements for the top bar actions. */
-    interface Host {
-        /** Press-and-hold compare started or ended. */
-        fun onCompareChanged(comparing: Boolean)
-
-        /** The user picked a `BaseLook` baseline. */
-        fun onBaseLookSelected(baseLook: BaseLook)
-
-        /** The user tapped Done. */
-        fun onDoneRequested()
-
-        /** The user asked for a full-resolution bake of the current graph. */
-        fun onExportRequested()
-    }
-
-    /** Wires every top-bar control and paints its initial state. */
-    @SuppressLint("ClickableViewAccessibility")
-    fun bind() {
-        binding.btnUndo.setOnClickListener { historyCoordinator.undo() }
-        binding.btnRedo.setOnClickListener { historyCoordinator.redo() }
-        binding.btnCompare.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> host.onCompareChanged(true)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> host.onCompareChanged(false)
-            }
-            false
-        }
-        binding.baseLookToggle.onLookSelected = host::onBaseLookSelected
-        binding.btnDone.setOnClickListener { host.onDoneRequested() }
-        binding.btnExport.setOnClickListener { host.onExportRequested() }
+    init {
         updateHistoryButtons()
     }
 

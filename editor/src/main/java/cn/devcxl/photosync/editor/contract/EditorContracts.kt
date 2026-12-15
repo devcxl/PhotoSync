@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.contract
 import kotlinx.coroutines.flow.Flow
 
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
 
 /**
@@ -123,6 +124,16 @@ object EditorHostRegistry {
      */
     @Volatile
     var tetheredPhotoEvents: Flow<Long>? = null
+
+    /**
+     * Optional replacement for the editor workspace host.
+     *
+     * Production leaves this `null`, so `EditorActivity` assembles its coordinator-backed host
+     * adapter. Tests may install a fake [EditorWorkspaceHost] here and must restore the previous
+     * value when finished.
+     */
+    @Volatile
+    var workspaceHostOverride: EditorWorkspaceHost? = null
 
     /**
      * Process-wide ORT session owner, injected by `:app` during `Application.onCreate`.
