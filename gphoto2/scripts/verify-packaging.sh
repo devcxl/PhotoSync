@@ -150,7 +150,9 @@ check_module() {
             "${nm}" -D --defined-only "${file}" | grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_probe' \
                 || fail "${entry} is missing the JNI probe symbol"
             for symbol in sessionOpen sessionDescribe sessionClose sessionEnumerate \
-                sessionDownload sessionCancelDownload; do
+                sessionListObjectHandles sessionListObjectHandleRefs sessionGetObjectHandleDetail \
+                sessionDownload sessionDownloadByHandle sessionDeleteObjectByHandle \
+                sessionCancelDownload; do
                 "${nm}" -D --defined-only "${file}" \
                     | grep -q "Java_cn_devcxl_photosync_gphoto_Gphoto2Native_${symbol}" \
                     || fail "${entry} is missing the JNI ${symbol} symbol"

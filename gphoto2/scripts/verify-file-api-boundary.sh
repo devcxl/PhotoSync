@@ -2,9 +2,11 @@
 #
 # Static boundary gate for the read-only file API.
 #
-# The native session may enumerate folders and stream one original to a caller-owned staging
-# file. It must never delete, trigger the shutter, upload, or change camera configuration, and
-# the download must use the fd-backed CameraFile API instead of buffering the image in memory.
+# The native session may enumerate folders, stream one original to a caller-owned staging
+# file, and delete one exact handle through the versioned safe-delete extension. It must never
+# use the path-based upstream delete, trigger the shutter, upload, or change camera
+# configuration, and the download must use the fd-backed CameraFile API instead of buffering
+# the image in memory.
 set -euo pipefail
 export LC_ALL=C
 
@@ -44,8 +46,11 @@ grep -qE '\bgp_camera_folder_list_files[[:space:]]*\(' "${SESSION_C}" \
     || fail "gphoto2_session.c is missing folder file enumeration"
 grep -qE '\bgp_camera_folder_list_folders[[:space:]]*\(' "${SESSION_C}" \
     || fail "gphoto2_session.c is missing folder enumeration"
-grep -qE '\bgp_filesystem_reset[[:space:]]*\(' "${SESSION_C}" \
-    || fail "gphoto2_session.c is missing the explicit cache refresh"
+grep -q 'REFRESH_UNAVAILABLE' "${SESSION_C}" \
+    || fail "gphoto2_session.c must report refresh unavailability explicitly"
+if grep -nE '\bgp_filesystem_reset[[:space:]]*\(' "${SESSION_C}"; then
+    fail "gp_filesystem_reset only clears the frontend view; ptp2 still caches folder handles"
+fi
 grep -qE '\bgp_file_new_from_fd[[:space:]]*\(' "${SESSION_C}" \
     || fail "gphoto2_session.c must stream through gp_file_new_from_fd"
 grep -q 'O_CREAT' "${SESSION_C}" || fail "staging target is not created explicitly"
@@ -65,5 +70,17 @@ grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_sessionDownload' "${SESSI
     || fail "missing sessionDownload JNI entry point"
 grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_sessionCancelDownload' "${SESSION_C}" \
     || fail "missing sessionCancelDownload JNI entry point"
+grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_sessionDeleteObjectByHandle' "${SESSION_C}" \
+    || fail "missing sessionDeleteObjectByHandle JNI entry point"
+grep -qE '\bgp_camera_file_delete_by_handle[[:space:]]*\(' "${SESSION_C}" \
+    || fail "gphoto2_session.c is missing the exact-handle delete call"
+grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_sessionListObjectHandleRefs' "${SESSION_C}" \
+    || fail "missing sessionListObjectHandleRefs JNI entry point"
+grep -q 'Java_cn_devcxl_photosync_gphoto_Gphoto2Native_sessionGetObjectHandleDetail' "${SESSION_C}" \
+    || fail "missing sessionGetObjectHandleDetail JNI entry point"
+if grep -nE '\bgp_camera_get_object_handle_detail[[:space:]]*\(' "${SESSION_C}" >/dev/null; then
+    grep -q 'gp_camera_object_handle_detail_free' "${SESSION_C}" \
+        || fail "sessionGetObjectHandleDetail leaks the detail allocation"
+fi
 
-echo "native file boundary: read-only enumeration/download checks passed"
+echo "native file boundary: read-only enumeration/download and exact-handle delete checks passed"

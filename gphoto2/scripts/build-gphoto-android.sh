@@ -194,6 +194,9 @@ build_abi() {
     tar -xf "${CACHE_DIR}/${LIBTOOL_TARBALL}"
     tar -xf "${CACHE_DIR}/${LIBUSB_TARBALL}"
     tar -xf "${CACHE_DIR}/${GPHOTO_TARBALL}"
+    [ -f "${ROOT}/scripts/apply-libgphoto2-object-handles.sh" ] \
+        || fail "missing object-handle patch script"
+    bash "${ROOT}/scripts/apply-libgphoto2-object-handles.sh" "libgphoto2-${GPHOTO_VERSION}"
 
     echo "[${abi}] libltdl ${LIBTOOL_VERSION}"
     (
@@ -230,6 +233,12 @@ build_abi() {
     usb1="$(find "${stage}/lib/libgphoto2_port" -type f -name 'usb1.so' | head -n 1)"
     [ -n "${ptp2}" ] || fail "[${abi}] ptp2.so was not built"
     [ -n "${usb1}" ] || fail "[${abi}] usb1.so was not built"
+
+    local symbol count
+    for symbol in gp_camera_list_object_handles gp_camera_object_handle_list_free gp_camera_list_object_handle_refs gp_camera_object_handle_ref_list_free gp_camera_get_object_handle_detail gp_camera_object_handle_detail_free gp_camera_file_get_by_handle gp_camera_file_delete_by_handle gp_camera_get_device_serial; do
+        count="$("${READELF}" -Ws "${stage}/lib/libgphoto2.so" | grep -F -c "${symbol}")"
+        [ "${count}" -gt 0 ] || fail "[${abi}] libgphoto2.so is missing ${symbol}"
+    done
 
     local unexpected
     unexpected="$(find "${stage}/lib/libgphoto2" -type f -name '*.so' ! -name 'ptp2.so' -print)"
