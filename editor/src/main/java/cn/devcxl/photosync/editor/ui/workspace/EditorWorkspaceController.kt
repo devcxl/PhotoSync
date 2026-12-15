@@ -115,6 +115,7 @@ class EditorWorkspaceController(
         }
         bindTopBarChrome()
         bindRail()
+        bindDrawerCloseControl()
         installTopBarTouchTargets()
         updateRailSelection()
         refreshFromView(binding.root.width, binding.root.height)
@@ -203,6 +204,35 @@ class EditorWorkspaceController(
         host.onDrawerExpandedChanged(expanded)
     }
 
+    /**
+     * Closes the parameter drawer when it is currently open.
+     *
+     * In single-window mode this returns from the mutually exclusive drawer state to the canvas
+     * state; in normal/degraded mode it collapses the drawer beside the rail.
+     *
+     * @return True when a drawer was open and has now been closed.
+     */
+    fun closeDrawer(): Boolean {
+        if (!isDrawerExpanded) return false
+        setDrawerExpanded(false)
+        return true
+    }
+
+    /**
+     * Handles a system Back press that belongs to the workspace chrome.
+     *
+     * In the single-window drawer state Back closes the drawer and returns to the canvas state
+     * instead of leaving the editor. Other states are not consumed so the activity can continue
+     * its existing discard/exit flow.
+     *
+     * @return True when Back was consumed, false when the activity should handle it.
+     */
+    fun handleBackPressed(): Boolean {
+        val layout = currentLayout ?: return false
+        if (layout.mode != EditorLayoutMode.SINGLE_WINDOW || !layout.drawerExpanded) return false
+        return closeDrawer()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun bindTopBarChrome() {
         binding.btnUndo.setOnClickListener { host.onUndoRequested() }
@@ -250,6 +280,10 @@ class EditorWorkspaceController(
                 }
             }
         }
+    }
+
+    private fun bindDrawerCloseControl() {
+        binding.btnDrawerClose.setOnClickListener { closeDrawer() }
     }
 
     private fun updateRailSelection() {
@@ -346,6 +380,12 @@ class EditorWorkspaceController(
             if (layout.drawerVisible && layout.drawerWidth > 0f) View.VISIBLE else View.GONE
         binding.categoryRail.visibility =
             if (layout.railVisible && layout.railWidth > 0f) View.VISIBLE else View.GONE
+        binding.drawerCloseRow.visibility =
+            if (layout.mode == EditorLayoutMode.SINGLE_WINDOW && layout.drawerVisible) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
     }
 
     private fun setBounds(view: View, xPx: Int, yPx: Int, widthPx: Int, heightPx: Int) {
