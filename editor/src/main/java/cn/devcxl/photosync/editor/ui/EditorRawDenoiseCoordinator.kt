@@ -154,6 +154,9 @@ internal class EditorRawDenoiseCoordinator(
         /** Hides the shared inference bar of [runId] without cancelling. */
         fun hideProgress(runId: Long)
 
+        /** True when [runId] is still the active, non-cancelled inference run. */
+        fun isProgressRunCurrent(runId: Long): Boolean
+
         /** Formats `RAW 降噪 n/N` plus the measured ETA when one exists. */
         fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence
 
@@ -288,6 +291,10 @@ internal class EditorRawDenoiseCoordinator(
         token: Int
     ) {
         if (token != generation) return
+        if (!host.isProgressRunCurrent(runId)) {
+            if (progressRunId == runId) progressRunId = null
+            return
+        }
         if (progressRunId == runId) progressRunId = null
         host.hideProgress(runId)
         job = null

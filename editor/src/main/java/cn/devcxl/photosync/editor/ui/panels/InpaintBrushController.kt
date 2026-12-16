@@ -73,6 +73,9 @@ internal class InpaintBrushController(
         /** Hides the inference bar of [runId]; called once per run, including cancellation. */
         fun onInpaintInferenceFinished(runId: Long)
 
+        /** True when [runId] is still the active, non-cancelled inference run. */
+        fun isInferenceRunCurrent(runId: Long): Boolean
+
         /**
          * The run ended in a recoverable failure; the surviving strokes are kept for a retry.
          *
@@ -368,6 +371,7 @@ internal class InpaintBrushController(
                         handleRemainingCoverageChanged(remainingCores)
                     }
                 )
+                currentCoroutineContext().ensureActive()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -392,12 +396,14 @@ internal class InpaintBrushController(
         if (outcome == null) return
         outcome.fold(
             onSuccess = {
+                if (!host.isInferenceRunCurrent(runId)) return
                 canvas.clearStrokes()
                 lastVisibleStrokes = emptyList()
                 clearPaintedBounds()
                 refreshWorkload()
             },
             onFailure = { error ->
+                if (!host.isInferenceRunCurrent(runId)) return
                 Timber.e(error, "Inpainting failed")
                 host.onInpaintFailed(runId, error)
             }

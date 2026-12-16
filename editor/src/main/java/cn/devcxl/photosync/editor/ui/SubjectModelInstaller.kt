@@ -8,6 +8,8 @@ import android.widget.Toast
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -32,10 +34,12 @@ internal class SubjectModelInstaller(
     filesDir: File,
     private val scope: CoroutineScope,
     private val inferenceBar: AiInferenceBarController,
-    private val onImportRequested: () -> Unit
+    private val onImportRequested: () -> Unit,
+    private val downloads: AiModelDownloadManager = AiModelDownloadManager(
+        File(filesDir, AiModelCatalog.MODELS_DIR_NAME)
+    )
 ) {
 
-    private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
     private val spec = AiModelCatalog.MODNET_PORTRAIT
     private var job: Job? = null
     private var cancellation: AiModelDownloadCancellation? = null
@@ -100,7 +104,9 @@ internal class SubjectModelInstaller(
                 candidates = AiModelCatalog.importCandidates(spec),
                 input = input
             )
+            currentCoroutineContext().ensureActive()
             if (result.isSuccess) {
+                if (!inferenceBar.isRunCurrent(runId)) return@launchWork
                 inferenceBar.dismiss(runId)
                 onReady(result.getOrThrow())
             } else if (inferenceBar.isRunCurrent(runId)) {
@@ -124,7 +130,9 @@ internal class SubjectModelInstaller(
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
             }, cancellation = token)
             cancellation = null
+            currentCoroutineContext().ensureActive()
             if (result.isSuccess) {
+                if (!inferenceBar.isRunCurrent(runId)) return@launchWork
                 inferenceBar.dismiss(runId)
                 onReady(result.getOrThrow())
             } else if (inferenceBar.isRunCurrent(runId)) {

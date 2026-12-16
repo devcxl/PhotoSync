@@ -53,12 +53,15 @@ internal class SubjectInferenceRunner(
         inferenceBar.updateProgress(runId, PROGRESS_INFERENCE_START)
         val segmented = withContext(Dispatchers.Default) { segmenter.segment(image, modelFile) }
         currentCoroutineContext().ensureActive()
+        if (!inferenceBar.isRunCurrent(runId)) return null
         inferenceBar.updateProgress(runId, PROGRESS_INFERENCE_DONE)
         val mask = segmented.getOrElse { error ->
             Timber.e(error, "MODNet subject segmentation failed")
             failInference(runId)
             return null
         }
+        currentCoroutineContext().ensureActive()
+        if (!inferenceBar.isRunCurrent(runId)) return null
         val reference = segmenter.saveMask(photoId, mask)
         if (reference == null) {
             failInference(runId)
@@ -69,6 +72,7 @@ internal class SubjectInferenceRunner(
             SubjectCompositeLoader.fromSource(source, mask)
         }
         currentCoroutineContext().ensureActive()
+        if (!inferenceBar.isRunCurrent(runId)) return null
         inferenceBar.dismiss(runId)
         return Result(reference.relativePath, composite)
     }

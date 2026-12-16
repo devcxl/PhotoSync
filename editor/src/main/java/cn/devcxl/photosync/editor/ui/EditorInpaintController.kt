@@ -184,8 +184,10 @@ internal class EditorInpaintController(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
                 input = input
             )
+            currentCoroutineContext().ensureActive()
             result.fold(
                 onSuccess = {
+                    if (!inferenceBar.isRunCurrent(runId)) return@fold
                     inferenceBar.dismiss(runId)
                     confirmPendingRun()
                 },
@@ -213,6 +215,9 @@ internal class EditorInpaintController(
     override fun onInpaintInferenceFinished(runId: Long) {
         inferenceBar.dismiss(runId)
     }
+
+    override fun isInferenceRunCurrent(runId: Long): Boolean =
+        inferenceBar.isRunCurrent(runId)
 
     override fun onInpaintFailed(runId: Long?, cause: Throwable) {
         if (runId != null && !inferenceBar.isRunCurrent(runId)) return
@@ -475,8 +480,10 @@ internal class EditorInpaintController(
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
             }, cancellation = token)
             installCancellation = null
+            currentCoroutineContext().ensureActive()
             result.fold(
                 onSuccess = {
+                    if (!inferenceBar.isRunCurrent(runId)) return@fold
                     inferenceBar.dismiss(runId)
                     confirmPendingRun()
                 },

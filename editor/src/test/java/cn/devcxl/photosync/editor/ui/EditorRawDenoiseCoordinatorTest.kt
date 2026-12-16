@@ -168,6 +168,7 @@ class EditorRawDenoiseCoordinatorTest {
         val failureRunIds = mutableListOf<Long?>()
         val progressRunIds = mutableListOf<Long>()
         private var nextRunId = 0L
+        private var activeRunId = 0L
         val source = EditorSource.LinearRawSource(
             full = uniformFrame(value = 0.2f),
             proxy = uniformFrame(value = 0.2f)
@@ -181,6 +182,7 @@ class EditorRawDenoiseCoordinatorTest {
 
         override fun showProgress(label: CharSequence, percent: Int): Long {
             val runId = ++nextRunId
+            activeRunId = runId
             progressRunIds += runId
             return runId
         }
@@ -188,6 +190,8 @@ class EditorRawDenoiseCoordinatorTest {
         override fun updateProgress(runId: Long, label: CharSequence, percent: Int) = Unit
 
         override fun hideProgress(runId: Long) = Unit
+
+        override fun isProgressRunCurrent(runId: Long): Boolean = runId == activeRunId
 
         override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
             "$completed/$total"

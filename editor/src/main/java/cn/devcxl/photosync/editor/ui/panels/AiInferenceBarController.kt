@@ -67,6 +67,9 @@ internal class AiInferenceBarController(
     /** True when [runId] is still the latest, neither cancelled nor explicitly closed run. */
     fun isRunCurrent(runId: Long): Boolean = accepts(runId)
 
+    /** True while a run currently owns the bar, either running or showing a failure. */
+    fun hasActiveRun(): Boolean = isVisible && activeRunId != null
+
     /**
      * Shows the bar for a new inference run and returns its run id.
      *
@@ -144,10 +147,12 @@ internal class AiInferenceBarController(
 
     /**
      * Shows a failure not tied to an existing active run, for example a fresh attempt that failed
-     * before starting its bar. This creates a new run so late callbacks of an older cancelled run
-     * are ignored.
+     * before starting its bar. When another run is active this untracked failure is ignored so an
+     * old caller (such as a stale blend OOM) cannot replace the current bar/rail; when no run is
+     * active it creates its own visible failure state.
      */
     fun fail(label: CharSequence) {
+        if (hasActiveRun()) return
         val runId = ++lastIssuedRunId
         latestRunId = runId
         cancelledRunId = null

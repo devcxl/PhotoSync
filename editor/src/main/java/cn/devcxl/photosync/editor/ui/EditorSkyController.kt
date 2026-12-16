@@ -173,15 +173,14 @@ internal class EditorSkyController(
                 )
             }
             currentCoroutineContext().ensureActive()
+            if (!inferenceBar.isRunCurrent(runId)) return@launch
             if (imported == null) {
-                if (inferenceBar.isRunCurrent(runId)) {
-                    inferenceBar.fail(runId, context.getString(R.string.editor_sky_import_failed))
-                    Toast.makeText(
-                        context,
-                        R.string.editor_sky_import_failed,
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
+                inferenceBar.fail(runId, context.getString(R.string.editor_sky_import_failed))
+                Toast.makeText(
+                    context,
+                    R.string.editor_sky_import_failed,
+                    Toast.LENGTH_SHORT
+                ).show()
                 return@launch
             }
             inferenceBar.dismiss(runId)
@@ -216,12 +215,11 @@ internal class EditorSkyController(
         )
         val mask = withContext(Dispatchers.Default) { segment() }
         currentCoroutineContext().ensureActive()
+        if (!inferenceBar.isRunCurrent(runId)) return false
         if (mask == null) {
-            if (inferenceBar.isRunCurrent(runId)) {
-                inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
-                Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT)
-                    .show()
-            }
+            inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
+            Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT)
+                .show()
             return false
         }
         inferenceBar.dismiss(runId)

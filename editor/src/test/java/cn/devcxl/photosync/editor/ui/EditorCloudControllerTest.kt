@@ -411,6 +411,7 @@ class EditorCloudControllerTest {
         val progressRunIds = mutableListOf<Long>()
         val failureRunIds = mutableListOf<Long>()
         private var nextRunId = 0L
+        private var activeRunId = 0L
 
         override fun currentPostPassABitmap(): Bitmap = bitmap
 
@@ -421,9 +422,12 @@ class EditorCloudControllerTest {
         override fun showProgress(labelRes: Int, initialPercent: Int): Long {
             progressVisible = true
             val runId = ++nextRunId
+            activeRunId = runId
             progressRunIds += runId
             return runId
         }
+
+        override fun isProgressRunCurrent(runId: Long): Boolean = runId == activeRunId
 
         override fun updateProgress(runId: Long, labelRes: Int, percent: Int) = Unit
 

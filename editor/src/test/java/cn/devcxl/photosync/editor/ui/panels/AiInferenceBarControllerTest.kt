@@ -307,6 +307,35 @@ class AiInferenceBarControllerTest {
     }
 
     @Test
+    fun shouldIgnoreUntrackedFailure_whenAnotherRunIsActive() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        controller.show("run A", initialProgress = 10)
+        controller.cancel()
+        val runB = controller.show("run B", initialProgress = 20)
+
+        controller.fail("stale blend OOM")
+
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isRunning)
+        assertFalse(controller.isFailed)
+        assertEquals(runB, controller.activeRunId)
+        assertEquals("run B", host.labelText.toString())
+        assertEquals(20, controller.progress)
+        assertEquals(20, host.progressValue)
+        assertTrue(host.barVisible)
+        assertFalse(host.failedState)
+
+        controller.fail(runB, "run B failed")
+        controller.fail("another untracked failure")
+
+        assertTrue(controller.isFailed)
+        assertEquals(runB, controller.activeRunId)
+        assertEquals("run B failed", host.labelText.toString())
+        assertTrue(host.failedState)
+    }
+
+    @Test
     fun shouldKeepFailureVisible_whenSameRunCompletionArrivesAfterFailure() {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }

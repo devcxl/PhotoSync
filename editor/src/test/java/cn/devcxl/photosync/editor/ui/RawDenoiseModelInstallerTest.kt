@@ -1,0 +1,293 @@
+package cn.devcxl.photosync.editor.ui
+
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+import android.app.Application
+import android.content.Context
+
+import androidx.appcompat.view.ContextThemeWrapper
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+
+import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
+import cn.devcxl.photosync.editor.vision.AiModelCatalog
+import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
+import cn.devcxl.photosync.editor.vision.AiModelSpec
+
+/**
+ * Seam under test: [RawDenoiseModelInstaller] with a real [AiModelDownloadManager] and
+ * [AiInferenceBarController]. Covers stale install successes after cancellation/new runs and
+ * moving download progress onto the UI scope dispatcher.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class RawDenoiseModelInstallerTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private lateinit var context: Context
+    private lateinit var filesDir: File
+    private lateinit var modelsRootDir: File
+    private lateinit var uiExecutor: ExecutorService
+    private lateinit var ioExecutor: ExecutorService
+    private lateinit var uiDispatcher: kotlinx.coroutines.CoroutineDispatcher
+    private lateinit var ioDispatcher: kotlinx.coroutines.CoroutineDispatcher
+    private lateinit var scope: CoroutineScope
+    private lateinit var host: RecordingHost
+    private lateinit var bar: AiInferenceBarController
+    private var installer: RawDenoiseModelInstaller? = null
+    private var cancelCount = 0
+
+    private val spec: AiModelSpec = AiModelCatalog.RAW_DENOISE_TREENET_LIGHT
+
+    @Before
+    fun setUp() {
+        context = ContextThemeWrapper(
+            RuntimeEnvironment.getApplication(),
+            androidx.appcompat.R.style.Theme_AppCompat
+        )
+        filesDir = temporaryFolder.newFolder("files")
+        modelsRootDir = File(filesDir, AiModelCatalog.MODELS_DIR_NAME)
+        uiExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-ui")
+        }
+        ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-io")
+        }
+        uiDispatcher = uiExecutor.asCoroutineDispatcher()
+        ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        scope = CoroutineScope(SupervisorJob() + uiDispatcher)
+        host = RecordingHost()
+        bar = AiInferenceBarController(host) {
+            cancelCount++
+            installer?.cancel()
+        }
+    }
+
+    @After
+    fun tearDown() {
+        ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.dismiss()
+        scope.cancel()
+        installer = null
+        uiExecutor.shutdownNow()
+        ioExecutor.shutdownNow()
+    }
+
+    @Test
+    fun shouldDispatchDownloadProgressOnTheScopeDispatcher_notTheIoThread() {
+        val ready = CountDownLatch(1)
+        val created = createInstaller(digest = { spec.sha256 })
+        val downloads = created.second
+        created.first.requestInstall { ready.countDown() }
+        createCachedModelFile(downloads)
+
+        created.first.download()
+
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
+        assertTrue(host.progressValues.contains(100))
+        assertTrue(host.progressThreads.isNotEmpty())
+        assertTrue(
+            "progress must be applied on the UI scope thread, got ${host.progressThreads.map { it.name }}",
+            host.progressThreads.all { it.name == "test-ui" }
+        )
+        assertTrue(host.labelTexts.all { it.isNotBlank() })
+    }
+
+    @Test
+    fun shouldIgnoreLateDownloadSuccess_whenNewRunStartsDuringVerifyOrPromotion() {
+        val digestEntered = CountDownLatch(1)
+        val releaseDigest = CountDownLatch(1)
+        val readyCalls = AtomicInteger()
+        val created = createInstaller(
+            digest = {
+                digestEntered.countDown()
+                releaseDigest.await(5, TimeUnit.SECONDS)
+                spec.sha256
+            }
+        )
+        val installer = created.first
+        val downloads = created.second
+        installer.requestInstall { readyCalls.incrementAndGet() }
+        createCachedModelFile(downloads)
+
+        installer.download()
+        assertTrue(digestEntered.await(5, TimeUnit.SECONDS))
+        val runA = checkNotNull(bar.activeRunId)
+        val runB = bar.show("run B", initialProgress = 20)
+        assertNotEquals(runA, runB)
+        releaseDigest.countDown()
+        awaitNotBusy(installer)
+
+        assertEquals(0, readyCalls.get())
+        assertEquals(runB, bar.activeRunId)
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertFalse(bar.isFailed)
+        assertEquals("run B", host.labelTexts.last().toString())
+        assertEquals(20, bar.progress)
+        assertEquals(20, host.progressValue)
+        assertTrue(host.barVisible)
+    }
+
+    @Test
+    fun shouldIgnoreLateImportSuccess_whenNewRunStarts() {
+        val digestEntered = CountDownLatch(1)
+        val releaseDigest = CountDownLatch(1)
+        val readyCalls = AtomicInteger()
+        val created = createInstaller(
+            digest = {
+                digestEntered.countDown()
+                releaseDigest.await(5, TimeUnit.SECONDS)
+                spec.sha256
+            }
+        )
+        val installer = created.first
+        installer.requestInstall { readyCalls.incrementAndGet() }
+        val bytes = ByteArray(spec.byteSize.toInt())
+
+        installer.import(ByteArrayInputStream(bytes))
+        assertTrue(digestEntered.await(5, TimeUnit.SECONDS))
+        val runA = checkNotNull(bar.activeRunId)
+        val runB = bar.show("run B", initialProgress = 35)
+        assertNotEquals(runA, runB)
+        releaseDigest.countDown()
+        awaitNotBusy(installer)
+
+        assertEquals(0, readyCalls.get())
+        assertEquals(runB, bar.activeRunId)
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertEquals("run B", host.labelTexts.last().toString())
+        assertEquals(35, bar.progress)
+        assertEquals(35, host.progressValue)
+        assertTrue(host.barVisible)
+    }
+
+    @Test
+    fun shouldNotReShowBarOrFinishInstall_whenCancelledDownloadSucceedsLate() {
+        val digestEntered = CountDownLatch(1)
+        val releaseDigest = CountDownLatch(1)
+        val readyCalls = AtomicInteger()
+        val created = createInstaller(
+            digest = {
+                digestEntered.countDown()
+                releaseDigest.await(5, TimeUnit.SECONDS)
+                spec.sha256
+            }
+        )
+        val installer = created.first
+        val downloads = created.second
+        installer.requestInstall { readyCalls.incrementAndGet() }
+        createCachedModelFile(downloads)
+
+        installer.download()
+        assertTrue(digestEntered.await(5, TimeUnit.SECONDS))
+        assertTrue(bar.isVisible)
+        bar.onActionClicked()
+        assertEquals(1, cancelCount)
+        assertFalse(bar.isVisible)
+        val runB = bar.show("run B", initialProgress = 15)
+        releaseDigest.countDown()
+        awaitNotBusy(installer)
+
+        assertEquals(0, readyCalls.get())
+        assertEquals(runB, bar.activeRunId)
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertEquals("run B", host.labelTexts.last().toString())
+        assertEquals(15, bar.progress)
+        assertEquals(15, host.progressValue)
+        assertTrue(host.barVisible)
+    }
+
+    private fun createInstaller(
+        digest: (File) -> String
+    ): Pair<RawDenoiseModelInstaller, AiModelDownloadManager> {
+        val downloads = AiModelDownloadManager(
+            modelsRootDir = modelsRootDir,
+            ioDispatcher = ioDispatcher,
+            digest = digest
+        )
+        val created = RawDenoiseModelInstaller(
+            context = context,
+            filesDir = filesDir,
+            scope = scope,
+            inferenceBar = bar,
+            onImportRequested = {},
+            downloads = downloads
+        )
+        installer = created
+        return created to downloads
+    }
+
+    private fun createCachedModelFile(downloads: AiModelDownloadManager) {
+        val file = downloads.modelFile(spec)
+        file.parentFile?.mkdirs()
+        RandomAccessFile(file, "rw").use { it.setLength(spec.byteSize) }
+    }
+
+    private fun awaitNotBusy(installer: RawDenoiseModelInstaller) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (installer.isBusy()) {
+            if (System.currentTimeMillis() > deadline) {
+                throw AssertionError("Installer did not finish in time")
+            }
+            Thread.sleep(5)
+        }
+        // Let the queued UI progress/dismiss callbacks drain on the test UI executor.
+        uiExecutor.submit { }.get(5, TimeUnit.SECONDS)
+    }
+
+    private class RecordingHost : AiInferenceBarController.Host {
+        val progressValues = CopyOnWriteArrayList<Int>()
+        val progressThreads = CopyOnWriteArrayList<Thread>()
+        val labelTexts = CopyOnWriteArrayList<CharSequence>()
+        @Volatile var barVisible = false
+        @Volatile var progressValue = -1
+        @Volatile var failedState = false
+
+        override fun setVisible(visible: Boolean) {
+            barVisible = visible
+        }
+
+        override fun setLabel(label: CharSequence) {
+            labelTexts += label
+        }
+
+        override fun setProgress(percent: Int) {
+            progressThreads += Thread.currentThread()
+            progressValues += percent
+            progressValue = percent
+        }
+
+        override fun setFailed(failed: Boolean) {
+            failedState = failed
+        }
+    }
+}

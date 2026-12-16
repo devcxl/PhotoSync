@@ -213,6 +213,21 @@ class InpaintBrushControllerTest {
     }
 
     @Test
+    fun shouldKeepTheStrokes_whenAStaleInferenceSuccessArrivesAfterCancellation() = runBlocking {
+        host.runCurrent = false
+        val controller = controller(SuccessExecutor())
+        canvas.strokeLayer.add(stroke())
+
+        assertTrue(controller.confirmInpaint())
+        withTimeout(5_000) { while (controller.isInferring) delay(5) }
+
+        assertEquals(1, host.inferenceFinished)
+        assertEquals(0, canvas.clearCalls)
+        assertEquals(1, canvas.strokeLayer.strokeCount)
+        assertFalse(canvas.strokesCleared)
+    }
+
+    @Test
     fun shouldClearTheStrokes_whenTheInferenceSucceeds() = runBlocking {
         val controller = controller(SuccessExecutor())
         canvas.strokeLayer.add(stroke())
@@ -407,6 +422,7 @@ class InpaintBrushControllerTest {
         var lastFailure: Throwable? = null
         var noStrokes = 0
         var cleared = 0
+        var runCurrent = true
 
         override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) = Unit
 
@@ -426,6 +442,8 @@ class InpaintBrushControllerTest {
             finishedRunIds += runId
             inferenceFinished++
         }
+
+        override fun isInferenceRunCurrent(runId: Long): Boolean = runCurrent
 
         override fun onInpaintFailed(runId: Long?, cause: Throwable) {
             failureRunIds += runId

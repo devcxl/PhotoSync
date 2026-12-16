@@ -39,6 +39,9 @@ internal interface EditorCloudHost {
     /** Shows the shared failure state of [runId] with a dismiss action. */
     fun showFailure(runId: Long, labelRes: Int)
 
+    /** True when [runId] is still the active, non-cancelled inference run. */
+    fun isProgressRunCurrent(runId: Long): Boolean
+
     /** Shows a localized message. */
     fun showToast(messageRes: Int)
 

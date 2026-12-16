@@ -8,6 +8,8 @@ import android.widget.Toast
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -33,18 +35,24 @@ internal class RawDenoiseModelInstaller(
     filesDir: File,
     private val scope: CoroutineScope,
     private val inferenceBar: AiInferenceBarController,
-    private val onImportRequested: () -> Unit
+    private val onImportRequested: () -> Unit,
+    private val downloads: AiModelDownloadManager = AiModelDownloadManager(
+        File(filesDir, AiModelCatalog.MODELS_DIR_NAME)
+    )
 ) {
 
-    private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
     private val spec: AiModelSpec = AiModelCatalog.RAW_DENOISE_TREENET_LIGHT
     private var job: Job? = null
     private var cancellation: AiModelDownloadCancellation? = null
     private var pendingReady: (() -> Unit)? = null
     private var installStarted = false
+    private var activeRunId: Long? = null
 
     /** True when the verified artifact is already installed. */
     fun isInstalled(): Boolean = downloads.isInstalled(spec)
+
+    /** True while a download or local import is still running. */
+    fun isBusy(): Boolean = job?.isActive == true
 
     /** Cancels an in-flight download/import; the panel's switch stays unchanged. */
     fun cancel() {
@@ -52,6 +60,7 @@ internal class RawDenoiseModelInstaller(
         if (active != null) active.cancel() else job?.cancel()
         installStarted = false
         pendingReady = null
+        activeRunId = null
     }
 
     /**
@@ -89,23 +98,35 @@ internal class RawDenoiseModelInstaller(
     /** Downloads the pinned artifact and invokes the remembered readiness callback. */
     fun download() {
         installStarted = true
-        val cancellation = AiModelDownloadCancellation().also { this.cancellation = it }
+        val downloadCancellation = AiModelDownloadCancellation().also { cancellation = it }
         job = scope.launch {
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_subject_model_downloading)
             )
+            activeRunId = runId
             val result = downloads.download(
                 spec = spec,
                 onProgress = { ratio ->
-                    inferenceBar.updateProgress(runId, (ratio * 100).toInt().coerceIn(0, 100))
+                    val percent = (ratio * 100).toInt().coerceIn(0, 100)
+                    scope.launch { inferenceBar.updateProgress(runId, percent) }
                 },
-                cancellation = cancellation
+                cancellation = downloadCancellation
             )
+            if (cancellation === downloadCancellation) cancellation = null
+            currentCoroutineContext().ensureActive()
             if (result.isSuccess) {
+                if (!inferenceBar.isRunCurrent(runId)) {
+                    clearStaleRun(runId)
+                    return@launch
+                }
+                activeRunId = null
                 inferenceBar.dismiss(runId)
                 finishInstall()
             } else if (inferenceBar.isRunCurrent(runId)) {
+                activeRunId = null
                 showFailure(runId, result.exceptionOrNull())
+            } else {
+                clearStaleRun(runId)
             }
         }
     }
@@ -116,12 +137,22 @@ internal class RawDenoiseModelInstaller(
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_subject_model_importing)
             )
+            activeRunId = runId
             val result = downloads.importLocal(spec, input)
+            currentCoroutineContext().ensureActive()
             if (result.isSuccess) {
+                if (!inferenceBar.isRunCurrent(runId)) {
+                    clearStaleRun(runId)
+                    return@launch
+                }
+                activeRunId = null
                 inferenceBar.dismiss(runId)
                 finishInstall()
             } else if (inferenceBar.isRunCurrent(runId)) {
+                activeRunId = null
                 showFailure(runId, result.exceptionOrNull())
+            } else {
+                clearStaleRun(runId)
             }
         }
     }
@@ -131,6 +162,13 @@ internal class RawDenoiseModelInstaller(
         val ready = pendingReady
         pendingReady = null
         ready?.invoke()
+    }
+
+    private fun clearStaleRun(runId: Long) {
+        if (activeRunId != runId) return
+        activeRunId = null
+        installStarted = false
+        pendingReady = null
     }
 
     private fun showFailure(runId: Long, error: Throwable?) {

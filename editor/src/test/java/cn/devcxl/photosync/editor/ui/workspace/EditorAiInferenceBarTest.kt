@@ -408,6 +408,7 @@ class EditorAiInferenceBarTest {
         bar.updateProgress(runA, 90)
         bar.updateLabel(runA, "stale A label")
         bar.fail(runA, "stale A failure")
+        bar.fail("stale blend OOM")
         bar.dismiss(runA)
         relayoutDrawer()
 

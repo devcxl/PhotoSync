@@ -241,13 +241,20 @@ internal class EditorAiToolHost(
     /** True when [runId] is still the active, non-cancelled AI inference run. */
     fun isAiRunCurrent(runId: Long): Boolean = inferenceBar.isRunCurrent(runId)
 
-    /** Shows the shared failure state of [runId], or a fresh failure when no run started. */
-    fun showRawDenoiseFailure(runId: Long?, label: CharSequence) {
+    /**
+     * Shows the shared failure state of [runId], or a fresh failure when no run started.
+     *
+     * @return False when another run currently owns the bar and this stale failure was ignored.
+     */
+    fun showRawDenoiseFailure(runId: Long?, label: CharSequence): Boolean {
         if (runId != null) {
+            if (!inferenceBar.isRunCurrent(runId)) return false
             inferenceBar.fail(runId, label)
-        } else {
-            inferenceBar.fail(label)
+            return true
         }
+        if (inferenceBar.hasActiveRun()) return false
+        inferenceBar.fail(label)
+        return true
     }
 
     /** True when the pinned TreeNet Light artifact passed its install check. */

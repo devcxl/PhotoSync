@@ -82,6 +82,9 @@ internal class EditorCloudHostBridge(
     override fun showFailure(runId: Long, labelRes: Int) =
         inferenceBar.fail(runId, context.getString(labelRes))
 
+    override fun isProgressRunCurrent(runId: Long): Boolean =
+        inferenceBar.isRunCurrent(runId)
+
     override fun showToast(messageRes: Int) {
         Toast.makeText(context, messageRes, Toast.LENGTH_SHORT).show()
     }

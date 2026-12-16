@@ -184,6 +184,7 @@ internal class EditorCloudController(
                     commandFactory.build(mode, prompt, featherPx.toFloat())
                 }
                 currentCoroutineContext().ensureActive()
+                if (!host.isProgressRunCurrent(runId)) return@launch
                 if (command == null) {
                     host.hideProgress(runId)
                     host.showFailure(runId, R.string.editor_cloud_failed)
@@ -206,6 +207,7 @@ internal class EditorCloudController(
                     host.hideProgress(runId)
                 }
                 currentCoroutineContext().ensureActive()
+                if (!host.isProgressRunCurrent(runId)) return@launch
                 handleOutcome(runId, outcome)
             } finally {
                 host.hideProgress(runId)

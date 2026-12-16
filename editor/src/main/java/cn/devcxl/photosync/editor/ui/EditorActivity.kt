@@ -260,6 +260,9 @@ class EditorActivity : AppCompatActivity(),
 
         override fun hideProgress(runId: Long) = aiTools.hideRawDenoiseProgress(runId)
 
+        override fun isProgressRunCurrent(runId: Long): Boolean =
+            ::aiTools.isInitialized && aiTools.isAiRunCurrent(runId)
+
         override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
             if (etaMillis != null && etaMillis > 0L) {
                 getString(
@@ -274,14 +277,12 @@ class EditorActivity : AppCompatActivity(),
 
         override fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure) {
             if (reason == RawDenoiseFailure.CANCELLED) return
-            if (runId != null && ::aiTools.isInitialized && !aiTools.isAiRunCurrent(runId)) {
-                return
-            }
             if (::aiTools.isInitialized) {
-                aiTools.showRawDenoiseFailure(
+                val accepted = aiTools.showRawDenoiseFailure(
                     runId,
                     getString(R.string.editor_raw_denoise_failed)
                 )
+                if (!accepted) return
             }
             Toast.makeText(
                 this@EditorActivity,
