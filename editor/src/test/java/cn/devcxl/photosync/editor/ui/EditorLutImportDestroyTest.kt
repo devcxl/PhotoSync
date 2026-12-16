@@ -14,15 +14,12 @@ import android.net.Uri
 
 import androidx.activity.ComponentActivity
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -88,6 +85,7 @@ class EditorLutImportDestroyTest {
         shadowOf(activity.contentResolver).registerInputStream(uri, stream)
         val created = createCoordinator()
         created.import(uri)
+        val importJob = requireNotNull(created.activeImportJob)
         assertTrue("synchronous read should start", stream.readStarted.await(5, TimeUnit.SECONDS))
         awaitCondition { feedback.messages.isNotEmpty() }
         val feedbackBeforeRelease = feedback.messages.toList()
@@ -98,7 +96,8 @@ class EditorLutImportDestroyTest {
         assertTrue("destroy must close the in-flight stream", stream.closeLatch.await(5, TimeUnit.SECONDS))
         assertEquals("stream must close once", 1, stream.closeCount.get())
         assertTrue("blocked read must be interrupted", stream.readExited.await(5, TimeUnit.SECONDS))
-        awaitCondition { !hasAnyLutFiles() && !hasActiveImport() }
+        awaitJobCompleted(importJob)
+        ShadowLooper.idleMainLooper()
 
         assertTrue("no cache may be written after destroy", lutStore.installedLuts().isEmpty())
         assertFalse("no temporary cache file may remain", hasAnyLutFiles())
@@ -115,6 +114,7 @@ class EditorLutImportDestroyTest {
     fun shouldDiscardCacheAndSkipUi_whenDestroyedRightAfterStreamReadCompletes() {
         val uri = Uri.parse("content://cn.devcxl.photosync.test/document/late.cube")
         lateinit var created: EditorLutImportCoordinator
+        val releaseAllowed = CountDownLatch(1)
         val stream = object : InputStream() {
             private val delegate = ByteArrayInputStream(validCube().toByteArray())
             private val reads = AtomicInteger(0)
@@ -122,19 +122,25 @@ class EditorLutImportDestroyTest {
             override fun read(): Int = delegate.read()
 
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                val result = delegate.read(buffer, offset, length)
                 if (reads.incrementAndGet() == 2) {
+                    assertTrue(
+                        "test must arm the destroy hook before EOF",
+                        releaseAllowed.await(5, TimeUnit.SECONDS)
+                    )
                     // Simulate destruction landing just as the final bytes/EOF arrive.
                     created.release()
+                    return delegate.read(buffer, offset, length)
                 }
-                return result
+                return delegate.read(buffer, offset, length)
             }
         }
         shadowOf(activity.contentResolver).registerInputStream(uri, stream)
         created = createCoordinator()
         created.import(uri)
+        val importJob = requireNotNull(created.activeImportJob)
+        releaseAllowed.countDown()
         awaitCondition { created.isReleased }
-        awaitCondition { !hasAnyLutFiles() && !hasActiveImport() }
+        awaitJobCompleted(importJob)
         ShadowLooper.idleMainLooper()
 
         assertTrue("cancelled import must not publish a cache", lutStore.installedLuts().isEmpty())
@@ -167,7 +173,9 @@ class EditorLutImportDestroyTest {
         shadowOf(activity.contentResolver).registerInputStream(uri, stream)
         val created = createCoordinator()
         created.import(uri)
+        val importJob = requireNotNull(created.activeImportJob)
         awaitCondition { graphChanges == 1 }
+        awaitJobCompleted(importJob)
         ShadowLooper.idleMainLooper()
 
         val installed = lutStore.installedLuts()
@@ -177,6 +185,89 @@ class EditorLutImportDestroyTest {
         assertTrue(feedback.messages.contains(activity.getString(R.string.editor_lut_importing)))
         assertTrue(feedback.messages.contains(activity.getString(R.string.editor_lut_imported)))
         assertTrue(stream.read() == -1)
+        assertFalse(hasAnyTempFiles())
+    }
+
+    @Test
+    fun shouldImportSecondLutAfterPreviousImportCompletes_whenImportsAreSequential() {
+        val firstUri = Uri.parse("content://cn.devcxl.photosync.test/document/first.cube")
+        val secondUri = Uri.parse("content://cn.devcxl.photosync.test/document/second.cube")
+        shadowOf(activity.contentResolver).registerInputStream(
+            firstUri,
+            ByteArrayInputStream(validCube().toByteArray())
+        )
+        shadowOf(activity.contentResolver).registerInputStream(
+            secondUri,
+            ByteArrayInputStream(validCube().toByteArray())
+        )
+        val created = createCoordinator()
+
+        created.import(firstUri)
+        val firstJob = requireNotNull(created.activeImportJob)
+        awaitCondition { graphChanges == 1 }
+        awaitJobCompleted(firstJob)
+
+        created.import(secondUri)
+        val secondJob = requireNotNull(created.activeImportJob)
+        awaitCondition { graphChanges == 2 }
+        awaitJobCompleted(secondJob)
+
+        val installed = lutStore.installedLuts()
+        assertEquals(2, installed.size)
+        assertNotNull(undo.currentGraph.color.lut)
+        assertFalse(hasAnyTempFiles())
+    }
+
+    @Test
+    fun shouldRejectParallelImport_andCancelAllOnDestroy_thenAllowFreshImport() {
+        val firstUri = Uri.parse("content://cn.devcxl.photosync.test/document/parallel-1.cube")
+        val secondUri = Uri.parse("content://cn.devcxl.photosync.test/document/parallel-2.cube")
+        val firstStream = BlockingInputStream()
+        val secondStream = BlockingInputStream()
+        shadowOf(activity.contentResolver).registerInputStream(firstUri, firstStream)
+        shadowOf(activity.contentResolver).registerInputStream(secondUri, secondStream)
+        val created = createCoordinator()
+
+        created.import(firstUri)
+        assertTrue("first read should start", firstStream.readStarted.await(5, TimeUnit.SECONDS))
+        val firstJob = requireNotNull(created.activeImportJob)
+        awaitCondition { feedback.messages.isNotEmpty() }
+        val feedbackBeforeSecond = feedback.messages.toList()
+
+        created.import(secondUri)
+
+        assertSame("parallel import must not replace the active job", firstJob, created.activeImportJob)
+        assertFalse(
+            "rejected parallel import must not open/read its stream",
+            secondStream.readStarted.await(200, TimeUnit.MILLISECONDS)
+        )
+        assertEquals("rejected parallel import must not emit UI feedback", feedbackBeforeSecond, feedback.messages)
+
+        created.release()
+        created.release()
+
+        assertTrue("destroy must close the active stream", firstStream.closeLatch.await(5, TimeUnit.SECONDS))
+        assertEquals(1, firstStream.closeCount.get())
+        assertTrue("blocked read must be interrupted", firstStream.readExited.await(5, TimeUnit.SECONDS))
+        awaitJobCompleted(firstJob)
+        assertFalse("unopened parallel stream must stay untouched", secondStream.isClosed())
+        assertTrue("no cache may survive destroy", lutStore.installedLuts().isEmpty())
+        assertFalse(hasAnyLutFiles())
+        assertNull(undo.currentGraph.color.lut)
+        assertEquals(0, graphChanges)
+
+        // A fresh coordinator can still import normally after the previous teardown completed.
+        val thirdUri = Uri.parse("content://cn.devcxl.photosync.test/document/parallel-3.cube")
+        val thirdStream = ByteArrayInputStream(validCube().toByteArray())
+        shadowOf(activity.contentResolver).registerInputStream(thirdUri, thirdStream)
+        val fresh = createCoordinator()
+        fresh.import(thirdUri)
+        val freshJob = requireNotNull(fresh.activeImportJob)
+        awaitCondition { graphChanges == 1 }
+        awaitJobCompleted(freshJob)
+
+        assertEquals(1, lutStore.installedLuts().size)
+        assertNotNull(undo.currentGraph.color.lut)
         assertFalse(hasAnyTempFiles())
     }
 
@@ -222,11 +313,6 @@ class EditorLutImportDestroyTest {
         ).also { coordinator = it }
     }
 
-    private fun hasActiveImport(): Boolean {
-        val job = coordinator?.activeImportJob
-        return job != null && job.isActive
-    }
-
     private fun awaitCondition(timeoutSeconds: Long = 5, condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         while (System.nanoTime() < deadline) {
@@ -236,6 +322,10 @@ class EditorLutImportDestroyTest {
         }
         ShadowLooper.idleMainLooper()
         assertTrue("condition timed out", condition())
+    }
+
+    private fun awaitJobCompleted(job: kotlinx.coroutines.Job, timeoutSeconds: Long = 5) {
+        awaitCondition(timeoutSeconds) { job.isCompleted }
     }
 
     private fun hasAnyLutFiles(): Boolean =
@@ -280,6 +370,8 @@ class EditorLutImportDestroyTest {
                 readExited.countDown()
             }
         }
+
+        fun isClosed(): Boolean = closed.get()
 
         override fun close() {
             if (closed.compareAndSet(false, true)) {

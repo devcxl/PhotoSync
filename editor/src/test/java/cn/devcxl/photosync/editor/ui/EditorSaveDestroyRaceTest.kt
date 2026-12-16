@@ -57,6 +57,7 @@ class EditorSaveDestroyRaceTest {
         val job = scope.launch { result = coordinator.persist(snapshot) }
 
         assertTrue(store.saveStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(store.commitArmed.await(5, TimeUnit.SECONDS))
         coordinator.release()
         job.cancel()
         assertTrue("release during commit must not delete the preview yet", previewFile.isFile)
@@ -92,6 +93,7 @@ class EditorSaveDestroyRaceTest {
         }
 
         assertTrue(store.saveStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(store.commitArmed.await(5, TimeUnit.SECONDS))
         store.completeCommit()
         runBlocking { withTimeout(5_000) { job!!.join() } }
 
@@ -114,6 +116,7 @@ class EditorSaveDestroyRaceTest {
         val job = scope.launch { result = coordinator.persist(snapshot) }
 
         assertTrue(store.saveStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(store.commitArmed.await(5, TimeUnit.SECONDS))
         coordinator.release()
         assertTrue(previewFile.isFile)
 
@@ -170,8 +173,11 @@ class EditorSaveDestroyRaceTest {
     private class ControllableEditStore : EditStore {
         val commits = mutableListOf<Pair<Long, String?>>()
         val saveStarted = java.util.concurrent.CountDownLatch(1)
+        val commitArmed = java.util.concurrent.CountDownLatch(1)
         var afterCommitHook: (() -> Unit)? = null
+        @Volatile
         private var continuation: kotlin.coroutines.Continuation<Unit>? = null
+        @Volatile
         private var pendingFailure: Throwable? = null
 
         fun previewRenderer(
@@ -181,12 +187,12 @@ class EditorSaveDestroyRaceTest {
         }
 
         fun completeCommit() {
-            continuation?.resume(Unit)
+            checkNotNull(continuation) { "commit continuation was not armed" }.resume(Unit)
         }
 
         fun failCommit(error: Throwable) {
             pendingFailure = error
-            continuation?.resume(Unit)
+            checkNotNull(continuation) { "commit continuation was not armed" }.resume(Unit)
         }
 
         override suspend fun saveEditForPhoto(
@@ -195,7 +201,10 @@ class EditorSaveDestroyRaceTest {
             previewCachePath: String?
         ) {
             saveStarted.countDown()
-            suspendCoroutine<Unit> { cont -> continuation = cont }
+            suspendCoroutine<Unit> { cont ->
+                continuation = cont
+                commitArmed.countDown()
+            }
             pendingFailure?.let { throw it }
             commits += photoId to previewCachePath
             afterCommitHook?.invoke()

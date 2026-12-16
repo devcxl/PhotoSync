@@ -8,10 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,11 +43,12 @@ internal class EditorLutImportCoordinator(
     private val onGraphChanged: () -> Unit
 ) {
 
+    private val stateLock = Any()
     private var importJob: Job? = null
+    private var importInProgress: Boolean = false
     @Volatile
     private var released: Boolean = false
-    private val streamLock = Any()
-    private var activeStream: InputStream? = null
+    private val activeStreams = mutableSetOf<InputStream>()
 
     /** True once [release] has cancelled the in-flight import. */
     internal val isReleased: Boolean
@@ -55,7 +56,7 @@ internal class EditorLutImportCoordinator(
 
     /** Current import job, exposed to deterministic teardown tests. */
     internal val activeImportJob: Job?
-        get() = importJob
+        get() = synchronized(stateLock) { importJob }
 
     private val launcher = activity.registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -75,19 +76,21 @@ internal class EditorLutImportCoordinator(
         launcher.launch(arrayOf(CUBE_MIME_FILTER))
     }
 
-    /** Cancels an in-flight import when the editor is destroyed. Idempotent. */
+    /** Cancels every in-flight import and closes all active streams. Idempotent. */
     fun release() {
         if (released) return
         released = true
-        val job = importJob
-        importJob = null
-        val stream = synchronized(streamLock) {
-            activeStream.also { activeStream = null }
+        val job: Job?
+        val streams: List<InputStream>
+        synchronized(stateLock) {
+            job = importJob
+            streams = activeStreams.toList()
+            activeStreams.clear()
         }
-        if (job?.isActive == true || stream != null) {
+        if (job?.isActive == true || streams.isNotEmpty()) {
             Timber.i("LUT import cancelled because the editor was destroyed")
         }
-        if (stream != null) {
+        streams.forEach { stream ->
             runCatching { stream.close() }
                 .onFailure { error -> Timber.w(error, "Could not close the in-flight LUT stream") }
         }
@@ -98,48 +101,68 @@ internal class EditorLutImportCoordinator(
     internal fun import(uri: Uri) {
         if (released) return
         val importedRef = AtomicReference<CubeLutInfo?>(null)
-        importJob = activity.lifecycleScope.launch {
-            if (released) return@launch
-            feedback.show(R.string.editor_lut_importing)
-            try {
-                val imported = withContext(Dispatchers.IO) {
-                    if (released) return@withContext null
-                    val activeJob = currentCoroutineContext()[Job]
-                    EditorLutImporter.import(
-                        resolver = activity.contentResolver,
-                        store = lutStore,
-                        uri = uri,
-                        isCancelled = { released || activeJob?.isActive != true },
-                        onStreamOpened = { stream -> registerActiveStream(stream) }
-                    ).also(importedRef::set)
-                }
-                if (released || !currentCoroutineContext().isActive) {
-                    imported?.let { cleanupUnpublishedLut(it) }
-                    return@launch
-                }
-                if (imported == null) {
-                    feedback.show(R.string.editor_lut_import_failed)
-                    return@launch
-                }
-                bindLut(imported.id)
-                importedRef.set(null)
-                feedback.show(R.string.editor_lut_imported)
-            } catch (cancelled: CancellationException) {
-                Timber.i(cancelled, "LUT import cancelled")
-                importedRef.get()?.let(::cleanupUnpublishedLut)
-                throw cancelled
-            } finally {
-                clearActiveStream()
+        var job: Job? = null
+        synchronized(stateLock) {
+            if (released) return
+            if (importInProgress) {
+                Timber.i("Rejected a parallel LUT import while another import is in progress")
+                return
             }
+            importInProgress = true
+            val launched = activity.lifecycleScope.launch(start = CoroutineStart.LAZY) {
+                if (released) return@launch
+                feedback.show(R.string.editor_lut_importing)
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        if (released) return@withContext null
+                        val activeJob = currentCoroutineContext()[Job]
+                        EditorLutImporter.import(
+                            resolver = activity.contentResolver,
+                            store = lutStore,
+                            uri = uri,
+                            isCancelled = { released || activeJob?.isActive != true },
+                            onStreamOpened = { stream -> registerActiveStream(stream) }
+                        ).also(importedRef::set)
+                    }
+                    if (released || !currentCoroutineContext().isActive) {
+                        imported?.let { cleanupUnpublishedLut(it) }
+                        return@launch
+                    }
+                    if (imported == null) {
+                        feedback.show(R.string.editor_lut_import_failed)
+                        return@launch
+                    }
+                    bindLut(imported.id)
+                    importedRef.set(null)
+                    feedback.show(R.string.editor_lut_imported)
+                } catch (cancelled: CancellationException) {
+                    Timber.i(cancelled, "LUT import cancelled")
+                    importedRef.get()?.let(::cleanupUnpublishedLut)
+                    throw cancelled
+                } finally {
+                    clearActiveStreams()
+                }
+            }
+            importJob = launched
+            launched.invokeOnCompletion {
+                synchronized(stateLock) {
+                    if (importJob === launched) {
+                        importJob = null
+                        importInProgress = false
+                    }
+                }
+            }
+            job = launched
         }
+        job?.start()
     }
 
     private fun registerActiveStream(stream: InputStream) {
-        val closeImmediately = synchronized(streamLock) {
+        val closeImmediately = synchronized(stateLock) {
             if (released) {
                 true
             } else {
-                activeStream = stream
+                activeStreams += stream
                 false
             }
         }
@@ -149,8 +172,8 @@ internal class EditorLutImportCoordinator(
         }
     }
 
-    private fun clearActiveStream() {
-        synchronized(streamLock) { activeStream = null }
+    private fun clearActiveStreams() {
+        synchronized(stateLock) { activeStreams.clear() }
     }
 
     private fun cleanupUnpublishedLut(info: CubeLutInfo) {
