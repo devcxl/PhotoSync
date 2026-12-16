@@ -2,6 +2,8 @@ package cn.devcxl.photosync.editor.ui.gesture
 
 import kotlin.math.abs
 
+import cn.devcxl.photosync.editor.render.CanvasRect
+
 /**
  * Immutable zoom/pan state of the preview canvas.
  *
@@ -38,11 +40,45 @@ data class CanvasTransform(
     }
 
     /**
+     * Applies a pinch gesture anchored at a pixel focus point inside [canvasRect].
+     *
+     * Gestures arrive in the coordinate space of the canvas rectangle (which may have a non-zero
+     * window/parent origin), so the focus is normalized against that rectangle before applying the
+     * pure [pinch] math.
+     */
+    fun pinchAt(
+        scaleFactor: Float,
+        focusX: Float,
+        focusY: Float,
+        canvasRect: CanvasRect
+    ): CanvasTransform {
+        if (canvasRect.isEmpty) return this
+        val normalizedX = (focusX - canvasRect.x) / canvasRect.width
+        val normalizedY = (focusY - canvasRect.y) / canvasRect.height
+        if (!normalizedX.isFinite() || !normalizedY.isFinite()) return this
+        return pinch(scaleFactor, normalizedX, normalizedY)
+    }
+
+    /**
      * Applies a two-finger pan in normalized canvas coordinates.
      */
     fun pan(deltaX: Float, deltaY: Float): CanvasTransform {
         if (!deltaX.isFinite() || !deltaY.isFinite()) return this
         return copy(offsetX = offsetX + deltaX * 2.0f, offsetY = offsetY + deltaY * 2.0f).clamped()
+    }
+
+    /**
+     * Applies a pan expressed in canvas pixels, normalized by [canvasRect]'s width and height.
+     *
+     * The sign convention matches [pan]: callers pass normalized-equivalent pixel deltas
+     * (`deltaX / width`, `deltaY / height`) so existing touch directions stay unchanged.
+     */
+    fun panByPixels(deltaX: Float, deltaY: Float, canvasRect: CanvasRect): CanvasTransform {
+        if (canvasRect.isEmpty) return this
+        val normalizedX = deltaX / canvasRect.width
+        val normalizedY = deltaY / canvasRect.height
+        if (!normalizedX.isFinite() || !normalizedY.isFinite()) return this
+        return pan(normalizedX, normalizedY)
     }
 
     /**

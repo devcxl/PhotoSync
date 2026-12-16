@@ -51,15 +51,20 @@ internal class CropOverlayPainter(context: Context) {
     }
 
     /**
-     * Darkens everything outside [rect] so the kept frame reads as the bright area.
+     * Darkens everything outside [rect] inside [bounds] so the kept frame reads as the bright area.
+     *
+     * @param bounds Canvas rectangle in the same coordinate space as [rect]; defaults to the local
+     *   view bounds for callers that draw without an origin offset.
      */
-    fun drawScrim(canvas: Canvas, rect: RectF) {
-        val width = canvas.width.toFloat()
-        val height = canvas.height.toFloat()
-        canvas.drawRect(0f, 0f, width, rect.top, scrimPaint)
-        canvas.drawRect(0f, rect.bottom, width, height, scrimPaint)
-        canvas.drawRect(0f, rect.top, rect.left, rect.bottom, scrimPaint)
-        canvas.drawRect(rect.right, rect.top, width, rect.bottom, scrimPaint)
+    fun drawScrim(
+        canvas: Canvas,
+        rect: RectF,
+        bounds: RectF = RectF(0f, 0f, canvas.width.toFloat(), canvas.height.toFloat())
+    ) {
+        canvas.drawRect(bounds.left, bounds.top, bounds.right, rect.top, scrimPaint)
+        canvas.drawRect(bounds.left, rect.bottom, bounds.right, bounds.bottom, scrimPaint)
+        canvas.drawRect(bounds.left, rect.top, rect.left, rect.bottom, scrimPaint)
+        canvas.drawRect(rect.right, rect.top, bounds.right, rect.bottom, scrimPaint)
     }
 
     /**

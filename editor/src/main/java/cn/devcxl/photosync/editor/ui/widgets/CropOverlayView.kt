@@ -6,6 +6,7 @@ import kotlin.math.hypot
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
@@ -14,6 +15,7 @@ import android.view.View
 import android.view.ViewConfiguration
 
 import cn.devcxl.photosync.editor.domain.CropRect
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.CropHandle
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
@@ -96,6 +98,22 @@ class CropOverlayView @JvmOverloads constructor(
 
     var group: EditorGroup = EditorGroup.GEOMETRY
 
+    private var _canvasRect: CanvasRect = CanvasRect.Empty
+    private var canvasRectAssigned: Boolean = false
+
+    /**
+     * Canvas rectangle in parent/window pixels shared with the GL surface and sibling overlays.
+     *
+     * The origin offset is preserved; view-local touches/draws are translated through it so the
+     * overlay never assumes the canvas starts at the parent or screen origin.
+     */
+    var canvasRect: CanvasRect
+        get() = _canvasRect
+        set(value) {
+            canvasRectAssigned = true
+            updateCanvasRect(value)
+        }
+
     private val projection = OverlayProjection()
 
     private var activeHandle: CropHandle? = null
@@ -103,13 +121,18 @@ class CropOverlayView @JvmOverloads constructor(
     private var lastTouchX: Float = 0.0f
     private var lastTouchY: Float = 0.0f
     private var dragStarted: Boolean = false
+    private var touchSequenceValid: Boolean = false
+    private var compareHolding: Boolean = false
 
     private var gestureStartTransform: CanvasTransform = CanvasTransform()
     private var gestureStartSpan: Float = 1.0f
     private var gestureStartFocusX: Float = 0.5f
     private var gestureStartFocusY: Float = 0.5f
 
-    private val compareRunnable = Runnable { listener?.onCompareHold(true) }
+    private val compareRunnable = Runnable {
+        compareHolding = true
+        listener?.onCompareHold(true)
+    }
 
     init {
         setWillNotDraw(false)
@@ -118,16 +141,34 @@ class CropOverlayView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (!canvasRectAssigned) {
+            updateCanvasRect(CanvasRect(0f, 0f, w.toFloat(), h.toFloat()))
+        } else {
+            refreshProjection(canvasTransform)
+        }
+    }
+
+    /**
+     * Applies a new canvas rectangle and safely cancels any in-flight gesture/timer so old touches
+     * cannot be mapped into the new rectangle. The next gesture requires a fresh ACTION_DOWN.
+     */
+    private fun updateCanvasRect(rect: CanvasRect) {
+        if (_canvasRect == rect) return
+        touchSequenceValid = false
+        cancelActiveDrag()
+        _canvasRect = rect
         refreshProjection(canvasTransform)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (projection.imageRect.isEmpty) return
+        canvas.save()
+        canvas.translate(-canvasRect.x, -canvasRect.y)
         when (tool) {
             EditorTool.CROP -> {
                 val cropFrame = projection.rectToPixels(cropRect)
-                painter.drawScrim(canvas, cropFrame)
+                painter.drawScrim(canvas, cropFrame, canvasBounds())
                 painter.drawCropFrame(canvas, cropFrame, withHandles = true)
             }
             EditorTool.STRAIGHTEN -> painter.drawThirdsGrid(canvas, projection.rectToPixels(cropRect))
@@ -135,18 +176,37 @@ class CropOverlayView @JvmOverloads constructor(
                 painter.drawPerspectiveQuad(canvas, perspectiveQuad, projection.imageRect)
             else -> Unit
         }
+        canvas.restore()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (canvasRect.isEmpty) {
+            if (touchSequenceValid) {
+                touchSequenceValid = false
+                cancelActiveDrag()
+            }
+            return false
+        }
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val route = GestureRouter.resolveGestureRoute(group, tool, event.pointerCount)
+            val handled = onPointerDown(event, route)
+            touchSequenceValid = handled
+            return handled
+        }
+        if (!touchSequenceValid) return false
         val route = GestureRouter.resolveGestureRoute(group, tool, event.pointerCount)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> return onPointerDown(event, route)
-            MotionEvent.ACTION_POINTER_DOWN -> return onExtraPointerDown(event)
-            MotionEvent.ACTION_MOVE -> return onPointerMove(event, route)
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                return onPointerRelease(event)
-            else -> return true
+        return when (action) {
+            MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
+            MotionEvent.ACTION_MOVE -> onPointerMove(event, route)
+            MotionEvent.ACTION_POINTER_UP -> onPointerRelease(event)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val handled = onPointerRelease(event)
+                touchSequenceValid = false
+                handled
+            }
+            else -> true
         }
     }
 
@@ -164,9 +224,19 @@ class CropOverlayView @JvmOverloads constructor(
         val touchRadiusPx = TOUCH_RADIUS_DP * density
         when (tool) {
             EditorTool.CROP ->
-                activeHandle = projection.hitTestCrop(cropRect, event.x, event.y, touchRadiusPx)
+                activeHandle = projection.hitTestCrop(
+                    cropRect,
+                    canvasX(event),
+                    canvasY(event),
+                    touchRadiusPx
+                )
             EditorTool.PERSPECTIVE ->
-                activePin = projection.hitTestPin(perspectiveQuad, event.x, event.y, touchRadiusPx)
+                activePin = projection.hitTestPin(
+                    perspectiveQuad,
+                    canvasX(event),
+                    canvasY(event),
+                    touchRadiusPx
+                )
             else -> Unit
         }
         return true
@@ -174,12 +244,13 @@ class CropOverlayView @JvmOverloads constructor(
 
     private fun onExtraPointerDown(event: MotionEvent): Boolean {
         mainHandler.removeCallbacks(compareRunnable)
+        compareHolding = false
         listener?.onCompareHold(false)
         finishActiveDrag()
         gestureStartTransform = canvasTransform
         gestureStartSpan = spanOf(event).coerceAtLeast(1.0f)
-        gestureStartFocusX = focusXOf(event)
-        gestureStartFocusY = focusYOf(event)
+        gestureStartFocusX = focusPixelXOf(event)
+        gestureStartFocusY = focusPixelYOf(event)
         return true
     }
 
@@ -202,13 +273,16 @@ class CropOverlayView @JvmOverloads constructor(
             tool == EditorTool.CROP -> dragCrop(stepX, stepY)
             tool == EditorTool.PERSPECTIVE -> dragPin(stepX, stepY)
             tool == EditorTool.STRAIGHTEN ->
-                listener?.onStraightenDrag(-stepX / width.coerceAtLeast(1) * STRAIGHTEN_SWEEP_DEGREES)
+                listener?.onStraightenDrag(
+                    projection.straightenDeltaDegrees(stepX, STRAIGHTEN_SWEEP_DEGREES)
+                )
         }
         return true
     }
 
     private fun onPointerRelease(event: MotionEvent): Boolean {
         mainHandler.removeCallbacks(compareRunnable)
+        compareHolding = false
         listener?.onCompareHold(false)
         if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
         finishActiveDrag()
@@ -216,10 +290,7 @@ class CropOverlayView @JvmOverloads constructor(
     }
 
     private fun panCanvas(stepX: Float, stepY: Float) {
-        val transformed = canvasTransform.pan(
-            stepX / width.coerceAtLeast(1),
-            -stepY / height.coerceAtLeast(1)
-        )
+        val transformed = canvasTransform.panByPixels(stepX, -stepY, canvasRect)
         canvasTransform = transformed
         refreshProjection(transformed)
         listener?.onCanvasTransformChanged(transformed)
@@ -227,11 +298,11 @@ class CropOverlayView @JvmOverloads constructor(
 
     private fun applyTwoFingerMove(event: MotionEvent) {
         val span = spanOf(event).coerceAtLeast(1.0f)
-        val focusX = focusXOf(event)
-        val focusY = focusYOf(event)
+        val focusX = focusPixelXOf(event)
+        val focusY = focusPixelYOf(event)
         val transformed = gestureStartTransform
-            .pinch(span / gestureStartSpan, focusX, focusY)
-            .pan(focusX - gestureStartFocusX, focusY - gestureStartFocusY)
+            .pinchAt(span / gestureStartSpan, focusX, focusY, canvasRect)
+            .panByPixels(focusX - gestureStartFocusX, focusY - gestureStartFocusY, canvasRect)
         canvasTransform = transformed
         refreshProjection(transformed)
         listener?.onCanvasTransformChanged(transformed)
@@ -278,27 +349,38 @@ class CropOverlayView @JvmOverloads constructor(
 
     private fun cancelActiveDrag() {
         mainHandler.removeCallbacks(compareRunnable)
+        if (compareHolding) {
+            compareHolding = false
+            listener?.onCompareHold(false)
+        }
         finishActiveDrag()
     }
 
     private fun refreshProjection(transform: CanvasTransform) {
-        projection.update(width, height, frameAspect, transform)
+        projection.update(canvasRect, frameAspect, transform)
         invalidate()
     }
+
+    private fun canvasBounds(): RectF =
+        RectF(canvasRect.x, canvasRect.y, canvasRect.right, canvasRect.bottom)
+
+    private fun canvasX(event: MotionEvent): Float = event.x + canvasRect.x
+
+    private fun canvasY(event: MotionEvent): Float = event.y + canvasRect.y
 
     private fun spanOf(event: MotionEvent): Float {
         if (event.pointerCount < 2) return 0.0f
         return hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
     }
 
-    private fun focusXOf(event: MotionEvent): Float {
-        if (event.pointerCount < 2) return event.x / width.coerceAtLeast(1)
-        return ((event.getX(0) + event.getX(1)) / 2.0f) / width.coerceAtLeast(1)
+    private fun focusPixelXOf(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return event.x + canvasRect.x
+        return ((event.getX(0) + event.getX(1)) / 2.0f) + canvasRect.x
     }
 
-    private fun focusYOf(event: MotionEvent): Float {
-        if (event.pointerCount < 2) return event.y / height.coerceAtLeast(1)
-        return ((event.getY(0) + event.getY(1)) / 2.0f) / height.coerceAtLeast(1)
+    private fun focusPixelYOf(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return event.y + canvasRect.y
+        return ((event.getY(0) + event.getY(1)) / 2.0f) + canvasRect.y
     }
 
     private companion object {

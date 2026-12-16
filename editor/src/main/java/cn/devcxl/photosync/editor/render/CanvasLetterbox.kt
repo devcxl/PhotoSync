@@ -25,6 +25,44 @@ internal object CanvasLetterbox {
     }
 
     /**
+     * Pixel rectangle the letterboxed frame occupies inside [canvasRect].
+     *
+     * The result preserves the canvas origin offset and the true [imageAspect]; it is the shared
+     * geometry used by the overlays so a handle or brush ring always lands on the rendered pixel.
+     *
+     * @param canvasRect Canvas rectangle, including its window/parent offset.
+     * @param imageAspect Width/height ratio of the rendered frame.
+     * @param rawScale Canvas zoom factor; clamped like [scale].
+     * @param offsetX Normalized canvas pan offset in `-0.5..0.5`.
+     * @param offsetY Normalized canvas pan offset in `-0.5..0.5`.
+     * @return The image rectangle, or [CanvasRect.Empty] for an empty canvas/invalid aspect.
+     */
+    fun imageRect(
+        canvasRect: CanvasRect,
+        imageAspect: Float,
+        rawScale: Float,
+        offsetX: Float,
+        offsetY: Float
+    ): CanvasRect {
+        if (canvasRect.isEmpty) return CanvasRect.Empty
+        if (!imageAspect.isFinite() || imageAspect <= 0f) return CanvasRect.Empty
+        val viewAspect = canvasRect.width / canvasRect.height
+        val (scaleX, scaleY) = scale(imageAspect, viewAspect, rawScale)
+        val safeOffsetX = offsetX.takeIf { it.isFinite() } ?: 0f
+        val safeOffsetY = offsetY.takeIf { it.isFinite() } ?: 0f
+        val imageWidth = canvasRect.width * scaleX
+        val imageHeight = canvasRect.height * scaleY
+        val centerX = canvasRect.x + canvasRect.width / 2.0f + safeOffsetX * canvasRect.width / 2.0f
+        val centerY = canvasRect.y + canvasRect.height / 2.0f - safeOffsetY * canvasRect.height / 2.0f
+        return CanvasRect(
+            x = centerX - imageWidth / 2.0f,
+            y = centerY - imageHeight / 2.0f,
+            width = imageWidth,
+            height = imageHeight
+        )
+    }
+
+    /**
      * Pixel size of the offscreen target that covers the letterboxed image rect, capped at
      * [maxEdgePx] on the long edge so a zoomed-in preview never allocates an unbounded FBO.
      */

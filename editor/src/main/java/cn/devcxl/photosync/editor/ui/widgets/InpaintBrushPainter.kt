@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.domain.InpaintStroke
 import cn.devcxl.photosync.editor.domain.InpaintStrokePoint
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 
 /**
@@ -58,7 +59,9 @@ internal class InpaintBrushPainter(context: Context) {
     /**
      * Draws one frame.
      *
-     * @param projection Current image rect in view pixels, including the canvas transform.
+     * @param canvasRect Canvas rectangle in parent/window pixels; drawing translates back to local
+     *   view coordinates so [projection] can carry the canvas origin offset.
+     * @param projection Current image rect in canvas/window pixels, including the canvas transform.
      * @param strokes Committed strokes, oldest first.
      * @param activeStroke In-flight stroke, or `null`.
      * @param mode Armed mode; decides how [activeStroke] is painted.
@@ -69,6 +72,7 @@ internal class InpaintBrushPainter(context: Context) {
         canvas: Canvas,
         viewWidth: Int,
         viewHeight: Int,
+        canvasRect: CanvasRect,
         projection: RectF,
         strokes: List<InpaintStroke>,
         activeStroke: InpaintStroke?,
@@ -83,21 +87,26 @@ internal class InpaintBrushPainter(context: Context) {
         } else {
             canvas.save()
         }
-        canvas.clipRect(projection)
+        canvas.translate(-canvasRect.x, -canvasRect.y)
         val imageWidth = projection.width()
+        canvas.save()
+        canvas.clipRect(projection)
         for (stroke in strokes) {
             drawStroke(canvas, stroke, projection, imageWidth)
         }
         if (activeStroke != null) drawStroke(canvas, activeStroke, projection, imageWidth)
+        canvas.restore()
+        val centre = brushCentre
+        if (centre != null) {
+            ringPaint.color = if (mode == InpaintBrushMode.ERASE) eraseRingColor else paintRingColor
+            canvas.drawCircle(
+                projection.left + centre.u * projection.width(),
+                projection.top + centre.v * projection.height(),
+                brushRadiusNorm * imageWidth,
+                ringPaint
+            )
+        }
         canvas.restoreToCount(layer)
-        val centre = brushCentre ?: return
-        ringPaint.color = if (mode == InpaintBrushMode.ERASE) eraseRingColor else paintRingColor
-        canvas.drawCircle(
-            projection.left + centre.u * projection.width(),
-            projection.top + centre.v * projection.height(),
-            brushRadiusNorm * imageWidth,
-            ringPaint
-        )
     }
 
     private fun drawStroke(

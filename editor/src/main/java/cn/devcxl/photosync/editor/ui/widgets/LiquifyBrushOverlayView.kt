@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 
 import cn.devcxl.photosync.editor.domain.Uv
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.GestureRouter
 import cn.devcxl.photosync.editor.ui.gesture.LiquifyPreemption
@@ -66,6 +67,17 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     /** Current canvas zoom/pan state. */
     var canvasTransform: CanvasTransform = CanvasTransform()
 
+    private var _canvasRect: CanvasRect = CanvasRect.Empty
+    private var canvasRectAssigned: Boolean = false
+
+    /** Canvas rectangle in parent/window pixels shared with the GL surface and sibling overlays. */
+    var canvasRect: CanvasRect
+        get() = _canvasRect
+        set(value) {
+            canvasRectAssigned = true
+            updateCanvasRect(value)
+        }
+
     /** Brush radius in normalized horizontal frame units. */
     var brushRadiusNorm: Float = 0.08f
         set(value) {
@@ -101,6 +113,7 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     private var lastTapUpTimeMs: Long = 0L
     private var lastTapX: Float = 0.0f
     private var lastTapY: Float = 0.0f
+    private var touchSequenceValid: Boolean = false
 
     private val doubleTapSlopPx: Float
         get() = DOUBLE_TAP_SLOP_DP * resources.displayMetrics.density
@@ -112,6 +125,22 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (!canvasRectAssigned) {
+            updateCanvasRect(CanvasRect(0f, 0f, w.toFloat(), h.toFloat()))
+        } else {
+            refreshProjection()
+        }
+    }
+
+    /**
+     * Applies a new canvas rectangle and rolls back any in-flight stroke while invalidating the
+     * old touch sequence, so stale MOVE/UP events cannot land on the new rectangle.
+     */
+    private fun updateCanvasRect(rect: CanvasRect) {
+        if (_canvasRect == rect) return
+        touchSequenceValid = false
+        onGestureCancelled()
+        _canvasRect = rect
         refreshProjection()
     }
 
@@ -119,38 +148,64 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         super.onDraw(canvas)
         val centre = brushCentre ?: return
         if (projection.imageRect.isEmpty) return
+        canvas.save()
+        canvas.translate(-canvasRect.x, -canvasRect.y)
         painter.drawBrush(
             canvas = canvas,
             centreX = projection.xOf(centre.u),
             centreY = projection.yOf(centre.v),
-            radiusPx = brushRadiusNorm * projection.imageRect.width(),
+            radiusPx = projection.radiusPx(brushRadiusNorm),
             restoring = restoring
         )
+        canvas.restore()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> return onPointerDown(event)
-            MotionEvent.ACTION_POINTER_DOWN -> return onExtraPointerDown(event)
-            MotionEvent.ACTION_MOVE -> return onPointerMove(event)
-            MotionEvent.ACTION_POINTER_UP -> return onPointerUp(event)
-            MotionEvent.ACTION_UP -> return onPointerRelease(event)
-            MotionEvent.ACTION_CANCEL -> return onGestureCancelled()
-            else -> return true
+        if (canvasRect.isEmpty) {
+            if (touchSequenceValid) {
+                touchSequenceValid = false
+                onGestureCancelled()
+            }
+            return false
+        }
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val handled = onPointerDown(event)
+            touchSequenceValid = handled
+            return handled
+        }
+        if (!touchSequenceValid) return false
+        return when (action) {
+            MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
+            MotionEvent.ACTION_MOVE -> onPointerMove(event)
+            MotionEvent.ACTION_POINTER_UP -> onPointerUp(event)
+            MotionEvent.ACTION_UP -> {
+                val handled = onPointerRelease(event)
+                touchSequenceValid = false
+                handled
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                val handled = onGestureCancelled()
+                touchSequenceValid = false
+                handled
+            }
+            else -> true
         }
     }
 
     override fun performClick(): Boolean = super.performClick()
 
     private fun onPointerDown(event: MotionEvent): Boolean {
-        if (projection.imageRect.isEmpty || !projection.imageRect.contains(event.x, event.y)) {
+        val x = canvasX(event)
+        val y = canvasY(event)
+        if (projection.imageRect.isEmpty || !projection.imageRect.contains(x, y)) {
             return false
         }
         val uv = uvOf(event)
         lastTouchUv = uv
-        lastTouchPixelX = event.x
-        lastTouchPixelY = event.y
+        lastTouchPixelX = x
+        lastTouchPixelY = y
         brushCentre = uv
         strokeActive = true
         arbiter.beginStroke()
@@ -176,10 +231,12 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
             return true
         }
         if (!strokeActive) return true
+        val x = canvasX(event)
+        val y = canvasY(event)
         val nextUv = uvOf(event)
-        arbiter.onMove(hypot(event.x - lastTouchPixelX, event.y - lastTouchPixelY))
-        lastTouchPixelX = event.x
-        lastTouchPixelY = event.y
+        arbiter.onMove(hypot(x - lastTouchPixelX, y - lastTouchPixelY))
+        lastTouchPixelX = x
+        lastTouchPixelY = y
         if (!nextUv.u.isFinite() || !nextUv.v.isFinite()) return true
         listener?.onLiquifyStrokeMove(lastTouchUv, nextUv)
         lastTouchUv = nextUv
@@ -219,6 +276,7 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         pinchActive = false
         arbiter.cancel()
         brushCentre = null
+        lastTapUpTimeMs = 0L
         invalidate()
         return true
     }
@@ -231,17 +289,17 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         pinchActive = true
         gestureStartTransform = canvasTransform
         gestureStartSpan = spanOf(event).coerceAtLeast(1.0f)
-        gestureStartFocusX = focusXOf(event)
-        gestureStartFocusY = focusYOf(event)
+        gestureStartFocusX = focusPixelXOf(event)
+        gestureStartFocusY = focusPixelYOf(event)
     }
 
     private fun updatePinch(event: MotionEvent) {
         val span = spanOf(event).coerceAtLeast(1.0f)
-        val focusX = focusXOf(event)
-        val focusY = focusYOf(event)
+        val focusX = focusPixelXOf(event)
+        val focusY = focusPixelYOf(event)
         val transformed = gestureStartTransform
-            .pinch(span / gestureStartSpan, focusX, focusY)
-            .pan(focusX - gestureStartFocusX, focusY - gestureStartFocusY)
+            .pinchAt(span / gestureStartSpan, focusX, focusY, canvasRect)
+            .panByPixels(focusX - gestureStartFocusX, focusY - gestureStartFocusY, canvasRect)
         canvasTransform = transformed
         refreshProjection()
         listener?.onLiquifyCanvasTransformChanged(transformed)
@@ -265,10 +323,14 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         GestureRouter.preemptionSlopPx(resources.displayMetrics.density)
 
     private fun uvOf(event: MotionEvent): Uv =
-        Uv(projection.uOf(event.x), projection.vOf(event.y))
+        Uv(projection.uOf(canvasX(event)), projection.vOf(canvasY(event)))
+
+    private fun canvasX(event: MotionEvent): Float = event.x + canvasRect.x
+
+    private fun canvasY(event: MotionEvent): Float = event.y + canvasRect.y
 
     private fun refreshProjection() {
-        projection.update(width, height, frameAspect, canvasTransform)
+        projection.update(canvasRect, frameAspect, canvasTransform)
         invalidate()
     }
 
@@ -277,14 +339,14 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         return hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
     }
 
-    private fun focusXOf(event: MotionEvent): Float {
-        if (event.pointerCount < TWO_FINGERS) return event.x / width.coerceAtLeast(1)
-        return ((event.getX(0) + event.getX(1)) / 2.0f) / width.coerceAtLeast(1)
+    private fun focusPixelXOf(event: MotionEvent): Float {
+        if (event.pointerCount < TWO_FINGERS) return event.x + canvasRect.x
+        return ((event.getX(0) + event.getX(1)) / 2.0f) + canvasRect.x
     }
 
-    private fun focusYOf(event: MotionEvent): Float {
-        if (event.pointerCount < TWO_FINGERS) return event.y / height.coerceAtLeast(1)
-        return ((event.getY(0) + event.getY(1)) / 2.0f) / height.coerceAtLeast(1)
+    private fun focusPixelYOf(event: MotionEvent): Float {
+        if (event.pointerCount < TWO_FINGERS) return event.y + canvasRect.y
+        return ((event.getY(0) + event.getY(1)) / 2.0f) + canvasRect.y
     }
 
     private companion object {

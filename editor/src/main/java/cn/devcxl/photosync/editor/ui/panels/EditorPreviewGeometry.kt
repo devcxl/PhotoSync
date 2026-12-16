@@ -4,6 +4,9 @@ import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.GeometryOps
+import cn.devcxl.photosync.editor.render.CanvasLetterbox
+import cn.devcxl.photosync.editor.render.CanvasRect
+import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 
 /**
@@ -40,4 +43,24 @@ object EditorPreviewGeometry {
      */
     fun previewAspect(graph: EditGraph, tool: EditorTool, sourceAspect: Float): Float =
         GeometryMath.outputAspect(previewGraph(graph, tool).geometry, sourceAspect)
+
+    /**
+     * Pixel image rectangle of the preview for [tool] inside [canvasRect].
+     *
+     * Shared by the renderer's letterbox math and the four tool overlays so Before/After and every
+     * handle/brush projection use the exact same transform.
+     */
+    fun previewImageRect(
+        canvasRect: CanvasRect,
+        graph: EditGraph,
+        tool: EditorTool,
+        sourceAspect: Float,
+        transform: CanvasTransform
+    ): CanvasRect = CanvasLetterbox.imageRect(
+        canvasRect = canvasRect,
+        imageAspect = previewAspect(graph, tool, sourceAspect),
+        rawScale = transform.scale,
+        offsetX = transform.offsetX,
+        offsetY = transform.offsetY
+    )
 }
