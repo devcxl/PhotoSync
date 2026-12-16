@@ -18,7 +18,6 @@ import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.LiquifySession
 import cn.devcxl.photosync.editor.domain.PortraitAnalysis
-import cn.devcxl.photosync.editor.domain.PresetSubjectGate
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
@@ -29,6 +28,8 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.widgets.SubjectPanelView
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 
 /**
@@ -54,11 +55,13 @@ internal class EditorAiToolHost(
     onCanvasTransform: (CanvasTransform) -> Unit,
     private val onGraphChanged: () -> Unit,
     onRepaintRequested: () -> Unit,
-    launchImport: ((InputStream) -> Unit) -> Unit,
+    launchImport: ((InputStream) -> Unit, () -> Unit) -> Unit,
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
     workspaceController: EditorWorkspaceController,
-    private val onRawDenoiseCancel: (Long) -> Unit = {}
+    private val onRawDenoiseCancel: (Long) -> Unit = {},
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     private val inferenceBar: AiInferenceBarController =
@@ -82,7 +85,10 @@ internal class EditorAiToolHost(
             filesDir = filesDir,
             scope = scope,
             inferenceBar = inferenceBar,
-            onImportRequested = { launchImport(::importRawDenoiseModel) }
+            onImportRequested = { launchImport(::importRawDenoiseModel) { } },
+            feedback = feedback,
+            modalRequester = modalRequester,
+            modalTrigger = { binding.rawDenoisePanel.rawDenoiseSwitch }
         )
         subjectController = EditorSubjectController(
             context = context,
@@ -94,8 +100,13 @@ internal class EditorAiToolHost(
             scope = scope,
             sourceProvider = { previewSession.source },
             onGraphCommitted = { _, _ -> onGraphChanged() },
-            onImportRequested = { launchImport(subjectController::importModel) },
-            onRepaintRequested = onRepaintRequested
+            onImportRequested = {
+                launchImport(subjectController::importModel, subjectController::importModelCancelled)
+            },
+            onRepaintRequested = onRepaintRequested,
+            feedback = feedback,
+            modalRequester = modalRequester,
+            modalTrigger = { EditorModalFocusAnchors.preferred(binding) }
         )
         skyController = EditorSkyController(
             context = context,
@@ -107,7 +118,8 @@ internal class EditorAiToolHost(
             scope = scope,
             onGraphEdited = { graph, _ -> onPreviewGraph(graph) },
             onGraphCommitted = { _, _ -> onGraphChanged() },
-            onUiRefresh = { panelProvider().refresh() }
+            onUiRefresh = { panelProvider().refresh() },
+            feedback = feedback
         )
         inpaintTools = EditorInpaintToolHost(
             context = context,
@@ -128,7 +140,9 @@ internal class EditorAiToolHost(
             onSubjectCompositeStale = {
                 subjectController.refreshSourceComposite(undoController.currentGraph)
             },
-            launchImport = launchImport
+            launchImport = launchImport,
+            feedback = feedback,
+            modalRequester = modalRequester
         )
         binding.subjectPanel.root.gradingListener = object : SubjectPanelView.GradingListener {
             override fun onSubjectAdjusted(subject: SubjectOps) =
@@ -150,16 +164,20 @@ internal class EditorAiToolHost(
             onGraphCommitted = { onGraphChanged() },
             onCloudLayerPreview = { layer ->
                 onPreviewGraph(undoController.currentGraph.copy(cloudLayer = layer))
-            }
+            },
+            feedback = feedback,
+            modalRequester = modalRequester
         )
         cloud.installGeometryGuard(undoController)
     }
 
-    /** Routes a subject mode chip tap. */
-    fun requestSubjectMode(mode: SubjectBackgroundMode) = subjectController.requestMode(mode)
+    /** Routes a subject mode chip tap with its visible anchor for focus restoration. */
+    fun requestSubjectMode(mode: SubjectBackgroundMode, anchor: View? = null) =
+        subjectController.requestMode(mode, anchor)
 
-    /** Routes a background swatch tap. */
-    fun requestSubjectColor(argb: Int) = subjectController.requestColor(argb)
+    /** Routes a background swatch tap with its visible anchor for focus restoration. */
+    fun requestSubjectColor(argb: Int, anchor: View? = null) =
+        subjectController.requestColor(argb, anchor)
 
     /** Restores the cut-out after reopening the editor. */
     fun restoreSubject(graph: EditGraph) = subjectController.restore(graph)
@@ -192,10 +210,10 @@ internal class EditorAiToolHost(
      * Computes the photo's own `SubjectMask` when an applied preset carries subject parameters.
      *
      * Presets never copy the source photo's mask, so the first application on a mask-less photo
-     * triggers the standard-tier segmentation here; a neutral preset or an existing mask is a no-op.
+     * triggers the standard-tier segmentation here. Even when no mask is needed, applying a preset
+     * still clears any pending subject slider generation so it cannot commit over the preset.
      */
     fun ensureSubjectMaskForPreset(graph: EditGraph) {
-        if (!PresetSubjectGate.needsMask(graph)) return
         subjectController.ensureMaskForPreset()
     }
 

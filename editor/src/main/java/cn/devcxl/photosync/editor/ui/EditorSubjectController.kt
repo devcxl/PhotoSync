@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
+import android.view.View
 
 import kotlinx.coroutines.CoroutineScope
 
@@ -18,6 +19,7 @@ import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
@@ -51,7 +53,10 @@ internal class EditorSubjectController(
     sourceProvider: () -> EditorSource?,
     private val onGraphCommitted: (EditGraph, EditParameterKey) -> Unit,
     onImportRequested: () -> Unit,
-    onRepaintRequested: () -> Unit
+    onRepaintRequested: () -> Unit,
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null,
+    private val modalTrigger: () -> View? = { null }
 ) {
 
     /**
@@ -69,7 +74,10 @@ internal class EditorSubjectController(
         filesDir = filesDir,
         scope = scope,
         inferenceBar = inferenceBar,
-        onImportRequested = onImportRequested
+        onImportRequested = onImportRequested,
+        feedback = feedback,
+        modalRequester = modalRequester,
+        modalTrigger = modalTrigger
     )
     private val composites = SubjectCompositeRefresher(
         filesDir = filesDir,
@@ -84,7 +92,8 @@ internal class EditorSubjectController(
         inferenceBar = inferenceBar,
         sourceProvider = sourceProvider,
         composites = composites,
-        segmenter = segmenter
+        segmenter = segmenter,
+        feedback = feedback
     )
     private val committer = SubjectGraphCommitter(
         composites = composites,
@@ -118,7 +127,8 @@ internal class EditorSubjectController(
      *
      * @param mode Requested background mode.
      */
-    fun requestMode(mode: SubjectBackgroundMode) {
+    fun requestMode(mode: SubjectBackgroundMode, anchor: View? = null) {
+        workflow.cancelPendingForModeChange()
         val graph = undoController.currentGraph
         val updated = graph.copy(subject = graph.subject.copy(bgMode = mode))
         when {
@@ -130,18 +140,19 @@ internal class EditorSubjectController(
                 // composite and only change the background mode.
                 committer.commitDiscrete(updated)
             }
-            graph.subject.maskRef.isNotBlank() -> workflow.applyExistingMask(graph, mode)
-            else -> workflow.generateMask(graph, mode, graph.subject.bgColorArgb)
+            graph.subject.maskRef.isNotBlank() -> workflow.applyExistingMask(graph, mode, anchor = anchor)
+            else -> workflow.generateMask(graph, mode, graph.subject.bgColorArgb, anchor)
         }
     }
 
     /** Handles a swatch tap; a swatch always selects the solid mode. */
-    fun requestColor(argb: Int) {
+    fun requestColor(argb: Int, anchor: View? = null) {
+        workflow.cancelPendingForModeChange()
         val graph = undoController.currentGraph
         if (graph.subject.maskRef.isNotBlank()) {
-            workflow.applyExistingMask(graph, SubjectBackgroundMode.SOLID, argb)
+            workflow.applyExistingMask(graph, SubjectBackgroundMode.SOLID, argb, anchor)
         } else {
-            workflow.generateMask(graph, SubjectBackgroundMode.SOLID, argb)
+            workflow.generateMask(graph, SubjectBackgroundMode.SOLID, argb, anchor)
         }
     }
 
@@ -152,7 +163,8 @@ internal class EditorSubjectController(
     fun ensureMaskForPreset() = workflow.ensureMaskForPreset()
 
     /** Handles one dial value of [subject] (blur or a foreground/background offset). */
-    fun requestAdjustment(subject: SubjectOps) = workflow.requestAdjustment(subject)
+    fun requestAdjustment(subject: SubjectOps, anchor: View? = null) =
+        workflow.requestAdjustment(subject, anchor)
 
     /** Seals the coalesced `AI_SUBJECT` undo step when the user lifts the dial. */
     fun endAdjustment() {
@@ -165,6 +177,9 @@ internal class EditorSubjectController(
 
     /** Persists a user-selected `.onnx` file and continues the pending mask generation. */
     fun importModel(input: InputStream) = workflow.importModel(input)
+
+    /** Clears pending subject target state when the SAF picker is cancelled or cannot open. */
+    fun importModelCancelled() = workflow.importModelCancelled()
 
     /**
      * Re-reads the subject composite after the pixels under it changed, for example a completed

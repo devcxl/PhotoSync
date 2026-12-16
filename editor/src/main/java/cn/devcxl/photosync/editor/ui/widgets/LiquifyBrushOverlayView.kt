@@ -57,6 +57,17 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     /** Stroke and gesture callbacks. */
     var listener: Listener? = null
 
+    /**
+     * While true, liquify strokes are cancelled/rolled back and touches fall through to the
+     * canvas browse overlay underneath so zoom/pan and compare stay available.
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureAndRollback()
+        }
+
     /** Width/height ratio of the frame the GL canvas currently renders. */
     var frameAspect: Float = 1.0f
         set(value) {
@@ -138,9 +149,33 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
      */
     private fun updateCanvasRect(rect: CanvasRect) {
         if (_canvasRect == rect) return
-        touchSequenceValid = false
-        onGestureCancelled()
+        cancelGestureAndRollback()
         _canvasRect = rect
+        refreshProjection()
+    }
+
+    /**
+     * Safely cancels any in-flight stroke or pinch/pan sequence and rolls the uncommitted stroke
+     * back to the last committed grid while keeping committed results and brush settings.
+     */
+    fun cancelActiveGesture() {
+        cancelGestureAndRollback()
+    }
+
+    /**
+     * Applies a new canvas rectangle and transform together, cancelling and rolling back any
+     * in-flight gesture when the rectangle actually changed.
+     *
+     * @param canvasRect New canvas rectangle in parent/window pixels.
+     * @param transform Canvas zoom/pan transform for the new rectangle.
+     */
+    fun applyCanvasGeometry(canvasRect: CanvasRect, transform: CanvasTransform) {
+        canvasRectAssigned = true
+        if (_canvasRect != canvasRect) {
+            cancelGestureAndRollback()
+            _canvasRect = canvasRect
+        }
+        canvasTransform = transform
         refreshProjection()
     }
 
@@ -162,9 +197,14 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (editLocked) {
+            if (touchSequenceValid || strokeActive || pinchActive) {
+                cancelGestureAndRollback()
+            }
+            return false
+        }
         if (canvasRect.isEmpty) {
-            if (touchSequenceValid) {
-                touchSequenceValid = false
+            if (touchSequenceValid || strokeActive || pinchActive) {
                 onGestureCancelled()
             }
             return false
@@ -271,14 +311,31 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     }
 
     private fun onGestureCancelled(): Boolean {
+        cancelGestureAndRollback()
+        return true
+    }
+
+    private fun cancelGestureAndRollback() {
+        touchSequenceValid = false
         finishStroke(committed = false, notify = strokeActive)
+        cancelGestureState()
+    }
+
+    private fun cancelGestureState() {
+        touchSequenceValid = false
         strokeActive = false
         pinchActive = false
         arbiter.cancel()
         brushCentre = null
         lastTapUpTimeMs = 0L
+        gestureStartTransform = CanvasTransform()
+        gestureStartSpan = 1.0f
+        gestureStartFocusX = 0.5f
+        gestureStartFocusY = 0.5f
+        lastTouchPixelX = 0.0f
+        lastTouchPixelY = 0.0f
+        lastTouchUv = Uv(0.5f, 0.5f)
         invalidate()
-        return true
     }
 
     private fun finishStroke(committed: Boolean, notify: Boolean) {

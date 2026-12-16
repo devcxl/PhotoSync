@@ -14,11 +14,13 @@ import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 internal class EditorGestureHost(
     private val binding: ActivityEditorBinding,
     private val renderer: EditorGlRenderer,
-    private val topBar: EditorTopBarBinder,
     private val historyCoordinator: EditorHistoryCoordinator,
     private val portraitHost: EditorPortraitHost,
     private val renderCoordinatorProvider: () -> EditorRenderCoordinator,
-    private val cancelSettle: () -> Unit
+    private val cancelSettle: () -> Unit,
+    private val redraw: EditorCanvasRedrawGate = EditorCanvasRedrawGate {
+        binding.glSurfaceView.requestRender()
+    }
 ) {
 
     /** A closable drag started; render at proxy resolution immediately. */
@@ -49,8 +51,7 @@ internal class EditorGestureHost(
     fun onCompareChanged(comparing: Boolean) {
         if (renderer.compareOriginal == comparing) return
         renderer.compareOriginal = comparing
-        topBar.setComparePillVisible(comparing)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
     }
 
     /** Pinch/pan changed the canvas transform. */

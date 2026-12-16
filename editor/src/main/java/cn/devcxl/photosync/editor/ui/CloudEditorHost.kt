@@ -45,8 +45,8 @@ internal interface EditorCloudHost {
     /** Binds the cancellation action for [runId] to this cloud generation task. */
     fun setProgressCancelHandler(runId: Long, handler: () -> Unit)
 
-    /** Shows a localized message. */
-    fun showToast(messageRes: Int)
+    /** Shows a localized message in the inline status-slot feedback/surface. */
+    fun showFeedback(messageRes: Int)
 
     /** Shows the one-time disclosure and continues only after acceptance. */
     fun showConsentDialog(onAccepted: () -> Unit)
@@ -58,6 +58,19 @@ internal interface EditorCloudHost {
      * @param onCancel The user kept the layer; the geometry change must be abandoned.
      */
     fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit = {})
+
+    /**
+     * Requests the geometry conflict sheet through the single modal arbiter.
+     *
+     * @return True when the sheet was opened, false when another modal owns the slot.
+     */
+    fun requestGeometryConflictDialog(
+        onRemoveLayer: () -> Unit,
+        onCancel: () -> Unit = {}
+    ): Boolean {
+        showGeometryConflictDialog(onRemoveLayer, onCancel)
+        return true
+    }
 
     /** The graph changed and preview/cache/bake consumers must refresh. */
     fun onGraphCommitted(graph: EditGraph)

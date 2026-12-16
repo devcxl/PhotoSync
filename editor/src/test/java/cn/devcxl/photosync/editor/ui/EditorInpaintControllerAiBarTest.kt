@@ -189,9 +189,9 @@ class EditorInpaintControllerAiBarTest {
         assertEquals(runB, bar.activeRunId)
         assertEquals(
             application.getString(R.string.editor_inpaint_failed),
-            ShadowToast.getTextOfLatestToast()
+            barHost.labelText.toString()
         )
-        assertNotNull(ShadowToast.getLatestToast())
+        assertNull(ShadowToast.getLatestToast())
     }
 
     @Test

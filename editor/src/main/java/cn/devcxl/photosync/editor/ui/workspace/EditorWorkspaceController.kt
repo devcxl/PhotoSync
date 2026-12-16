@@ -9,8 +9,11 @@ import android.view.MotionEvent
 import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CompoundButton
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.SeekBar
 import android.widget.TextView
 
 import androidx.core.content.ContextCompat
@@ -20,10 +23,15 @@ import androidx.core.view.WindowInsetsCompat
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.render.CanvasRect
+import cn.devcxl.photosync.editor.ui.AndroidEditorModalPresenter
+import cn.devcxl.photosync.editor.ui.EditorEditLock
+import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
+import cn.devcxl.photosync.editor.ui.widgets.CurveCanvasView
+import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
 
 /**
  * High-level workspace coordinator and test seam for the landscape editor.
@@ -41,8 +49,33 @@ import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
 class EditorWorkspaceController(
     private val binding: ActivityEditorBinding,
     private val host: EditorWorkspaceHost,
-    private val imeController: EditorImeController = AndroidEditorImeController(binding.root)
+    private val imeController: EditorImeController = AndroidEditorImeController(binding.root),
+    val statusSlot: EditorStatusSlot = EditorStatusSlot(binding),
+    private val modalPresenter: EditorModalPresenter =
+        AndroidEditorModalPresenter(binding.root.context),
+    val modalRestorationPolicy: EditorModalRestorationPolicy =
+        EditorModalRestorationPolicy.NeverRestore,
+    val editLock: EditorEditLock = EditorEditLock()
 ) {
+
+    private val modalArbiter = EditorModalArbiter(
+        presenter = modalPresenter,
+        host = object : EditorModalHost {
+            override fun onModalWillShow(kind: EditorModalKind, trigger: View?) =
+                handleModalWillShow(kind, trigger)
+
+            override fun onModalDismissed(kind: EditorModalKind, trigger: View?) =
+                handleModalDismissed(kind, trigger)
+        }
+    )
+
+    /** Active approved application modal kind, or `null` when the editor accepts input. */
+    val activeModalKind: EditorModalKind?
+        get() = modalArbiter.activeKind
+
+    /** True while an approved application modal owns input and the single modal slot. */
+    val isModalActive: Boolean
+        get() = modalArbiter.isModalActive
 
     /** Currently selected category; defaults to tone on first entry. */
     var selectedGroup: EditorGroup = EditorGroup.TONE
@@ -56,6 +89,14 @@ class EditorWorkspaceController(
     var isDrawerExpanded: Boolean = false
         private set
 
+    /** True while a full-resolution export is running and editing is locked. */
+    var isExporting: Boolean = false
+        private set
+
+    /** True while the shared central edit lock rejects graph-mutating actions. */
+    val isEditLocked: Boolean
+        get() = editLock.isLocked
+
     /** Latest computed layout budget, or `null` before the first window measurement. */
     var currentLayout: EditorWorkspaceLayout? = null
         private set
@@ -67,6 +108,15 @@ class EditorWorkspaceController(
      * dispatch are disabled instead of projecting against a stale rectangle.
      */
     var canvasRectPx: CanvasRect = CanvasRect.Empty
+        private set
+
+    /**
+     * Current canvas zoom/pan transform, kept in sync with gestures and adapted across resizes.
+     *
+     * Resize preserves relative fit zoom and the normalized image-space viewport centre, clamped for
+     * the new rectangle; an empty canvas or unchanged rectangle never divides by zero or resets it.
+     */
+    var canvasTransform: CanvasTransform = CanvasTransform()
         private set
 
     private val railItems: Map<EditorGroup, View> by lazy {
@@ -110,6 +160,38 @@ class EditorWorkspaceController(
     private var aiBarFailed = false
     private var aiBarProgress = 0
     private var aiBarCreated = false
+    private var lastNonEmptyCanvasRect: CanvasRect? = null
+    private var pendingLayoutWhileModal = false
+    private var released = false
+    private var pendingFocusAnchor: View? = null
+    private val lockedTopBarViews = mutableMapOf<View, Pair<Boolean, Float>>()
+    private val lockedControls = mutableMapOf<View, Boolean>()
+
+    /** True once [release] has run for editor destruction. */
+    val isReleased: Boolean
+        get() = released
+
+    /** True while an active presenter handle is still registered with the modal arbiter. */
+    internal val hasActiveModalHandle: Boolean
+        get() = modalArbiter.hasActiveHandle
+
+    /** True when a modal-close focus restore is queued for the next main-loop turn. */
+    internal val isFocusRestorePending: Boolean
+        get() = pendingFocusAnchor != null
+
+    private val focusRestoreRunnable = Runnable {
+        if (released || isModalActive) {
+            pendingFocusAnchor = null
+            return@Runnable
+        }
+        val anchor = pendingFocusAnchor
+        pendingFocusAnchor = null
+        EditorModalFocusAnchors.focusAnchor(binding, anchor)
+    }
+
+    init {
+        editLock.addListener(::applyEditLockState)
+    }
 
     /**
      * Attaches window/layout observation, top bar interaction binding and rail navigation.
@@ -158,8 +240,16 @@ class EditorWorkspaceController(
 
     /** Re-measures the window after the activity handled a configuration change without recreating. */
     fun onConfigurationChanged() {
+        if (released) return
         lastViewWidthPx = -1
         lastViewHeightPx = -1
+        if (isModalActive) {
+            // Keep the modal frame stable until it closes; still refresh insets so the deferred
+            // layout pass after dismissal uses the final window metrics.
+            pendingLayoutWhileModal = true
+            ViewCompat.requestApplyInsets(binding.root)
+            return
+        }
         ViewCompat.requestApplyInsets(binding.root)
         refreshFromView(binding.root.width, binding.root.height)
     }
@@ -227,6 +317,66 @@ class EditorWorkspaceController(
     }
 
     /**
+     * Requests one of the four approved application modals through the single-slot arbiter.
+     *
+     * When another application modal is already active the request is ignored without queueing or
+     * stacking. Before the modal shows, in-flight canvas gestures compare state are safely cancelled
+     * and the scrim blocks editor input without recomputing layout.
+     *
+     * @param request Approved modal request carrying its business callbacks.
+     * @param trigger Fallback trigger control to focus again after the modal closes.
+     * @return True when the modal was shown; false when ignored because another modal is active.
+     */
+    fun requestModal(request: EditorModalRequest, trigger: View? = null): Boolean {
+        if (released) return false
+        val anchor = EditorModalFocusAnchors.resolve(binding, request.trigger, trigger)
+        return modalArbiter.request(request, anchor)
+    }
+
+    /**
+     * Closes the active approved application modal as a Back/cancel action.
+     *
+     * @return True when a modal was active and closed, false otherwise.
+     */
+    fun dismissActiveModal(): Boolean = modalArbiter.dismissActive()
+
+    /**
+     * Releases modal ownership when the editor activity is destroyed.
+     *
+     * Clears the arbiter slot and active handle, silently dismisses the presenter's active dialog
+     * window, and removes any queued focus-restore callback. Idempotent; after release modal
+     * requests and late dismissal callbacks are ignored.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        binding.root.removeCallbacks(focusRestoreRunnable)
+        pendingFocusAnchor = null
+        modalArbiter.release()
+        modalPresenter.release()
+        // Hide the scrim without letting the framework auto-focus a background control (such as
+        // the previous trigger) during destruction.
+        val previousFocusability = binding.root.descendantFocusability
+        binding.root.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        binding.editorModalScrim.visibility = View.GONE
+        binding.editorModalScrim.clearFocus()
+        binding.root.descendantFocusability = previousFocusability
+    }
+
+    /**
+     * Mirrors a two-finger canvas gesture transform into the resize-continuity state.
+     *
+     * Called by the host whenever the renderer transform changes so a following resize can
+     * preserve the current relative zoom and image-space viewport centre.
+     *
+     * @param transform Latest gesture transform.
+     */
+    fun onCanvasTransformChanged(transform: CanvasTransform) {
+        if (isModalActive) return
+        canvasTransform = transform
+    }
+
+    /**
      * Updates the layout budget from dp window metrics and insets.
      *
      * This is the deterministic entry used by tests and by the activity's window observer.
@@ -266,6 +416,7 @@ class EditorWorkspaceController(
      * @param group Category to select.
      */
     fun selectCategory(group: EditorGroup) {
+        if (isModalActive) return
         val defaultTool = EditorToolCatalog.defaultToolFor(group)
         val nextTool = if (defaultTool != EditorTool.NONE) defaultTool else selectedTool
         val changed = group != selectedGroup || nextTool != selectedTool
@@ -283,6 +434,7 @@ class EditorWorkspaceController(
      * @param tool Sub-tool to select; unknown tools are ignored.
      */
     fun selectTool(tool: EditorTool) {
+        if (isModalActive) return
         val spec = EditorToolCatalog.specFor(tool) ?: return
         val changed = spec.group != selectedGroup || tool != selectedTool
         if (changed) rememberCurrentScroll()
@@ -338,7 +490,10 @@ class EditorWorkspaceController(
         categoryModifiedStates[group] == true
 
     /** Toggles the parameter drawer and recomputes the budget. */
-    fun toggleDrawer() = setDrawerExpanded(!isDrawerExpanded)
+    fun toggleDrawer() {
+        if (isModalActive) return
+        setDrawerExpanded(!isDrawerExpanded)
+    }
 
     /**
      * Sets the parameter drawer expansion, recomputes the budget and forwards the state change.
@@ -346,6 +501,7 @@ class EditorWorkspaceController(
      * @param expanded True to open the drawer, false to collapse it to zero width.
      */
     fun setDrawerExpanded(expanded: Boolean) {
+        if (isModalActive) return
         if (isDrawerExpanded == expanded) return
         if (!expanded) rememberCurrentScroll()
         isDrawerExpanded = expanded
@@ -363,6 +519,7 @@ class EditorWorkspaceController(
      * @return True when a drawer was open and has now been closed.
      */
     fun closeDrawer(): Boolean {
+        if (isModalActive) return false
         if (!isDrawerExpanded) return false
         setDrawerExpanded(false)
         return true
@@ -378,28 +535,112 @@ class EditorWorkspaceController(
      * @return True when Back was consumed, false when the activity should handle it.
      */
     fun handleBackPressed(): Boolean {
+        if (released) return false
         if (imeController.isImeVisible()) {
             imeController.hideIme()
             return true
         }
+        if (isModalActive) return modalArbiter.dismissActive()
         if (isDrawerExpanded) return closeDrawer()
         return false
     }
 
+    /**
+     * Mirrors the press-and-hold compare state into the status slot.
+     *
+     * The activity forwards canvas long-press compare through this entry, while the top bar button
+     * updates it directly; [EditorWorkspaceHost.onCompareChanged] is still emitted separately by
+     * the action that initiated the compare.
+     *
+     * @param comparing True while the original should be shown.
+     */
+    fun setComparing(comparing: Boolean) {
+        if (isModalActive && comparing) return
+        statusSlot.setComparing(comparing)
+    }
+
+    /** Shows inline status-slot feedback from the resource string [messageRes]. */
+    fun showFeedback(messageRes: Int) = statusSlot.show(messageRes)
+
+    /** Shows inline status-slot feedback with an already localized [message]. */
+    fun showFeedback(message: CharSequence) = statusSlot.show(message)
+
+    /**
+     * Starts or ends the non-blocking export state.
+     *
+     * While exporting the Export button shows its spinner and rejects duplicate taps, the status
+     * slot shows sticky progress text (never a fabricated percentage), and the central [editLock]
+     * rejects every EditGraph-mutating panel action, canvas edit gesture, Undo/Redo, Done and
+     * repeat export. Browsing, zoom/pan, compare and category/tool/drawer navigation stay enabled.
+     * No full-screen overlay or modal is shown.
+     *
+     * @param exporting True when the bake starts, false when it finishes, fails or is cancelled.
+     */
+    fun setExporting(exporting: Boolean) {
+        if (isExporting == exporting) return
+        isExporting = exporting
+        if (exporting) {
+            editLock.setLocked(true)
+            applyExportVisualState(true)
+            statusSlot.setProgress(R.string.editor_exporting)
+        } else {
+            editLock.setLocked(false)
+            applyExportVisualState(false)
+            statusSlot.clearProgress()
+        }
+    }
+
+    /**
+     * Re-applies the export edit lock to newly created or refreshed drawer controls.
+     *
+     * Called after navigation switches tools while locked, so dynamically rebuilt panel controls
+     * stay disabled until the export ends or fails.
+     */
+    fun refreshEditLockViews() {
+        if (!editLock.isLocked) return
+        lockInteractiveControls(binding.drawerContent)
+        lockInteractiveControls(binding.aspectChipScroll)
+        lockInteractiveControls(binding.baseLookToggle)
+        topBarLockViews().forEach { view ->
+            view.isEnabled = false
+            view.alpha = DISABLED_ALPHA
+        }
+    }
+
+    /** Records one synced photo for the status-slot chip. */
+    fun recordSyncedPhoto() = statusSlot.recordSyncedPhoto()
+
     @SuppressLint("ClickableViewAccessibility")
     private fun bindTopBarChrome() {
-        binding.btnUndo.setOnClickListener { host.onUndoRequested() }
-        binding.btnRedo.setOnClickListener { host.onRedoRequested() }
+        binding.btnUndo.setOnClickListener {
+            if (!isModalActive && !editLock.isLocked) host.onUndoRequested()
+        }
+        binding.btnRedo.setOnClickListener {
+            if (!isModalActive && !editLock.isLocked) host.onRedoRequested()
+        }
         binding.btnCompare.setOnTouchListener { _, event ->
+            if (isModalActive) return@setOnTouchListener true
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> host.onCompareChanged(true)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> host.onCompareChanged(false)
+                MotionEvent.ACTION_DOWN -> {
+                    statusSlot.setComparing(true)
+                    host.onCompareChanged(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    statusSlot.setComparing(false)
+                    host.onCompareChanged(false)
+                }
             }
             false
         }
-        binding.baseLookToggle.onLookSelected = host::onBaseLookSelected
-        binding.btnDone.setOnClickListener { host.onSaveAndFinishRequested() }
-        binding.btnExport.setOnClickListener { host.onExportRequested() }
+        binding.baseLookToggle.onLookSelected = { baseLook ->
+            if (!isModalActive && !editLock.isLocked) host.onBaseLookSelected(baseLook)
+        }
+        binding.btnDone.setOnClickListener {
+            if (!isModalActive && !editLock.isLocked) host.onSaveAndFinishRequested()
+        }
+        binding.btnExport.setOnClickListener {
+            if (!isModalActive && !editLock.isLocked && !isExporting) host.onExportRequested()
+        }
     }
 
     private fun installTopBarTouchTargets() {
@@ -425,6 +666,7 @@ class EditorWorkspaceController(
     private fun bindRail() {
         railItems.forEach { (group, view) ->
             view.setOnClickListener {
+                if (isModalActive) return@setOnClickListener
                 if (selectedGroup == group) {
                     toggleDrawer()
                 } else {
@@ -436,7 +678,9 @@ class EditorWorkspaceController(
     }
 
     private fun bindDrawerCloseControl() {
-        binding.btnDrawerClose.setOnClickListener { closeDrawer() }
+        binding.btnDrawerClose.setOnClickListener {
+            if (!isModalActive) closeDrawer()
+        }
     }
 
     private fun installScrollRestoreObservers() {
@@ -524,7 +768,11 @@ class EditorWorkspaceController(
     }
 
     private fun recomputeLayout() {
-        if (!hasWindowMetrics) return
+        if (released || !hasWindowMetrics) return
+        if (isModalActive) {
+            pendingLayoutWhileModal = true
+            return
+        }
         val computed = EditorWorkspaceLayoutCalculator.calculate(
             windowWidthDp = windowWidthDp,
             windowHeightDp = windowHeightDp,
@@ -538,13 +786,65 @@ class EditorWorkspaceController(
             scrollPositions[selectedGroup to selectedTool] = actual
             pendingScrollY = actual
         }
+        val previousCanvasRect = canvasRectPx
+        val nextCanvasRect = computeCanvasRectPx(computed)
+        val rectChanged = nextCanvasRect != previousCanvasRect
+        // Stage 1: cancel in-flight gestures before any final size is applied.
+        if (rectChanged) {
+            host.onCanvasRectChangeStarted(previousCanvasRect, nextCanvasRect)
+        }
+        // Stage 2: apply the final rail/drawer/canvas sizes once and read the new canvas rect.
         currentLayout = computed
         applyLayoutToViews(computed)
+        canvasRectPx = nextCanvasRect
         host.applyWorkspaceLayout(computed)
-        host.applyCanvasRect(canvasRectPx)
+        if (rectChanged) {
+            // Stage 3: update CanvasTransform and GL viewport/letterbox/preview geometry.
+            val nextTransform = resizeTransform(previousCanvasRect, nextCanvasRect)
+            canvasTransform = nextTransform
+            if (!nextCanvasRect.isEmpty) lastNonEmptyCanvasRect = nextCanvasRect
+            host.applyCanvasRect(nextCanvasRect)
+            host.applyCanvasTransform(nextTransform)
+            // Stage 4: update all four overlays' layout rect, canvasRect, projection and transform.
+            applyCanvasGeometryToOverlays(nextCanvasRect, nextTransform)
+            // Stage 5: request one redraw only after every surface/overlay state is aligned.
+            host.requestCanvasRedraw()
+        }
         if (preserveScroll) {
             binding.drawerContent.requestLayout()
         }
+    }
+
+    private fun computeCanvasRectPx(layout: EditorWorkspaceLayout): CanvasRect {
+        val density = density()
+        fun px(valueDp: Float): Int = Math.round(valueDp * density)
+        val left = px(layout.canvasRect.x)
+        val top = px(layout.canvasRect.y)
+        val width = if (layout.canvasVisible) px(layout.canvasRect.width) else 0
+        val height = px(layout.canvasRect.height)
+        return if (layout.canvasVisible && width > 0) {
+            CanvasRect(left.toFloat(), top.toFloat(), width.toFloat(), height.toFloat())
+        } else {
+            CanvasRect(left.toFloat(), top.toFloat(), 0f, height.toFloat())
+        }
+    }
+
+    private fun resizeTransform(
+        previousCanvasRect: CanvasRect,
+        nextCanvasRect: CanvasRect
+    ): CanvasTransform {
+        if (nextCanvasRect.isEmpty) return canvasTransform
+        val reference = if (previousCanvasRect.isEmpty) {
+            lastNonEmptyCanvasRect
+        } else {
+            previousCanvasRect
+        }
+        if (reference == null || reference.isEmpty) return canvasTransform.clamped()
+        return canvasTransform.resized(
+            oldCanvasRect = reference,
+            newCanvasRect = nextCanvasRect,
+            imageAspect = host.previewImageAspect()
+        )
     }
 
     private fun applyLayoutToViews(layout: EditorWorkspaceLayout) {
@@ -590,23 +890,6 @@ class EditorWorkspaceController(
             px(layout.railRect.width),
             px(layout.railRect.height)
         )
-        val canvasRectPx = if (layout.canvasVisible && canvasWidth > 0) {
-            CanvasRect(
-                x = canvasLeft.toFloat(),
-                y = canvasTop.toFloat(),
-                width = canvasWidth.toFloat(),
-                height = canvasHeight.toFloat()
-            )
-        } else {
-            CanvasRect(
-                x = canvasLeft.toFloat(),
-                y = canvasTop.toFloat(),
-                width = 0f,
-                height = canvasHeight.toFloat()
-            )
-        }
-        this.canvasRectPx = canvasRectPx
-        applyCanvasRectToOverlays(canvasRectPx)
         binding.canvasContainer.visibility =
             if (layout.canvasVisible) View.VISIBLE else View.GONE
         binding.bottomPanel.visibility =
@@ -621,16 +904,98 @@ class EditorWorkspaceController(
     }
 
     /**
-     * Gives all four tool overlays the exact same canvas rectangle as the GL surface container.
+     * Gives all four tool overlays the exact same canvas rectangle and transform as the GL surface.
      *
      * In the single-window drawer state the rectangle has zero width, which disables projection and
      * touch dispatch until the canvas state returns.
      */
-    private fun applyCanvasRectToOverlays(canvasRect: CanvasRect) {
-        binding.cropOverlayView.canvasRect = canvasRect
-        binding.liquifyBrushOverlayView.canvasRect = canvasRect
-        binding.bodyGuideOverlayView.canvasRect = canvasRect
-        binding.inpaintBrushOverlayView.canvasRect = canvasRect
+    private fun applyCanvasGeometryToOverlays(
+        canvasRect: CanvasRect,
+        transform: CanvasTransform
+    ) {
+        binding.cropOverlayView.applyCanvasGeometry(canvasRect, transform)
+        binding.liquifyBrushOverlayView.applyCanvasGeometry(canvasRect, transform)
+        binding.bodyGuideOverlayView.applyCanvasGeometry(canvasRect, transform)
+        binding.inpaintBrushOverlayView.applyCanvasGeometry(canvasRect, transform)
+    }
+
+    private fun applyEditLockState(locked: Boolean) {
+        applyOverlayEditLock(locked)
+        if (locked) {
+            lockTopBarViews()
+            refreshEditLockViews()
+        } else {
+            unlockLockedViews()
+        }
+        host.onEditLockChanged(locked)
+    }
+
+    private fun applyOverlayEditLock(locked: Boolean) {
+        binding.cropOverlayView.editLocked = locked
+        binding.liquifyBrushOverlayView.editLocked = locked
+        binding.bodyGuideOverlayView.editLocked = locked
+        binding.inpaintBrushOverlayView.editLocked = locked
+    }
+
+    private fun applyExportVisualState(exporting: Boolean) {
+        val icon = if (exporting) {
+            null
+        } else {
+            ContextCompat.getDrawable(binding.btnExport.context, R.drawable.ic_editor_export_24)
+        }
+        binding.btnExport.setImageDrawable(icon)
+        binding.btnExportSpinner.visibility = if (exporting) View.VISIBLE else View.GONE
+        binding.btnExport.isEnabled = !exporting
+    }
+
+    private fun topBarLockViews(): List<View> = listOf(
+        binding.btnUndo,
+        binding.btnRedo,
+        binding.btnDone,
+        binding.btnExport,
+        binding.baseLookToggle
+    )
+
+    private fun lockTopBarViews() {
+        topBarLockViews().forEach { view ->
+            if (!lockedTopBarViews.containsKey(view)) {
+                lockedTopBarViews[view] = view.isEnabled to view.alpha
+            }
+            view.isEnabled = false
+            view.alpha = DISABLED_ALPHA
+        }
+        lockInteractiveControls(binding.baseLookToggle)
+    }
+
+    private fun lockInteractiveControls(root: View) {
+        if (isLockableControl(root)) {
+            if (!lockedControls.containsKey(root)) lockedControls[root] = root.isEnabled
+            root.isEnabled = false
+        }
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                lockInteractiveControls(root.getChildAt(index))
+            }
+        }
+    }
+
+    private fun isLockableControl(view: View): Boolean {
+        when (view) {
+            is DialSeekBar, is SeekBar, is CompoundButton, is EditText,
+            is CurveCanvasView -> return true
+        }
+        if (view is ViewGroup) return false
+        return view.isClickable || view.isLongClickable
+    }
+
+    private fun unlockLockedViews() {
+        lockedControls.forEach { (view, enabled) -> view.isEnabled = enabled }
+        lockedControls.clear()
+        lockedTopBarViews.forEach { (view, state) ->
+            view.isEnabled = state.first
+            view.alpha = state.second
+        }
+        lockedTopBarViews.clear()
     }
 
     private fun density(): Float =
@@ -660,5 +1025,43 @@ class EditorWorkspaceController(
         }
     }
 
+    private fun handleModalWillShow(kind: EditorModalKind, trigger: View?) {
+        if (released) return
+        // Same safe cancellation semantics as second-finger preemption / resize: handles stop at
+        // their last applied value, uncommitted liquify/inpaint strokes roll back, and a held
+        // compare restores After without touching EditGraph, undo, drawer, selection or scroll.
+        binding.cropOverlayView.cancelActiveGesture()
+        binding.liquifyBrushOverlayView.cancelActiveGesture()
+        binding.bodyGuideOverlayView.cancelActiveGesture()
+        binding.inpaintBrushOverlayView.cancelActiveGesture()
+        statusSlot.setComparing(false)
+        host.onCompareChanged(false)
+        binding.root.findFocus()?.clearFocus()
+        binding.editorModalScrim.visibility = View.VISIBLE
+        binding.editorModalScrim.requestFocus()
+    }
+
+    private fun handleModalDismissed(kind: EditorModalKind, trigger: View?) {
+        if (released) return
+        binding.editorModalScrim.visibility = View.GONE
+        val anchor = EditorModalFocusAnchors.resolve(binding, trigger)
+        if (anchor != null && anchor !== binding.root) {
+            EditorModalFocusAnchors.focusAnchor(binding, anchor)
+            // A real dialog window can still own window focus while its dismissal is pending;
+            // retry after that turn unless a new modal or activity destruction took over.
+            pendingFocusAnchor = anchor
+            binding.root.removeCallbacks(focusRestoreRunnable)
+            binding.root.post(focusRestoreRunnable)
+        }
+        if (pendingLayoutWhileModal) {
+            pendingLayoutWhileModal = false
+            recomputeLayout()
+        }
+    }
+
     private fun dpToPx(valueDp: Float): Int = Math.round(valueDp * density())
+
+    private companion object {
+        private const val DISABLED_ALPHA = 0.4f
+    }
 }

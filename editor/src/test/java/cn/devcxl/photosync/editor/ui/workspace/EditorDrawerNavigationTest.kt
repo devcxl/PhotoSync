@@ -24,6 +24,7 @@ import androidx.lifecycle.LifecycleRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -41,11 +42,13 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
+import cn.devcxl.photosync.editor.domain.RawDenoiseOps
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
+import cn.devcxl.photosync.editor.ui.EditorTestWindow
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
@@ -471,10 +474,14 @@ class EditorDrawerNavigationTest {
         layout(800f, 360f)
         assertEquals(0, binding.drawerScroll.scrollY)
 
+        undo.resetTo(EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 70)))
+        panel.refresh()
+        layout(800f, 360f)
         binding.rawDenoisePanel.rawDenoiseIsoManualChip.performClick()
         panel.refresh()
         layout(800f, 360f)
-        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSpinner.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
 
         controller.selectTool(EditorTool.AI_SUBJECT)
         layout(800f, 360f)
@@ -485,7 +492,8 @@ class EditorDrawerNavigationTest {
         controller.selectTool(EditorTool.AI_RAW_DENOISE)
         layout(800f, 360f)
         ShadowLooper.idleMainLooper()
-        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSpinner.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
         val rawStateAfter = panel.subSelections.get(
             EditorPanelKey(EditorGroup.AI, EditorTool.AI_RAW_DENOISE)
         )
@@ -625,6 +633,82 @@ class EditorDrawerNavigationTest {
         assertTrue(scroll.scrollX > 0)
         assertTrue(selectedChip!!.left >= scroll.scrollX)
         assertTrue(selectedChip.right <= scroll.scrollX + viewport)
+    }
+
+    @Test
+    fun shouldKeepEditGraphUndoDrawerSelectionAndScroll_whenModalOpensAndCloses() {
+        modifyGraph { it.copy(tone = it.tone.copy(exposure = 0.5f)) }
+        val graphBefore = undo.currentGraph
+        val depthBefore = undo.undoDepth
+        controller.selectCategory(EditorGroup.COLOR)
+        controller.selectTool(EditorTool.HSL)
+        controller.setDrawerExpanded(true)
+        layout(800f, 360f)
+        binding.drawerScroll.scrollTo(0, 60)
+        val scrollBefore = binding.drawerScroll.scrollY
+        workspaceHost.drawerEvents.clear()
+
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.PresetNameInput(
+                    titleRes = R.string.editor_preset_save_title,
+                    initialName = null,
+                    onConfirm = {}
+                )
+            )
+        )
+
+        assertTrue(controller.isModalActive)
+        assertEquals(graphBefore, undo.currentGraph)
+        assertEquals(depthBefore, undo.undoDepth)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.HSL, controller.selectedTool)
+        assertTrue(controller.isDrawerExpanded)
+        assertEquals(scrollBefore, binding.drawerScroll.scrollY)
+        assertTrue(workspaceHost.drawerEvents.isEmpty())
+
+        assertTrue(controller.handleBackPressed())
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertEquals(graphBefore, undo.currentGraph)
+        assertEquals(depthBefore, undo.undoDepth)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.HSL, controller.selectedTool)
+        assertTrue(controller.isDrawerExpanded)
+        assertEquals(scrollBefore, binding.drawerScroll.scrollY)
+    }
+
+    @Test
+    fun shouldExposeClickedRotateAndAspectControlsAsVisibleGeometryModalAnchors() {
+        val window = EditorTestWindow()
+        window.attach(binding.root)
+        try {
+            val widthPx = Math.round(800f * density)
+            val heightPx = Math.round(360f * density)
+            binding.root.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+            )
+            binding.root.layout(0, 0, widthPx, heightPx)
+            controller.setDrawerExpanded(true)
+            controller.selectCategory(EditorGroup.GEOMETRY)
+            controller.selectTool(EditorTool.ROTATE90)
+            layout(800f, 360f)
+
+            val rotate = binding.rotateFlipPanel.btnRotateCw
+            assertTrue(rotate.performClick())
+            assertSame(rotate, panel.geometryModalAnchor())
+
+            controller.selectTool(EditorTool.CROP)
+            layout(800f, 360f)
+            val aspectChip = binding.aspectChipContainer.getChildAt(1)
+            assertNotNull(aspectChip)
+            assertTrue(aspectChip.performClick())
+            assertSame(aspectChip, panel.geometryModalAnchor())
+        } finally {
+            window.close()
+        }
     }
 
     @Test
@@ -777,7 +861,8 @@ class EditorDrawerNavigationTest {
         val presetState = panel.subSelections.get(
             EditorPanelKey(EditorGroup.PRESET, EditorTool.PRESET)
         )
-        assertEquals(presetKeyBefore, presetState.presetActionRow)
+        assertEquals(null, presetState.presetActionRow)
+        assertEquals(null, presetState.presetConfirmState)
 
         controller.selectCategory(EditorGroup.AI)
         controller.selectTool(EditorTool.AI_SKY)

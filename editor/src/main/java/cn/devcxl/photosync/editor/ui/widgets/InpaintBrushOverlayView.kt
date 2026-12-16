@@ -57,6 +57,17 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     /** Stroke, bbox and gesture callbacks. */
     var listener: Listener? = null
 
+    /**
+     * While true, an in-flight stroke is discarded and touches fall through to the canvas browse
+     * overlay underneath so zoom/pan and compare stay available.
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureState()
+        }
+
     /** Width/height ratio of the image the GL preview renders. */
     var frameAspect: Float = 1.0f
         set(value) {
@@ -146,9 +157,33 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
      */
     private fun updateCanvasRect(rect: CanvasRect) {
         if (_canvasRect == rect) return
-        touchSequenceValid = false
-        onGestureCancelled()
+        cancelGestureState()
         _canvasRect = rect
+        refreshProjection()
+    }
+
+    /**
+     * Discards the in-flight stroke/pinch sequence while keeping every committed stroke, brush mode,
+     * radius and quality state. Old touch events are ignored until a fresh ACTION_DOWN.
+     */
+    fun cancelActiveGesture() {
+        cancelGestureState()
+    }
+
+    /**
+     * Applies a new canvas rectangle and transform together, cancelling any in-flight gesture when
+     * the rectangle actually changed.
+     *
+     * @param canvasRect New canvas rectangle in parent/window pixels.
+     * @param transform Canvas zoom/pan transform for the new rectangle.
+     */
+    fun applyCanvasGeometry(canvasRect: CanvasRect, transform: CanvasTransform) {
+        canvasRectAssigned = true
+        if (_canvasRect != canvasRect) {
+            cancelGestureState()
+            _canvasRect = canvasRect
+        }
+        canvasTransform = transform
         refreshProjection()
     }
 
@@ -170,10 +205,15 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (editLocked) {
+            if (touchSequenceValid || pinchTracker.isActive || activePoints != null) {
+                cancelGestureState()
+            }
+            return false
+        }
         if (canvasRect.isEmpty) {
-            if (touchSequenceValid) {
-                touchSequenceValid = false
-                onGestureCancelled()
+            if (touchSequenceValid || pinchTracker.isActive || activePoints != null) {
+                cancelGestureState()
             }
             return false
         }
@@ -308,11 +348,18 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     }
 
     private fun onGestureCancelled(): Boolean {
+        cancelGestureState()
+        return true
+    }
+
+    private fun cancelGestureState() {
+        touchSequenceValid = false
         abortActiveStroke()
         pinchTracker.reset()
         brushCentre = null
+        lastSampleX = 0.0f
+        lastSampleY = 0.0f
         invalidate()
-        return true
     }
 
     private fun commitActiveStroke() {

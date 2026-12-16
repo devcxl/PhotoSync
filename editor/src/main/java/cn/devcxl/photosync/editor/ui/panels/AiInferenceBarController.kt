@@ -296,5 +296,31 @@ internal class AiInferenceBarController(
         host.setFailed(false)
     }
 
+    /** True when [token] still identifies the visible, non-failed run. */
+    fun isCurrent(token: Long): Boolean = synchronized(lock) {
+        accepts(token) && isVisible && !isFailed
+    }
+
+    /** Moves progress only while [token] owns the visible run. */
+    fun updateProgressIfCurrent(token: Long, percent: Int): Boolean = synchronized(lock) {
+        if (!isCurrent(token)) return false
+        updateProgress(token, percent)
+        true
+    }
+
+    /** Replaces the label only while [token] owns the visible run. */
+    fun updateLabelIfCurrent(token: Long, label: CharSequence): Boolean = synchronized(lock) {
+        if (!isCurrent(token)) return false
+        updateLabel(token, label)
+        true
+    }
+
+    /** Hides the bar only while [token] still owns the visible run. */
+    fun dismissIfCurrent(token: Long): Boolean = synchronized(lock) {
+        if (!accepts(token) || !isVisible || isFailed) return false
+        closeVisible()
+        true
+    }
+
     private fun clamp(percent: Int): Int = percent.coerceIn(0, 100)
 }

@@ -169,7 +169,10 @@ interface SubjectSegmenter {
     /**
      * Segments [image] with the verified [modelFile].
      *
+     * Implementations suspend while waiting for model access so callers can cancel without
+     * blocking a dispatcher thread or running inference after cancellation.
+     *
      * @return A mask in upright pre-crop source space, or a failure carrying the recoverable reason.
      */
-    fun segment(image: SubjectImage, modelFile: File): Result<SubjectMask>
+    suspend fun segment(image: SubjectImage, modelFile: File): Result<SubjectMask>
 }

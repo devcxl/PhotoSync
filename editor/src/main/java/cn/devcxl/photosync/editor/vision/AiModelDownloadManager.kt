@@ -11,6 +11,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 
+import kotlinx.coroutines.CompletableDeferred
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +79,7 @@ internal class SimulatedProcessCrashException : Error("Simulated process crash")
  *
  * Blocking work runs on [ioDispatcher]; the class itself has no Android dependency.
  */
-class AiModelDownloadManager(
+open class AiModelDownloadManager(
     private val modelsRootDir: File,
     private val http: ModelHttpSource = HttpUrlConnectionSource(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -86,6 +88,30 @@ class AiModelDownloadManager(
 ) {
 
     private val probes = AiModelProbeStore(modelsRootDir)
+    private class ActiveTransfer(val cancellation: AiModelDownloadCancellation?) {
+        val done = CompletableDeferred<Unit>()
+    }
+    private fun transferKey(spec: AiModelSpec): String = aiModelFoldCase(modelDir(spec).let {
+        try { it.canonicalPath } catch (_: Exception) { it.absoluteFile.normalize().path }
+    })
+    private fun registerActive(spec: AiModelSpec, transfer: ActiveTransfer) {
+        activeTransfers.computeIfAbsent(transferKey(spec)) { java.util.concurrent.CopyOnWriteArrayList() }.add(transfer)
+    }
+    private fun unregisterActive(spec: AiModelSpec, transfer: ActiveTransfer) {
+        val list = activeTransfers[transferKey(spec)] ?: return
+        list.remove(transfer)
+        if (list.isEmpty()) activeTransfers.remove(transferKey(spec), list)
+        transfer.done.complete(Unit)
+    }
+    private suspend fun awaitCancelledActive(spec: AiModelSpec) {
+        while (true) {
+            val pending = activeTransfers[transferKey(spec)]
+                ?.filter { it.cancellation?.isCancelled == true }
+                ?: emptyList()
+            if (pending.isEmpty()) return
+            pending.forEach { it.done.await() }
+        }
+    }
 
     /**
      * Serializes file transactions of one model (verification, promotion, rollback, cleanup and
@@ -136,13 +162,13 @@ class AiModelDownloadManager(
     internal var backupStageHook: ((AiModelBackupStage) -> Unit)? = null
 
     /** The per-model directory under `<modelsRoot>/<model-id>/`. */
-    fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
+    open fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
 
     /** The final verified model path, whether or not it exists yet. */
-    fun modelFile(spec: AiModelSpec): File = File(modelDir(spec), spec.fileName)
+    open fun modelFile(spec: AiModelSpec): File = File(modelDir(spec), spec.fileName)
 
     /** The shared resumable partial download path; never promoted directly. */
-    fun partFile(spec: AiModelSpec): File = File(modelDir(spec), spec.partFileName)
+    open fun partFile(spec: AiModelSpec): File = File(modelDir(spec), spec.partFileName)
 
     /**
      * Cheap installed check used by the settings list: the final file exists with the pinned size.
@@ -150,7 +176,7 @@ class AiModelDownloadManager(
      * The SHA-256 is not recomputed here because that would hash tens of megabytes on every list
      * refresh; [download] verifies it before reusing a file.
      */
-    fun isInstalled(spec: AiModelSpec): Boolean {
+    open fun isInstalled(spec: AiModelSpec): Boolean {
         if (!spec.hasPinnedArtifact) return false
         val state = AiModelPathInspector.inspect(modelFile(spec))
         return state is AiModelPathState.Present &&
@@ -159,7 +185,7 @@ class AiModelDownloadManager(
     }
 
     /** The last real probe recorded for [spec], or a "not probed" result. */
-    fun lastProbeResult(spec: AiModelSpec): AiModelProbeResult {
+    open fun lastProbeResult(spec: AiModelSpec): AiModelProbeResult {
         val recovery = probes.readRecovery(spec)
         if (recovery.isFailure) return NOT_PROBED_RESULT
         val pending = recovery.getOrNull() ?: return probes.read(spec)
@@ -209,7 +235,26 @@ class AiModelDownloadManager(
      *   cancelled or superseded caller cannot replace the installed model or persist a result.
      * @return The verified model file, or a failure carrying [AiModelInstallException].
      */
-    suspend fun download(
+    open suspend fun download(
+        spec: AiModelSpec,
+        onProgress: (Float) -> Unit = {},
+        forceRedownload: Boolean = false,
+        cancellation: AiModelDownloadCancellation? = null
+    ): Result<File> {
+        val guard = DOWNLOAD_GUARD.get()
+        return downloadLocked(
+            spec,
+            onProgress,
+            forceRedownload,
+            cancellation,
+            guard?.first ?: { true },
+            guard?.second,
+            guard?.third ?: { guard?.first?.invoke() ?: true }
+        )
+    }
+
+
+    internal suspend fun downloadWithRunState(
         spec: AiModelSpec,
         onProgress: (Float) -> Unit = {},
         forceRedownload: Boolean = false,
@@ -217,6 +262,23 @@ class AiModelDownloadManager(
         isRunCurrent: () -> Boolean = { true },
         runStateLock: Any? = null,
         commitRunIfCurrent: () -> Boolean = { isRunCurrent() }
+    ): Result<File> {
+        DOWNLOAD_GUARD.set(Triple(isRunCurrent, runStateLock, commitRunIfCurrent))
+        return try {
+            download(spec, onProgress, forceRedownload, cancellation)
+        } finally {
+            DOWNLOAD_GUARD.remove()
+        }
+    }
+
+    private suspend fun downloadLocked(
+        spec: AiModelSpec,
+        onProgress: (Float) -> Unit,
+        forceRedownload: Boolean,
+        cancellation: AiModelDownloadCancellation?,
+        isRunCurrent: () -> Boolean,
+        runStateLock: Any?,
+        commitRunIfCurrent: () -> Boolean
     ): Result<File> = withContext(ioDispatcher) {
         val coroutineContext = currentCoroutineContext()
         val checkActive: () -> Unit = { coroutineContext.ensureActive() }
@@ -322,6 +384,9 @@ class AiModelDownloadManager(
                 }
             }
         }
+        awaitCancelledActive(spec)
+        val activeTransfer = ActiveTransfer(cancellation)
+        registerActive(spec, activeTransfer)
         try {
             seedDownloadStagingFromPart(spec, staging, isRunCurrent, cancellation)
             val failures = mutableListOf<AiModelFailureReason>()
@@ -372,7 +437,7 @@ class AiModelDownloadManager(
                             }
                         }
                     }
-                    TransferOutcome.CANCELLED -> {
+                    TransferOutcome.CANCELLED, TransferOutcome.CANCELLED_BEFORE_BODY -> {
                         withModelFileLock(spec) {
                             publishOrDiscardStagingLocked(
                                   spec = spec,
@@ -380,6 +445,15 @@ class AiModelDownloadManager(
                                 currentRun = isRunCurrent(),
                                 verified = false
                             )
+                            if (outcome == TransferOutcome.CANCELLED_BEFORE_BODY &&
+                                isRunCurrent() && commitRunIfCurrent()
+                            ) {
+                                probes.record(
+                                    spec,
+                                    AiModelProbeOutcome.CANCELLED,
+                                    AiModelFailureReason.TRANSPORT
+                                )
+                            }
                         }
                         return@withContext installFailure(AiModelFailureReason.TRANSPORT)
                     }
@@ -435,6 +509,7 @@ class AiModelDownloadManager(
             // The staged bytes are published as the resumable .part in finally; no probe is recorded.
             throw e
         } finally {
+            unregisterActive(spec, activeTransfer)
             // Any non-committed exit keeps received bytes resumable through the shared .part and
             // removes this transaction's unique staging path.
             if (AiModelPathInspector.inspect(staging) != AiModelPathState.Missing) {
@@ -463,15 +538,46 @@ class AiModelDownloadManager(
      * @param isRunCurrent Guard re-checked around verification, promotion and probe recording.
      * @return The verified model file, or a failure carrying [AiModelInstallException].
      */
-    suspend fun importLocal(
+    open suspend fun importLocal(
+        spec: AiModelSpec,
+        input: InputStream,
+        onProgress: (Float) -> Unit = {}
+    ): Result<File> {
+        return importLocalAny(listOf(spec), input, onProgress)
+    }
+
+    internal suspend fun importLocalWithRunState(
         spec: AiModelSpec,
         input: InputStream,
         onProgress: (Float) -> Unit = {},
         isRunCurrent: () -> Boolean = { true },
         runStateLock: Any? = null,
         commitRunIfCurrent: () -> Boolean = { isRunCurrent() }
-    ): Result<File> =
-        importLocalAny(listOf(spec), input, onProgress, isRunCurrent, runStateLock, commitRunIfCurrent)
+    ): Result<File> {
+        IMPORT_GUARD.set(Triple(isRunCurrent, runStateLock, commitRunIfCurrent))
+        return try {
+            importLocal(spec, input, onProgress)
+        } finally {
+            IMPORT_GUARD.remove()
+        }
+    }
+
+    internal suspend fun importLocalAnyWithRunState(
+        candidates: List<AiModelSpec>,
+        input: InputStream,
+        onProgress: (Float) -> Unit = {},
+        isRunCurrent: () -> Boolean = { true },
+        runStateLock: Any? = null,
+        commitRunIfCurrent: () -> Boolean = { isRunCurrent() }
+    ): Result<File> {
+        IMPORT_GUARD.set(Triple(isRunCurrent, runStateLock, commitRunIfCurrent))
+        return try {
+            importLocalAny(candidates, input, onProgress)
+        } finally {
+            IMPORT_GUARD.remove()
+        }
+    }
+
 
     /**
      * Imports one file that may match any of [candidates] (preferred order).
@@ -480,13 +586,30 @@ class AiModelDownloadManager(
      * generator file: the stream is staged once, then matched against the pinned length and SHA-256
      * of every supported entry. The first matching candidate wins.
      */
-    suspend fun importLocalAny(
+    open suspend fun importLocalAny(
         candidates: List<AiModelSpec>,
         input: InputStream,
-        onProgress: (Float) -> Unit = {},
-        isRunCurrent: () -> Boolean = { true },
-        runStateLock: Any? = null,
-        commitRunIfCurrent: () -> Boolean = { isRunCurrent() }
+        onProgress: (Float) -> Unit = {}
+    ): Result<File> {
+        val guard = IMPORT_GUARD.get()
+        return importLocalAnyLocked(
+            candidates,
+            input,
+            onProgress,
+            guard?.first ?: { true },
+            guard?.second,
+            guard?.third ?: { guard?.first?.invoke() ?: true }
+        )
+    }
+
+
+    private suspend fun importLocalAnyLocked(
+        candidates: List<AiModelSpec>,
+        input: InputStream,
+        onProgress: (Float) -> Unit,
+        isRunCurrent: () -> Boolean,
+        runStateLock: Any?,
+        commitRunIfCurrent: () -> Boolean
     ): Result<File> = withContext(ioDispatcher) {
         val coroutineContext = currentCoroutineContext()
         val checkActive: () -> Unit = { coroutineContext.ensureActive() }
@@ -607,7 +730,7 @@ class AiModelDownloadManager(
      *
      * @return `true` when the directory is gone afterwards.
      */
-    fun delete(spec: AiModelSpec): Boolean = withModelFileLock(spec) {
+    open fun delete(spec: AiModelSpec): Boolean = withModelFileLock(spec) {
         deleteModelTree(spec, modelDir(spec)).succeeded
     }
 
@@ -658,7 +781,12 @@ class AiModelDownloadManager(
                 }
             }
             val start = if (canResume) resumeFrom else 0L
+            currentCoroutineContext().ensureActive()
+            if (cancellation?.isCancelled == true) return TransferOutcome.CANCELLED
             response = http.open(url, start)
+            // A blocked open may return long after cancellation; never touch staging/body for it.
+            currentCoroutineContext().ensureActive()
+            if (cancellation?.isCancelled == true) return TransferOutcome.CANCELLED_BEFORE_BODY
             classifyHttpStatus(response.statusCode)?.let { return TransferOutcome.Failed(it) }
             val append = start > 0L && response.statusCode == HTTP_PARTIAL_CONTENT
             if (!append) {
@@ -2072,6 +2200,8 @@ class AiModelDownloadManager(
 
         data object CANCELLED : TransferOutcome
 
+        data object CANCELLED_BEFORE_BODY : TransferOutcome
+
         data class Failed(val reason: AiModelFailureReason) : TransferOutcome
     }
 
@@ -2083,6 +2213,9 @@ class AiModelDownloadManager(
         private const val RECOVERY_FILE_NAME = ".recovery.properties"
         private const val RECOVERY_QUARANTINE_PREFIX = ".recovery.quarantine-"
         private val MODEL_FILE_LOCKS = ConcurrentHashMap<String, ReentrantLock>()
+        private val activeTransfers = ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<ActiveTransfer>>()
+        private val DOWNLOAD_GUARD = ThreadLocal<Triple<() -> Boolean, Any?, () -> Boolean>?>()
+        private val IMPORT_GUARD = ThreadLocal<Triple<() -> Boolean, Any?, () -> Boolean>?>()
         private val NOT_PROBED_RESULT = AiModelProbeResult(
             outcome = AiModelProbeOutcome.NOT_PROBED,
             failureReason = null,

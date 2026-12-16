@@ -2,8 +2,8 @@ package cn.devcxl.photosync.editor.ui.panels
 
 import android.content.Context
 import android.view.View
-import android.widget.ArrayAdapter
 import android.widget.SeekBar
+import android.widget.TextView
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.EditorRawDenoisePanelBinding
@@ -12,12 +12,17 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.RawDenoiseOps
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
+
 /**
  * Tier-1 binder of `AI -> RAW 降噪`.
  *
  * The panel owns three controls that share [EditParameterKey.AI_RAW_DENOISE]: the enable switch, the
  * `0..100` strength slider and the automatic/manual ISO choice. Strength ticks only write the graph
  * — the coordinator re-blends the cached guarded frame, so dragging never restarts an inference.
+ *
+ * The manual ISO options are an inline expandable row inside the drawer instead of a popup chooser:
+ * selecting an ISO commits immediately to the graph, the expanded list stays within the drawer and
+ * every interaction refuses to mutate the graph while [isEditLocked] reports an export lock.
  *
  * The view is disabled with `alpha = 0.4` on a JPEG source; a `rawDenoise` group pasted from another
  * photo stays in the graph but the renderer treats it as a no-op, so the panel merely explains why
@@ -28,7 +33,8 @@ internal class RawDenoisePanelBinder(
     private val binding: EditorRawDenoisePanelBinding,
     private val undoController: EditorUndoController,
     private val host: Host,
-    private val defaultStrength: () -> Int
+    private val defaultStrength: () -> Int,
+    private val isEditLocked: () -> Boolean = { false }
 ) {
 
     /** Everything the panel needs from the editor host. */
@@ -56,52 +62,35 @@ internal class RawDenoisePanelBinder(
     /** Snapshot of the RAW-denoiser ISO mode and selector expansion state. */
     data class IsoSubSelection(val manual: Boolean, val expanded: Boolean)
 
-    private val isoChoices: List<Int> = COMMON_ISO_VALUES
-
-    /** The adapter's initial selection and programmatic selections must never write the graph. */
-    private var suppressSpinnerCallback = true
-    private var released = false
+    private val density = context.resources.displayMetrics.density
+    private val isoChips = mutableListOf<TextView>()
     private var isoSelectorExpanded = false
+    private var lastManual: Boolean? = null
+    private var isManualMode = false
+    private var released = false
 
     /** Returns the current ISO mode and expansion state for session memory. */
     fun captureSubSelection(): IsoSubSelection = IsoSubSelection(
-        manual = binding.rawDenoiseIsoSpinner.visibility == View.VISIBLE,
-        expanded = isoSelectorExpanded
+        manual = isManualMode,
+        expanded = isManualMode && isoSelectorExpanded
     )
 
     /** Restores the expansion flag; the manual/auto mode itself remains graph-backed. */
     fun restoreSubSelection(state: IsoSubSelection) {
-        isoSelectorExpanded = state.expanded
+        lastManual = state.manual
+        isManualMode = state.manual
+        isoSelectorExpanded = state.manual && state.expanded
     }
 
     init {
-        val adapter = ArrayAdapter(
-            context,
-            android.R.layout.simple_spinner_item,
-            isoChoices.map { context.getString(R.string.editor_raw_denoise_iso_value, it) }
-        )
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        binding.rawDenoiseIsoSpinner.adapter = adapter
-        binding.rawDenoiseIsoSpinner.onItemSelectedListener =
-            object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(
-                    parent: android.widget.AdapterView<*>?,
-                    view: View?,
-                    position: Int,
-                    id: Long
-                ) {
-                    if (suppressSpinnerCallback || !binding.rawDenoiseIsoSpinner.isShown) return
-                    if (!host.isLinearRawSource()) return
-                    val iso = isoChoices.getOrNull(position) ?: return
-                    val current = undoController.currentGraph.rawDenoise
-                    if (current.isoOverride == iso) return
-                    commit { graph ->
-                        graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso))
-                    }
-                }
-
-                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
-            }
+        buildIsoOptions()
+        binding.rawDenoiseIsoSelectorRow.setOnClickListener {
+            if (!canEditRawGraph()) return@setOnClickListener
+            val raw = undoController.currentGraph.rawDenoise
+            if (raw.isoOverride == null) return@setOnClickListener
+            isoSelectorExpanded = !isoSelectorExpanded
+            renderIsoSelector(raw)
+        }
         binding.rawDenoiseSwitch.setOnClickListener { onSwitchToggled() }
         binding.rawDenoiseStrengthSeekBar.setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
@@ -112,6 +101,12 @@ internal class RawDenoisePanelBinder(
                     )
                     binding.rawDenoiseStrengthValue.text = percentText(strength)
                     if (!fromUser) return
+                    if (!canEditRawGraph()) {
+                        val current = undoController.currentGraph.rawDenoise.strength
+                        binding.rawDenoiseStrengthSeekBar.progress = current / STRENGTH_STEP
+                        binding.rawDenoiseStrengthValue.text = percentText(current)
+                        return
+                    }
                     val updated = undoController.onParameterDrag(
                         undoController.currentGraph.copy(
                             rawDenoise = undoController.currentGraph.rawDenoise.copy(strength = strength)
@@ -124,21 +119,34 @@ internal class RawDenoisePanelBinder(
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
 
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (!canEditRawGraph()) return
                     undoController.onParameterRelease()
                     host.onRawDenoiseCommitted(undoController.currentGraph, EditParameterKey.AI_RAW_DENOISE)
                 }
             }
         )
         binding.rawDenoiseIsoAutoChip.setOnClickListener {
-            if (undoController.currentGraph.rawDenoise.isoOverride == null) {
+            if (!canEditRawGraph()) return@setOnClickListener
+            val raw = undoController.currentGraph.rawDenoise
+            if (raw.isoOverride == null) return@setOnClickListener
+            if (commit({ graph ->
+                    graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = null))
+                })
+            ) {
+                isoSelectorExpanded = false
+                refresh(undoController.currentGraph)
+            }
+        }
+        binding.rawDenoiseIsoManualChip.setOnClickListener {
+            if (!canEditRawGraph()) return@setOnClickListener
+            val raw = undoController.currentGraph.rawDenoise
+            if (raw.isoOverride != null) {
+                isoSelectorExpanded = true
+                renderIsoSelector(raw)
                 return@setOnClickListener
             }
-            commit { graph -> graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = null)) }
+            enableManualIso()
         }
-        binding.rawDenoiseIsoManualChip.setOnClickListener { enableManualIso() }
-        // The adapter's first selection arrives during inflation; release the guard only after it
-        // had a chance to run, so a restored manual ISO is never overwritten by the default row.
-        binding.rawDenoiseIsoSpinner.post { suppressSpinnerCallback = false }
     }
 
     /** Repaints from [graph] and the current source/install facts. */
@@ -146,15 +154,19 @@ internal class RawDenoisePanelBinder(
         if (released) return
         val linear = host.isLinearRawSource()
         val enabled = graph.rawDenoise.enabled
+        val locked = isEditLocked()
         val ops = graph.rawDenoise
         binding.rawDenoiseSwitch.isChecked = enabled
-        binding.rawDenoiseSwitch.isEnabled = linear
-        binding.rawDenoiseStrengthSeekBar.isEnabled = linear && enabled
+        binding.rawDenoiseSwitch.isEnabled = linear && !locked
+        binding.rawDenoiseStrengthSeekBar.isEnabled = linear && enabled && !locked
         binding.rawDenoiseStrengthSeekBar.progress = ops.strength / STRENGTH_STEP
         binding.rawDenoiseStrengthValue.text = percentText(ops.strength)
-        binding.rawDenoiseIsoAutoChip.isEnabled = linear && enabled
-        binding.rawDenoiseIsoManualChip.isEnabled = linear && enabled
+        binding.rawDenoiseIsoAutoChip.isEnabled = linear && enabled && !locked
+        binding.rawDenoiseIsoManualChip.isEnabled = linear && enabled && !locked
         val manual = ops.isoOverride != null
+        if (lastManual != manual) isoSelectorExpanded = manual
+        lastManual = manual
+        isManualMode = manual
         binding.rawDenoiseIsoAutoChip.alpha = if (!manual) 1.0f else 0.6f
         binding.rawDenoiseIsoManualChip.alpha = if (manual) 1.0f else 0.6f
         val effective = host.effectiveIso()?.toInt()
@@ -163,10 +175,7 @@ internal class RawDenoisePanelBinder(
         } else {
             context.getString(R.string.editor_raw_denoise_iso_auto)
         }
-        isoSelectorExpanded = manual
-        binding.rawDenoiseIsoSpinner.visibility = if (manual) View.VISIBLE else View.GONE
-        binding.rawDenoiseIsoSpinner.isEnabled = linear && enabled
-        if (manual) selectSpinnerIso(ops.isoOverride ?: DEFAULT_MANUAL_ISO)
+        renderIsoSelector(ops)
         binding.rawDenoiseModelStatus.text = modelStatusText()
         binding.rawDenoiseRawOnlyHint.visibility = if (linear) View.GONE else View.VISIBLE
         binding.root.isEnabled = linear
@@ -184,14 +193,92 @@ internal class RawDenoisePanelBinder(
         released = true
     }
 
+    private fun buildIsoOptions() {
+        COMMON_ISO_VALUES.forEach { iso ->
+            val label = context.getString(R.string.editor_raw_denoise_iso_value, iso)
+            val chip = PanelChipFactory.createWithText(
+                context = context,
+                label = label,
+                heightPx = (ISO_OPTION_HEIGHT_DP * density).toInt(),
+                textSizeSp = 11.0f,
+                paddingPx = (ISO_OPTION_PADDING_DP * density).toInt()
+            )
+            chip.tag = iso
+            chip.contentDescription = label
+            chip.setOnClickListener { onIsoOptionSelected(iso) }
+            isoChips += chip
+            binding.rawDenoiseIsoOptionRow.addView(chip)
+        }
+    }
+
+    private fun onIsoOptionSelected(iso: Int) {
+        if (!canEditRawGraph()) return
+        val current = undoController.currentGraph.rawDenoise
+        if (current.isoOverride == null) return
+        if (current.isoOverride == iso) {
+            isoSelectorExpanded = false
+            renderIsoSelector(current)
+            return
+        }
+        if (commit({ graph ->
+                graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso))
+            })
+        ) {
+            isoSelectorExpanded = false
+            refresh(undoController.currentGraph)
+        }
+    }
+
+    private fun renderIsoSelector(ops: RawDenoiseOps) {
+        val linear = host.isLinearRawSource()
+        val canEdit = linear && ops.enabled && !isEditLocked()
+        val manual = ops.isoOverride != null
+        val current = ops.isoOverride
+        val selector = binding.rawDenoiseIsoSelectorRow
+        selector.visibility = if (manual) View.VISIBLE else View.GONE
+        selector.isEnabled = canEdit
+        selector.alpha = if (canEdit) 1.0f else 0.5f
+        if (manual) {
+            val iso = current ?: DEFAULT_MANUAL_ISO
+            selector.text = context.getString(
+                if (isoSelectorExpanded) {
+                    R.string.editor_raw_denoise_iso_row_expanded
+                } else {
+                    R.string.editor_raw_denoise_iso_row_collapsed
+                },
+                iso
+            )
+            selector.contentDescription = context.getString(
+                R.string.editor_raw_denoise_iso_row_description,
+                iso
+            )
+        }
+        val showOptions = manual && isoSelectorExpanded
+        val optionScroll = binding.rawDenoiseIsoOptionScroll
+        optionScroll.visibility = if (showOptions) View.VISIBLE else View.GONE
+        optionScroll.isEnabled = canEdit
+        isoChips.forEach { chip ->
+            val iso = chip.tag as? Int ?: return@forEach
+            val selected = iso == current
+            chip.isEnabled = canEdit
+            chip.isSelected = selected
+            PanelChipFactory.applySelection(context, chip, selected)
+            chip.alpha = if (selected) 1.0f else 0.75f
+        }
+    }
+
     private fun onSwitchToggled() {
-        val graph = undoController.currentGraph
-        if (!host.isLinearRawSource()) {
-            binding.rawDenoiseSwitch.isChecked = graph.rawDenoise.enabled
+        if (isEditLocked() || !host.isLinearRawSource()) {
+            binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
             return
         }
         if (!binding.rawDenoiseSwitch.isChecked) {
-            commit { it.copy(rawDenoise = RawDenoiseOps()) }
+            if (commit({ it.copy(rawDenoise = RawDenoiseOps()) }, requireEnabled = false)) {
+                isoSelectorExpanded = false
+                refresh(undoController.currentGraph)
+            } else {
+                binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
+            }
             return
         }
         if (!host.isRawDenoiseModelInstalled()) {
@@ -203,44 +290,66 @@ internal class RawDenoisePanelBinder(
     }
 
     private fun enableWithDefaultStrength() {
-        if (released || !host.isLinearRawSource()) return
+        if (released) return
         val graph = undoController.currentGraph
         if (graph.rawDenoise.enabled) return
-        commit { current ->
-            current.copy(
-                rawDenoise = RawDenoiseOps(
-                    enabled = true,
-                    strength = defaultStrength().coerceIn(
-                        RawDenoiseOps.MIN_STRENGTH,
-                        RawDenoiseOps.MAX_STRENGTH
+        val committed = commit(
+            transform = { current ->
+                current.copy(
+                    rawDenoise = RawDenoiseOps(
+                        enabled = true,
+                        strength = defaultStrength().coerceIn(
+                            RawDenoiseOps.MIN_STRENGTH,
+                            RawDenoiseOps.MAX_STRENGTH
+                        )
                     )
                 )
-            )
+            },
+            requireEnabled = false
+        )
+        if (committed) refresh(undoController.currentGraph) else {
+            binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
         }
     }
 
     private fun enableManualIso() {
+        if (!canEditRawGraph()) return
         val current = undoController.currentGraph.rawDenoise
         if (current.isoOverride != null) return
-        val iso = isoChoices.firstOrNull { it >= 1600 } ?: isoChoices.last()
-        commit { graph -> graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso)) }
+        val iso = COMMON_ISO_VALUES.firstOrNull { it >= 1600 } ?: COMMON_ISO_VALUES.last()
+        if (commit({ graph ->
+                graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso))
+            })
+        ) {
+            isoSelectorExpanded = true
+            refresh(undoController.currentGraph)
+        }
     }
 
-    private fun selectSpinnerIso(iso: Int) {
-        val index = isoChoices.indexOfFirst { it >= iso }
-        if (index < 0 || binding.rawDenoiseIsoSpinner.selectedItemPosition == index) return
-        suppressSpinnerCallback = true
-        binding.rawDenoiseIsoSpinner.setSelection(index)
-        binding.rawDenoiseIsoSpinner.post { suppressSpinnerCallback = false }
+    /**
+     * Unified gate for every RAW graph mutation: RAW source, enabled group and export edit lock
+     * must all allow the write. Failing any check rejects the action before touching graph, undo or
+     * UI selection state.
+     */
+    private fun canEditRawGraph(requireEnabled: Boolean = true): Boolean {
+        if (isEditLocked() || !host.isLinearRawSource()) return false
+        return !requireEnabled || undoController.currentGraph.rawDenoise.enabled
     }
 
-    private fun commit(transform: (EditGraph) -> EditGraph) {
+    private fun commit(
+        transform: (EditGraph) -> EditGraph,
+        requireEnabled: Boolean = true
+    ): Boolean {
+        if (!canEditRawGraph(requireEnabled)) return false
+        val before = undoController.currentGraph
         val updated = undoController.onParameterDrag(
-            transform(undoController.currentGraph),
+            transform(before),
             EditParameterKey.AI_RAW_DENOISE
         )
+        if (updated == before) return false
         undoController.onParameterRelease()
         host.onRawDenoiseCommitted(updated, EditParameterKey.AI_RAW_DENOISE)
+        return true
     }
 
     private fun percentText(strength: Int): String =
@@ -269,6 +378,10 @@ internal class RawDenoisePanelBinder(
 
         /** ISO selected when manual mode is turned on without a previous value. */
         const val DEFAULT_MANUAL_ISO = 1600
+
+        /** Inline ISO choice chip height and horizontal padding. */
+        const val ISO_OPTION_HEIGHT_DP = 40.0f
+        const val ISO_OPTION_PADDING_DP = 12.0f
 
         /** Common camera ISO steps offered by the manual picker, all inside the schema range. */
         val COMMON_ISO_VALUES = listOf(

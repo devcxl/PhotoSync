@@ -2,6 +2,7 @@ package cn.devcxl.photosync.editor.ui.gesture
 
 import kotlin.math.abs
 
+import cn.devcxl.photosync.editor.render.CanvasLetterbox
 import cn.devcxl.photosync.editor.render.CanvasRect
 
 /**
@@ -79,6 +80,61 @@ data class CanvasTransform(
         val normalizedY = deltaY / canvasRect.height
         if (!normalizedX.isFinite() || !normalizedY.isFinite()) return this
         return pan(normalizedX, normalizedY)
+    }
+
+    /**
+     * Adapts this transform to a new canvas rectangle while preserving continuity.
+     *
+     * The preview scale is expressed relative to fit, so the relative zoom is preserved by keeping
+     * [scale]. The viewport centre's normalized image-space point `(u, v)` is carried over and
+     * mapped onto the new canvas centre, then offsets are clamped for the new rectangle. A
+     * fit-scale transform (`scale == 1`) therefore simply re-centres, and an empty or invalid
+     * rectangle never divides by zero or resets the stored zoom.
+     *
+     * @param oldCanvasRect Canvas rectangle the current transform was expressed in.
+     * @param newCanvasRect Canvas rectangle to adapt to.
+     * @param imageAspect Width/height ratio of the currently rendered frame.
+     * @return Transform for [newCanvasRect].
+     */
+    fun resized(
+        oldCanvasRect: CanvasRect,
+        newCanvasRect: CanvasRect,
+        imageAspect: Float
+    ): CanvasTransform {
+        val base = CanvasTransform(
+            scale = scale.takeIf { it.isFinite() }?.coerceIn(MIN_SCALE, MAX_SCALE) ?: 1.0f,
+            offsetX = offsetX.takeIf { it.isFinite() } ?: 0.0f,
+            offsetY = offsetY.takeIf { it.isFinite() } ?: 0.0f
+        ).clamped()
+        if (oldCanvasRect.isEmpty || newCanvasRect.isEmpty) return base
+        if (!imageAspect.isFinite() || imageAspect <= 0.0f) return base
+        val oldImage = CanvasLetterbox.imageRect(
+            canvasRect = oldCanvasRect,
+            imageAspect = imageAspect,
+            rawScale = base.scale,
+            offsetX = base.offsetX,
+            offsetY = base.offsetY
+        )
+        if (oldImage.isEmpty) return base
+        val oldCenterX = oldCanvasRect.x + oldCanvasRect.width / 2.0f
+        val oldCenterY = oldCanvasRect.y + oldCanvasRect.height / 2.0f
+        val u = (oldCenterX - oldImage.x) / oldImage.width
+        val v = (oldCenterY - oldImage.y) / oldImage.height
+        if (!u.isFinite() || !v.isFinite()) return base
+        val newViewAspect = newCanvasRect.width / newCanvasRect.height
+        val (fitScaleX, fitScaleY) = CanvasLetterbox.scale(
+            imageAspect = imageAspect,
+            viewAspect = newViewAspect,
+            rawZoom = 1.0f
+        )
+        val newOffsetX = (1.0f - 2.0f * u) * fitScaleX * base.scale
+        val newOffsetY = (2.0f * v - 1.0f) * fitScaleY * base.scale
+        if (!newOffsetX.isFinite() || !newOffsetY.isFinite()) return base
+        return CanvasTransform(
+            scale = base.scale,
+            offsetX = newOffsetX,
+            offsetY = newOffsetY
+        ).clamped()
     }
 
     /**

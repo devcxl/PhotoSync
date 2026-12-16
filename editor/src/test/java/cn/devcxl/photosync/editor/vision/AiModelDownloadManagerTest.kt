@@ -20,7 +20,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -361,7 +365,7 @@ class AiModelDownloadManagerTest {
         )
 
         val result = runBlocking {
-            manager.download(spec, isRunCurrent = { current })
+            manager.downloadWithRunState(spec, isRunCurrent = { current })
         }
 
         assertTrue(result.isFailure)
@@ -392,7 +396,7 @@ class AiModelDownloadManagerTest {
         }
 
         val result = runBlocking {
-            manager.download(spec, forceRedownload = true, isRunCurrent = { current })
+            manager.downloadWithRunState(spec, forceRedownload = true, isRunCurrent = { current })
         }
 
         assertTrue(result.isFailure)
@@ -439,7 +443,7 @@ class AiModelDownloadManagerTest {
         )
 
         val result = runBlocking {
-            manager.importLocal(
+            manager.importLocalWithRunState(
                 spec = spec,
                 input = ByteArrayInputStream(payload),
                 isRunCurrent = { current }
@@ -471,7 +475,7 @@ class AiModelDownloadManagerTest {
             ioDispatcher = Dispatchers.Unconfined
         )
 
-        val result = runBlocking { manager.download(spec, isRunCurrent = { current }) }
+        val result = runBlocking { manager.downloadWithRunState(spec, isRunCurrent = { current }) }
 
         assertTrue(result.isFailure)
         assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
@@ -492,7 +496,7 @@ class AiModelDownloadManagerTest {
             }
         )
 
-        val result = runBlocking { manager.download(spec, isRunCurrent = { current }) }
+        val result = runBlocking { manager.downloadWithRunState(spec, isRunCurrent = { current }) }
 
         assertTrue(result.isFailure)
         assertFalse(manager.modelFile(spec).exists())
@@ -542,7 +546,7 @@ class AiModelDownloadManagerTest {
         manager.beforePromoteHook = { current = false }
 
         val result = runBlocking {
-            manager.download(spec, forceRedownload = true, isRunCurrent = { current })
+            manager.downloadWithRunState(spec, forceRedownload = true, isRunCurrent = { current })
         }
 
         assertTrue(result.isFailure)
@@ -572,7 +576,7 @@ class AiModelDownloadManagerTest {
         manager.afterPromoteHook = { current = false }
 
         val result = runBlocking {
-            manager.download(spec, forceRedownload = true, isRunCurrent = { current })
+            manager.downloadWithRunState(spec, forceRedownload = true, isRunCurrent = { current })
         }
 
         assertTrue(result.isFailure)
@@ -599,7 +603,7 @@ class AiModelDownloadManagerTest {
         manager.afterPromoteHook = { current = false }
 
         val result = runBlocking {
-            manager.download(spec, isRunCurrent = { current })
+            manager.downloadWithRunState(spec, isRunCurrent = { current })
         }
 
         assertTrue(result.isFailure)
@@ -627,7 +631,7 @@ class AiModelDownloadManagerTest {
         manager.afterPromoteHook = { current = false }
 
         val result = runBlocking {
-            manager.importLocal(
+            manager.importLocalWithRunState(
                 spec = spec,
                 input = ByteArrayInputStream(payload),
                 isRunCurrent = { current }
@@ -851,6 +855,203 @@ class AiModelDownloadManagerTest {
     }
 
     @Test
+    fun shouldSerializeCanceledTransferAndKeepNextDownloadIntact() = runBlocking {
+        val urlA = "https://mirror.example/race-a"
+        val urlB = "https://mirror.example/race-b"
+        val specA = spec(
+            listOf(urlA),
+            id = "race-model",
+            fileName = "race.onnx",
+            byteSize = payload.size.toLong(),
+            sha256 = sha256Of(payload)
+        )
+        val specB = specA.copy(mirrorUrls = listOf(urlB))
+        val wrongPayload = ByteArray(payload.size) { 0x3A }
+        val aBlocked = CountDownLatch(1)
+        val aRelease = CountDownLatch(1)
+        val bOpened = CountDownLatch(1)
+
+        val sourceA = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse =
+                ModelHttpResponse(
+                    statusCode = 200,
+                    totalBytes = wrongPayload.size.toLong(),
+                    body = object : InputStream() {
+                        private var gated = false
+
+                        override fun read(): Int = read(ByteArray(1), 0, 1)
+
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            if (!gated) {
+                                gated = true
+                                aBlocked.countDown()
+                                aRelease.await(5, TimeUnit.SECONDS)
+                            }
+                            return -1
+                        }
+                    }
+                )
+        }
+        val sourceB = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse {
+                bOpened.countDown()
+                val body = if (rangeStart > 0L) {
+                    payload.copyOfRange(rangeStart.toInt(), payload.size)
+                } else {
+                    payload
+                }
+                return ModelHttpResponse(
+                    statusCode = if (rangeStart > 0L) 206 else 200,
+                    totalBytes = body.size.toLong(),
+                    body = ByteArrayInputStream(body)
+                )
+            }
+        }
+        val managerA = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceA,
+            ioDispatcher = Dispatchers.IO
+        )
+        val managerB = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceB,
+            ioDispatcher = Dispatchers.IO
+        )
+        val tokenA = AiModelDownloadCancellation()
+
+        val jobA = launch(Dispatchers.Default) {
+            runCatching { managerA.download(specA, cancellation = tokenA) }
+        }
+        assertTrue("A transfer should block in its body", aBlocked.await(5, TimeUnit.SECONDS))
+        tokenA.cancel()
+        jobA.cancel()
+        val jobB = async(Dispatchers.Default) { managerB.download(specB) }
+        delay(50)
+        assertFalse(
+            "B must wait for the canceled A transfer to exit before touching the shared part file",
+            bOpened.await(200, TimeUnit.MILLISECONDS)
+        )
+
+        aRelease.countDown()
+        val resultB = withTimeout(5_000) { jobB.await() }
+        jobA.join()
+
+        assertTrue("B download should verify and install", resultB.isSuccess)
+        assertTrue(managerB.isInstalled(specB))
+        assertTrue(managerB.modelFile(specB).readBytes().contentEquals(payload))
+        assertFalse(managerB.partFile(specB).exists())
+        assertEquals(
+            setOf("race.onnx", ".probe.properties"),
+            managerB.modelDir(specB).listFiles()?.map { it.name }?.toSet()
+        )
+        assertFalse(
+            "canceled A must not publish or overwrite B with its bytes",
+            managerB.modelFile(specB).readBytes().contentEquals(wrongPayload)
+        )
+    }
+
+    @Test
+    fun shouldNotDeleteExistingPartOrOpenOutput_whenBlockedOpenReturnsAfterCancellation() = runBlocking {
+        val urlA = "https://mirror.example/late-open-a"
+        val urlB = "https://mirror.example/late-open-b"
+        val specA = spec(
+            listOf(urlA),
+            id = "late-open-model",
+            fileName = "late.onnx",
+            byteSize = payload.size.toLong(),
+            sha256 = sha256Of(payload)
+        )
+        val specB = specA.copy(mirrorUrls = listOf(urlB))
+        val half = payload.size / 2
+        val partial = payload.copyOfRange(0, half)
+        val part = manager(FakeHttpSource(emptyMap())).partFile(specA).apply {
+            parentFile?.mkdirs()
+            writeBytes(partial)
+        }
+        val openEntered = CountDownLatch(1)
+        val openRelease = CountDownLatch(1)
+        val bodyReads = AtomicInteger(0)
+        val sourceA = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse {
+                openEntered.countDown()
+                openRelease.await(5, TimeUnit.SECONDS)
+                return ModelHttpResponse(
+                    statusCode = 200,
+                    totalBytes = payload.size.toLong(),
+                    body = object : InputStream() {
+                        override fun read(): Int {
+                            bodyReads.incrementAndGet()
+                            return -1
+                        }
+
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            bodyReads.incrementAndGet()
+                            return -1
+                        }
+                    }
+                )
+            }
+        }
+        val managerA = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceA,
+            ioDispatcher = Dispatchers.IO
+        )
+        val tokenA = AiModelDownloadCancellation()
+        val jobA = async(Dispatchers.Default) {
+            managerA.download(specA, cancellation = tokenA)
+        }
+        assertTrue("open should block", openEntered.await(5, TimeUnit.SECONDS))
+        tokenA.cancel()
+        openRelease.countDown()
+        val resultA = withTimeout(5_000) { jobA.await() }
+
+        assertTrue("canceled open must not succeed", resultA.isFailure)
+        assertTrue("existing resume part must stay in place", part.isFile)
+        assertEquals(half.toLong(), part.length())
+        assertTrue(part.readBytes().contentEquals(partial))
+        assertEquals("canceled open must not read/write an output body", 0, bodyReads.get())
+        assertEquals(
+            setOf("late.onnx.part", ".probe.properties"),
+            managerA.modelDir(specA).listFiles()?.map { it.name }?.toSet()
+        )
+
+        var requestedRange = -1L
+        val sourceB = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse {
+                requestedRange = rangeStart
+                val body = if (rangeStart > 0L) {
+                    payload.copyOfRange(rangeStart.toInt(), payload.size)
+                } else {
+                    payload
+                }
+                return ModelHttpResponse(
+                    statusCode = if (rangeStart > 0L) 206 else 200,
+                    totalBytes = body.size.toLong(),
+                    body = ByteArrayInputStream(body)
+                )
+            }
+        }
+        val managerB = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceB,
+            ioDispatcher = Dispatchers.IO
+        )
+
+        val resultB = withTimeout(5_000) { managerB.download(specB) }
+
+        assertTrue("next download must resume and install", resultB.isSuccess)
+        assertEquals(half.toLong(), requestedRange)
+        assertTrue(managerB.isInstalled(specB))
+        assertTrue(managerB.modelFile(specB).readBytes().contentEquals(payload))
+        assertFalse(managerB.partFile(specB).exists())
+        assertEquals(
+            setOf("late.onnx", ".probe.properties"),
+            managerB.modelDir(specB).listFiles()?.map { it.name }?.toSet()
+        )
+    }
+
+    @Test
     fun shouldAcceptOnlyOnnxSuffixes_whenValidatingImportNames() {
         assertTrue(isOnnxModelFileName("model.onnx"))
         assertTrue(isOnnxModelFileName("MODEL.ONNX"))
@@ -887,7 +1088,7 @@ class AiModelDownloadManagerTest {
         val worker = Thread {
             resultRef.set(
                 runBlocking {
-                    manager.download(
+                    manager.downloadWithRunState(
                         spec = spec,
                         forceRedownload = true,
                         isRunCurrent = { bar.isRunCurrent(runA) },
@@ -955,7 +1156,7 @@ class AiModelDownloadManagerTest {
         val worker = Thread {
             resultRef.set(
                 runBlocking {
-                    manager.download(
+                    manager.downloadWithRunState(
                         spec = spec,
                         forceRedownload = true,
                         isRunCurrent = { bar.isRunCurrent(runA) },
@@ -1030,7 +1231,7 @@ class AiModelDownloadManagerTest {
         val workerA = Thread {
             resultA.set(
                 runBlocking {
-                    manager.download(
+                    manager.downloadWithRunState(
                         spec = specA,
                         forceRedownload = true,
                         isRunCurrent = { bar.isRunCurrent(runA) },
@@ -1049,7 +1250,7 @@ class AiModelDownloadManagerTest {
         val workerB = Thread {
             resultB.set(
                 runBlocking {
-                    manager.importLocal(
+                    manager.importLocalWithRunState(
                         spec = specB,
                         input = ByteArrayInputStream(payloadB),
                         isRunCurrent = { bar.isRunCurrent(runB) },
@@ -1123,7 +1324,7 @@ class AiModelDownloadManagerTest {
         val workerA = Thread {
             resultA.set(
                 runBlocking {
-                    manager.download(
+                    manager.downloadWithRunState(
                         spec = specA,
                         forceRedownload = true,
                         isRunCurrent = { aCurrent.get() },
@@ -1142,7 +1343,7 @@ class AiModelDownloadManagerTest {
         val workerB = Thread {
             resultB.set(
                 runBlocking {
-                    manager.importLocal(
+                    manager.importLocalWithRunState(
                         spec = specB,
                         input = ByteArrayInputStream(payloadB),
                         isRunCurrent = { bCurrent.get() },
@@ -1230,7 +1431,7 @@ class AiModelDownloadManagerTest {
         val workerA = Thread {
             resultA.set(
                 runBlocking {
-                    manager.download(
+                    manager.downloadWithRunState(
                         spec = spec,
                         forceRedownload = true,
                         isRunCurrent = { bar.isRunCurrent(runA) },
@@ -1357,7 +1558,7 @@ class AiModelDownloadManagerTest {
         val workerB = Thread {
             resultB.set(
                 runBlocking {
-                    managerB.download(
+                    managerB.downloadWithRunState(
                         spec = spec,
                         forceRedownload = true,
                         isRunCurrent = { bCurrent.get() }
@@ -1459,7 +1660,7 @@ class AiModelDownloadManagerTest {
         manager.beforeSuccessProbeRecordHook = { current = false }
 
         val result = runBlocking {
-            manager.download(
+            manager.downloadWithRunState(
                 spec = spec,
                 forceRedownload = true,
                 isRunCurrent = { current },
@@ -1572,7 +1773,7 @@ class AiModelDownloadManagerTest {
         val workerA = Thread {
             resultA.set(
                 runBlocking {
-                    managerA.download(
+                    managerA.downloadWithRunState(
                         spec = spec,
                         forceRedownload = true,
                         isRunCurrent = { aCurrent.get() }
@@ -1730,7 +1931,7 @@ class AiModelDownloadManagerTest {
         }
 
         val result = runBlocking {
-            manager.download(
+            manager.downloadWithRunState(
                 spec = spec,
                 forceRedownload = true,
                 isRunCurrent = { current },
@@ -1791,7 +1992,7 @@ class AiModelDownloadManagerTest {
         }
 
         val result = runBlocking {
-            manager.download(
+            manager.downloadWithRunState(
                 spec = spec,
                 forceRedownload = true,
                 isRunCurrent = { current },
@@ -1863,7 +2064,7 @@ class AiModelDownloadManagerTest {
         val workerA = Thread {
             resultA.set(
                 runBlocking {
-                    manager.download(
+                    manager.downloadWithRunState(
                         spec = spec,
                         forceRedownload = true,
                         isRunCurrent = { aCurrent.get() }
@@ -2091,7 +2292,7 @@ class AiModelDownloadManagerTest {
         manager.beforeBackupDeleteHook = { current = false }
 
         val result = runBlocking {
-            manager.download(
+            manager.downloadWithRunState(
                 spec = spec,
                 forceRedownload = true,
                 isRunCurrent = { current },
@@ -2286,7 +2487,7 @@ class AiModelDownloadManagerTest {
             }
         }
         val failed = runBlocking {
-            manager.download(
+            manager.downloadWithRunState(
                 spec = spec,
                 forceRedownload = true,
                 isRunCurrent = { current },
@@ -2363,7 +2564,7 @@ class AiModelDownloadManagerTest {
             managerB.beforeBackupDeleteHook = { currentB = false }
             managerB.beforeProbeRestoreHook = { throw IOException("B restore failure") }
             val failedB = runBlocking {
-                managerB.download(
+                managerB.downloadWithRunState(
                     spec = spec,
                     forceRedownload = true,
                     isRunCurrent = { currentB },
@@ -2413,7 +2614,7 @@ class AiModelDownloadManagerTest {
         manager.beforeBackupDeleteHook = { current = false }
         manager.beforeProbeRestoreHook = { throw IOException("probe restore failed") }
         val failed = runBlocking {
-            manager.download(
+            manager.downloadWithRunState(
                 spec = spec,
                 forceRedownload = true,
                 isRunCurrent = { current },

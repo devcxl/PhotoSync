@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.widget.Toast
 
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -53,6 +52,8 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
+import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceLayout
@@ -83,14 +84,17 @@ class EditorActivity : AppCompatActivity(),
     private lateinit var rawDenoiseCoordinator: EditorRawDenoiseCoordinator
     private lateinit var gestureHost: EditorGestureHost
     private lateinit var aiTools: EditorAiToolHost
+    private lateinit var statusSlot: EditorStatusSlot
     private lateinit var workspaceController: EditorWorkspaceController
     private val modelImport = EditorModelImportLauncher(this)
     private val renderer = EditorGlRenderer()
+    private lateinit var redrawGate: EditorCanvasRedrawGate
     private lateinit var renderSettings: EditorRenderSettings
     private lateinit var editorSettings: EditorSettings
     private lateinit var undoController: EditorUndoController
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lutStore by lazy { CubeLutStore(filesDir) }
+    private val editLock = EditorEditLock()
 
     private var photoId: Long = 0L
     private var sourcePath: String = ""
@@ -98,6 +102,15 @@ class EditorActivity : AppCompatActivity(),
     private var preferLinearSource: Boolean = false
 
     private val settleFullQualityRunnable = Runnable { renderCoordinator.renderCurrentGraph(useProxy = false) }
+
+    /**
+     * Routes every approved application modal request into the workspace controller's arbiter.
+     *
+     * Modal requests only occur after `onCreate` finishes, so the controller is initialized by then.
+     */
+    private val modalRequester = EditorModalRequester { request ->
+        if (::workspaceController.isInitialized) workspaceController.requestModal(request) else false
+    }
 
     private val workspaceBackCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
@@ -115,6 +128,8 @@ class EditorActivity : AppCompatActivity(),
         super.onCreate(savedInstanceState)
         binding = ActivityEditorBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        redrawGate = EditorCanvasRedrawGate { binding.glSurfaceView.requestRender() }
+        statusSlot = EditorStatusSlot(binding)
         applyImmersiveMode()
         applyScreenOnPolicy()
         // One coherent settings snapshot per editor session: preview resolution, quality and undo
@@ -122,6 +137,7 @@ class EditorActivity : AppCompatActivity(),
         editorSettings = EditorSettings(this)
         renderSettings = EditorRenderSettings.from(editorSettings)
         undoController = EditorUndoController(maxDepth = renderSettings.undoDepth)
+        undoController.editGuard = { editLock.allowsEdits() }
 
         photoId = intent.getLongExtra(EXTRA_PHOTO_ID, 0L)
         // Keep the photo's AI assets out of the offline GC sweep for the whole editor session.
@@ -132,8 +148,18 @@ class EditorActivity : AppCompatActivity(),
         canvas = EditorCanvasBinder(binding, renderer, undoController, liquifySession, this)
         preferLinearSource = canvas.configureSurfaceView()
         canvas.attachOverlays()
-        topBar = EditorTopBarBinder(binding, historyCoordinator)
-        panel = EditorPanelController(this, binding, undoController, this, lutStore, this)
+        topBar = EditorTopBarBinder(binding, historyCoordinator) { editLock.isLocked }
+        panel = EditorPanelController(
+            this,
+            binding,
+            undoController,
+            this,
+            lutStore,
+            this,
+            feedback = statusSlot,
+            modalRequester = modalRequester,
+            editLock = editLock
+        )
         overlaySync = EditorOverlaySync(
             binding = binding,
             panel = panel,
@@ -146,9 +172,12 @@ class EditorActivity : AppCompatActivity(),
         onBackPressedDispatcher.addCallback(this, workspaceBackCallback)
         workspaceController = EditorWorkspaceController(
             binding = binding,
-            host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost()
+            host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost(),
+            statusSlot = statusSlot,
+            editLock = editLock
         ).also { it.bind() }
         initActionHosts()
+        panel.onControlsRefreshed = { workspaceController.refreshEditLockViews() }
         panel.selectGroup(EditorGroup.TONE)
         loadInitialPhotoAndEditState()
     }
@@ -203,7 +232,7 @@ class EditorActivity : AppCompatActivity(),
             scope = lifecycleScope,
             panelProvider = { panel },
             sourceProvider = { previewSession.source },
-            onWarpsPublished = { binding.glSurfaceView.requestRender() },
+            onWarpsPublished = { redrawGate.request() },
             onPreviewStatus = { EditorPortraitStatusBinder.render(binding, it) },
             onGraphEdited = { renderCoordinator.renderCurrentGraph(useProxy = true) },
             onGraphCommitted = {
@@ -222,7 +251,8 @@ class EditorActivity : AppCompatActivity(),
             scope = lifecycleScope,
             isRaw = { isRaw },
             panelProvider = { panel },
-            overlaySyncProvider = { overlaySync }
+            overlaySyncProvider = { overlaySync },
+            redraw = redrawGate
         )
         rawDenoiseCoordinator = EditorRawDenoiseCoordinator(
             sourcePath = sourcePath,
@@ -278,17 +308,12 @@ class EditorActivity : AppCompatActivity(),
         override fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure) {
             if (reason == RawDenoiseFailure.CANCELLED) return
             if (::aiTools.isInitialized) {
-                val accepted = aiTools.showRawDenoiseFailure(
+                aiTools.showRawDenoiseFailure(
                     runId,
                     getString(R.string.editor_raw_denoise_failed)
                 )
-                if (!accepted) return
             }
-            Toast.makeText(
-                this@EditorActivity,
-                R.string.editor_raw_denoise_failed,
-                Toast.LENGTH_SHORT
-            ).show()
+            statusSlot.show(R.string.editor_raw_denoise_failed)
         }
 
         override fun currentGraph(): EditGraph = undoController.currentGraph
@@ -298,11 +323,11 @@ class EditorActivity : AppCompatActivity(),
         gestureHost = EditorGestureHost(
             binding = binding,
             renderer = renderer,
-            topBar = topBar,
             historyCoordinator = historyCoordinator,
             portraitHost = portraitHost,
             renderCoordinatorProvider = { renderCoordinator },
-            cancelSettle = { mainHandler.removeCallbacks(settleFullQualityRunnable) }
+            cancelSettle = { mainHandler.removeCallbacks(settleFullQualityRunnable) },
+            redraw = redrawGate
         )
     }
 
@@ -324,15 +349,17 @@ class EditorActivity : AppCompatActivity(),
                 renderCoordinator.renderCurrentGraph(useProxy = false)
                 renderCoordinator.updateHistoryButtons()
             },
-            onRepaintRequested = { binding.glSurfaceView.requestRender() },
-            launchImport = modelImport::launch,
+            onRepaintRequested = { redrawGate.request() },
+            launchImport = { importer, onCancelled -> modelImport.launch(importer, onCancelled) },
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
             workspaceController = workspaceController,
-            onRawDenoiseCancel = { runId -> rawDenoiseCoordinator.cancel(runId) }
+            onRawDenoiseCancel = { runId -> rawDenoiseCoordinator.cancel(runId) },
+            feedback = statusSlot,
+            modalRequester = modalRequester
         )
-        EditorSyncPhotoPill(
-            binding = binding,
+        EditorSyncPhotoChip(
+            statusSlot = statusSlot,
             scope = lifecycleScope,
             lifecycle = lifecycle,
             events = EditorHostRegistry.tetheredPhotoEvents
@@ -340,7 +367,13 @@ class EditorActivity : AppCompatActivity(),
     }
 
     private fun initMediaHosts() {
-        lutImporter = EditorLutImportCoordinator(this, lutStore, undoController, previewSession) {
+        lutImporter = EditorLutImportCoordinator(
+            activity = this,
+            lutStore = lutStore,
+            undoController = undoController,
+            previewSession = previewSession,
+            feedback = statusSlot
+        ) {
             renderCoordinator.renderCurrentGraph(useProxy = false)
             renderCoordinator.updateHistoryButtons()
         }
@@ -348,8 +381,9 @@ class EditorActivity : AppCompatActivity(),
             context = this,
             scope = lifecycleScope,
             filesDir = filesDir,
-            onExportingChanged = topBar::setExporting,
-            onFinished = { renderCoordinator.updateHistoryButtons() }
+            onExportingChanged = { exporting -> workspaceController.setExporting(exporting) },
+            onFinished = { renderCoordinator.updateHistoryButtons() },
+            feedback = statusSlot
         )
     }
 
@@ -370,6 +404,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        if (::workspaceController.isInitialized) workspaceController.release()
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
@@ -412,12 +447,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onEditorToolChanged(tool: EditorTool) {
-        val liquifyActive = panel.currentGroup == EditorGroup.GEOMETRY && tool == EditorTool.LIQUIFY
-        val inpaintActive = panel.currentGroup == EditorGroup.AI && tool == EditorTool.AI_ERASE
-        val canvasOwned = liquifyActive || inpaintActive
-        binding.cropOverlayView.visibility = if (canvasOwned) View.GONE else View.VISIBLE
-        binding.liquifyBrushOverlayView.visibility = if (liquifyActive) View.VISIBLE else View.GONE
-        binding.inpaintBrushOverlayView.visibility = if (inpaintActive) View.VISIBLE else View.GONE
+        applyCanvasOverlayVisibility(panel.currentGroup, tool)
         overlaySync.sync(undoController.currentGraph)
         portraitHost.onToolChanged()
         aiTools.onToolChanged(tool)
@@ -428,7 +458,18 @@ class EditorActivity : AppCompatActivity(),
         }
     }
 
+    private fun applyCanvasOverlayVisibility(group: EditorGroup, tool: EditorTool) {
+        val liquifyActive = group == EditorGroup.GEOMETRY && tool == EditorTool.LIQUIFY
+        val inpaintActive = group == EditorGroup.AI && tool == EditorTool.AI_ERASE
+        val canvasOwned = liquifyActive || inpaintActive
+        binding.cropOverlayView.visibility =
+            if (canvasOwned && !editLock.isLocked) View.GONE else View.VISIBLE
+        binding.liquifyBrushOverlayView.visibility = if (liquifyActive) View.VISIBLE else View.GONE
+        binding.inpaintBrushOverlayView.visibility = if (inpaintActive) View.VISIBLE else View.GONE
+    }
+
     override fun onGraphEdited(graph: EditGraph, parameterKey: EditParameterKey) {
+        if (editLock.isLocked) return
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         renderCoordinator.renderCurrentGraph(useProxy = true)
         rawDenoiseCoordinator.refresh(graph)
@@ -436,6 +477,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onGraphCommitted(graph: EditGraph, parameterKey: EditParameterKey) {
+        if (editLock.isLocked) return
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         renderCoordinator.renderCurrentGraph(useProxy = false)
         renderCoordinator.updateHistoryButtons()
@@ -446,7 +488,10 @@ class EditorActivity : AppCompatActivity(),
         }
     }
 
-    override fun onResetAllRequested(): Boolean = historyCoordinator.requestResetAll()
+    override fun onResetAllRequested(): Boolean {
+        if (editLock.isLocked) return false
+        return historyCoordinator.requestResetAll()
+    }
 
     override fun previewAspect(): Float = EditorPreviewGeometry.previewAspect(
         undoController.currentGraph,
@@ -455,31 +500,56 @@ class EditorActivity : AppCompatActivity(),
     )
 
     override fun onLiquifySettingsChanged(settings: LiquifyBrushSettings) {
+        if (editLock.isLocked) return
         liquifySession.updateSettings { settings }
         overlaySync.syncBrush()
     }
 
     override fun onLiquifyResetRequested() {
+        if (editLock.isLocked) return
         historyCoordinator.requestLiquifyReset()
         renderCoordinator.updateHistoryButtons()
     }
 
-    override fun onLutImportRequested() = lutImporter.launch()
+    override fun onLutImportRequested() {
+        if (!editLock.isLocked) lutImporter.launch()
+    }
 
-    override fun onSubjectModeRequested(mode: SubjectBackgroundMode) =
-        aiTools.requestSubjectMode(mode)
+    override fun onSubjectModeRequested(mode: SubjectBackgroundMode) {
+        if (!editLock.isLocked) aiTools.requestSubjectMode(mode)
+    }
 
-    override fun onSubjectColorRequested(argb: Int) = aiTools.requestSubjectColor(argb)
+    override fun onSubjectModeRequested(mode: SubjectBackgroundMode, anchor: View?) {
+        if (!editLock.isLocked) aiTools.requestSubjectMode(mode, anchor)
+    }
 
-    override fun onSkySelected(sky: SkyOps) = aiTools.requestSkySelected(sky)
+    override fun onSubjectColorRequested(argb: Int) {
+        if (!editLock.isLocked) aiTools.requestSubjectColor(argb)
+    }
 
-    override fun onSkyAdjusted(sky: SkyOps) = aiTools.requestSkyAdjusted(sky)
+    override fun onSubjectColorRequested(argb: Int, anchor: View?) {
+        if (!editLock.isLocked) aiTools.requestSubjectColor(argb, anchor)
+    }
 
-    override fun onSkyAdjustmentStopped() = aiTools.endSkyAdjustment()
+    override fun onSkySelected(sky: SkyOps) {
+        if (!editLock.isLocked) aiTools.requestSkySelected(sky)
+    }
 
-    override fun onSkyImportRequested() = modelImport.launch(aiTools::importSky)
+    override fun onSkyAdjusted(sky: SkyOps) {
+        if (!editLock.isLocked) aiTools.requestSkyAdjusted(sky)
+    }
 
-    override fun onSkyDeleteRequested(sha256: String) = aiTools.requestSkyDelete(sha256)
+    override fun onSkyAdjustmentStopped() {
+        if (!editLock.isLocked) aiTools.endSkyAdjustment()
+    }
+
+    override fun onSkyImportRequested() {
+        if (!editLock.isLocked) modelImport.launch(aiTools::importSky)
+    }
+
+    override fun onSkyDeleteRequested(sha256: String) {
+        if (!editLock.isLocked) aiTools.requestSkyDelete(sha256)
+    }
 
     override fun skyCustomAssets(): List<SkyCustomAsset> = aiTools.skyCustomAssets()
 
@@ -512,9 +582,13 @@ class EditorActivity : AppCompatActivity(),
         gestureHost.onBodyGuidesChanged(waistY, hipY)
 
     override fun onBodyGuidesCommitted() = gestureHost.onBodyGuidesCommitted()
-    override fun onCompareChanged(comparing: Boolean) = gestureHost.onCompareChanged(comparing)
+    override fun onCompareChanged(comparing: Boolean) {
+        gestureHost.onCompareChanged(comparing)
+        if (::workspaceController.isInitialized) workspaceController.setComparing(comparing)
+    }
 
     private fun onBaseLookSelected(baseLook: BaseLook) {
+        if (editLock.isLocked) return
         val current = undoController.currentGraph
         if (current.baseLook == baseLook) return
         undoController.onParameterDrag(current.copy(baseLook = baseLook), EditParameterKey.BASE_LOOK)
@@ -524,6 +598,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     private fun onDoneRequested() {
+        if (editLock.isLocked) return
         EditorFinishAction.saveAndFinish(
             scope = lifecycleScope,
             snapshot = {
@@ -539,7 +614,7 @@ class EditorActivity : AppCompatActivity(),
             onSaved = ::finishWithSavedEdit,
             onSaveFailed = {
                 topBar.setSaving(false)
-                Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_SHORT).show()
+                statusSlot.show(R.string.editor_save_failed)
             }
         )
     }
@@ -556,17 +631,22 @@ class EditorActivity : AppCompatActivity(),
     }
 
     private fun onExportRequested() {
+        if (editLock.isLocked) return
         exportCoordinator.export(sourcePath, photoId, isRaw, undoController.currentGraph)
     }
 
-    override fun onCanvasTransformChanged(transform: CanvasTransform) =
+    override fun onCanvasTransformChanged(transform: CanvasTransform) {
+        if (::workspaceController.isInitialized) {
+            workspaceController.onCanvasTransformChanged(transform)
+        }
         gestureHost.onCanvasTransformChanged(transform)
+    }
 
     private fun loadInitialPhotoAndEditState() {
         lifecycleScope.launch {
             val loaded = sessionLoader.load(sourcePath, isRaw, preferLinearSource)
             if (!loaded.hasSource) {
-                Toast.makeText(this@EditorActivity, R.string.editor_source_missing, Toast.LENGTH_SHORT).show()
+                statusSlot.show(R.string.editor_source_missing)
                 finish()
                 return@launch
             }
@@ -594,8 +674,30 @@ class EditorActivity : AppCompatActivity(),
             workspaceBackCallback.isEnabled = true
         }
 
+        override fun previewImageAspect(): Float = previewAspect()
+
+        override fun onCanvasRectChangeStarted(previousRect: CanvasRect, nextRect: CanvasRect) {
+            redrawGate.beginBatch()
+            // Cancel in-flight canvas gestures with second-finger-preemption safety before sizes
+            // change: handles stop at their last applied value, brush strokes roll back their
+            // uncommitted increment, and a held compare restores After.
+            binding.cropOverlayView.cancelActiveGesture()
+            binding.liquifyBrushOverlayView.cancelActiveGesture()
+            binding.bodyGuideOverlayView.cancelActiveGesture()
+            binding.inpaintBrushOverlayView.cancelActiveGesture()
+            onCompareChanged(false)
+        }
+
         override fun applyCanvasRect(canvasRect: CanvasRect) {
-            renderer.updateCanvasRect(canvasRect)
+            renderCoordinator.applyResizeCanvasRect(canvasRect)
+        }
+
+        override fun applyCanvasTransform(transform: CanvasTransform) {
+            renderCoordinator.applyResizeCanvasTransform(transform)
+        }
+
+        override fun requestCanvasRedraw() {
+            redrawGate.endBatchWithSingleRedraw()
         }
 
         override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {
@@ -610,9 +712,13 @@ class EditorActivity : AppCompatActivity(),
             // drawer navigation state and scroll memory here.
         }
 
-        override fun onUndoRequested() = historyCoordinator.undo()
+        override fun onUndoRequested() {
+            if (!editLock.isLocked) historyCoordinator.undo()
+        }
 
-        override fun onRedoRequested() = historyCoordinator.redo()
+        override fun onRedoRequested() {
+            if (!editLock.isLocked) historyCoordinator.redo()
+        }
 
         override fun onCompareChanged(comparing: Boolean) =
             this@EditorActivity.onCompareChanged(comparing)
@@ -620,9 +726,18 @@ class EditorActivity : AppCompatActivity(),
         override fun onBaseLookSelected(baseLook: BaseLook) =
             this@EditorActivity.onBaseLookSelected(baseLook)
 
-        override fun onSaveAndFinishRequested() = this@EditorActivity.onDoneRequested()
+        override fun onSaveAndFinishRequested() {
+            if (!editLock.isLocked) this@EditorActivity.onDoneRequested()
+        }
 
-        override fun onExportRequested() = this@EditorActivity.onExportRequested()
+        override fun onExportRequested() {
+            if (!editLock.isLocked) this@EditorActivity.onExportRequested()
+        }
+
+        override fun onEditLockChanged(locked: Boolean) {
+            topBar.onEditLockChanged()
+            applyCanvasOverlayVisibility(panel.currentGroup, panel.currentTool)
+        }
 
         override fun launchModelImport(importer: (InputStream) -> Unit) {
             modelImport.launch(importer)

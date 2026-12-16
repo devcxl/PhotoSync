@@ -60,12 +60,23 @@ class CropOverlayView @JvmOverloads constructor(
 
     var listener: Listener? = null
 
+    /**
+     * While true, geometry/handle edits are rejected and cancelled, but canvas browse, pan, zoom
+     * and press-and-hold compare remain active (non-modal export lock).
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureState()
+        }
+
     /** Active geometry tool; drives both drawing and touch ownership. */
     var tool: EditorTool = EditorTool.NONE
         set(value) {
             if (field == value) return
             field = value
-            cancelActiveDrag()
+            cancelGestureState()
             invalidate()
         }
 
@@ -154,10 +165,35 @@ class CropOverlayView @JvmOverloads constructor(
      */
     private fun updateCanvasRect(rect: CanvasRect) {
         if (_canvasRect == rect) return
-        touchSequenceValid = false
-        cancelActiveDrag()
+        cancelGestureState()
         _canvasRect = rect
         refreshProjection(canvasTransform)
+    }
+
+    /**
+     * Safely cancels any in-flight handle drag, pinch/pan sequence, compare hold timer or held
+     * compare state. The handle stops at its last applied value and old touch events are ignored
+     * until a fresh ACTION_DOWN.
+     */
+    fun cancelActiveGesture() {
+        cancelGestureState()
+    }
+
+    /**
+     * Applies a new canvas rectangle and transform together, cancelling any in-flight gesture when
+     * the rectangle actually changed so all projection math stays on one atomic geometry state.
+     *
+     * @param canvasRect New canvas rectangle in parent/window pixels.
+     * @param transform Canvas zoom/pan transform for the new rectangle.
+     */
+    fun applyCanvasGeometry(canvasRect: CanvasRect, transform: CanvasTransform) {
+        canvasRectAssigned = true
+        if (_canvasRect != canvasRect) {
+            cancelGestureState()
+            _canvasRect = canvasRect
+        }
+        canvasTransform = transform
+        refreshProjection(transform)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -182,21 +218,20 @@ class CropOverlayView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (canvasRect.isEmpty) {
-            if (touchSequenceValid) {
-                touchSequenceValid = false
-                cancelActiveDrag()
+            if (touchSequenceValid || compareHolding) {
+                cancelGestureState()
             }
             return false
         }
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
-            val route = GestureRouter.resolveGestureRoute(group, tool, event.pointerCount)
+            val route = resolveRoute(event.pointerCount)
             val handled = onPointerDown(event, route)
             touchSequenceValid = handled
             return handled
         }
         if (!touchSequenceValid) return false
-        val route = GestureRouter.resolveGestureRoute(group, tool, event.pointerCount)
+        val route = resolveRoute(event.pointerCount)
         return when (action) {
             MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
             MotionEvent.ACTION_MOVE -> onPointerMove(event, route)
@@ -211,6 +246,13 @@ class CropOverlayView @JvmOverloads constructor(
     }
 
     override fun performClick(): Boolean = super.performClick()
+
+    private fun resolveRoute(pointerCount: Int): GestureRoute =
+        if (editLocked) {
+            GestureRouter.resolveGestureRoute(EditorGroup.TONE, EditorTool.EXPOSURE, pointerCount)
+        } else {
+            GestureRouter.resolveGestureRoute(group, tool, pointerCount)
+        }
 
     private fun onPointerDown(event: MotionEvent, route: GestureRoute): Boolean {
         mainHandler.removeCallbacks(compareRunnable)
@@ -267,6 +309,12 @@ class CropOverlayView @JvmOverloads constructor(
         val stepY = event.y - lastTouchY
         lastTouchX = event.x
         lastTouchY = event.y
+        if (editLocked) {
+            if (route == GestureRoute.CANVAS_SINGLE_PAN_HOLD_COMPARE && canvasTransform.scale > 1.0f) {
+                panCanvas(stepX, stepY)
+            }
+            return true
+        }
         when {
             route == GestureRoute.CANVAS_SINGLE_PAN_HOLD_COMPARE && canvasTransform.scale > 1.0f ->
                 panCanvas(stepX, stepY)
@@ -347,13 +395,21 @@ class CropOverlayView @JvmOverloads constructor(
         }
     }
 
-    private fun cancelActiveDrag() {
+    private fun cancelGestureState() {
+        touchSequenceValid = false
         mainHandler.removeCallbacks(compareRunnable)
         if (compareHolding) {
             compareHolding = false
             listener?.onCompareHold(false)
         }
         finishActiveDrag()
+        lastTouchX = 0.0f
+        lastTouchY = 0.0f
+        gestureStartTransform = CanvasTransform()
+        gestureStartSpan = 1.0f
+        gestureStartFocusX = 0.5f
+        gestureStartFocusY = 0.5f
+        invalidate()
     }
 
     private fun refreshProjection(transform: CanvasTransform) {

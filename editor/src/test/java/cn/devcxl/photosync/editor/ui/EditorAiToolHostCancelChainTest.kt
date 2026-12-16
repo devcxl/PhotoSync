@@ -184,7 +184,7 @@ class EditorAiToolHostCancelChainTest {
             onCanvasTransform = { _: CanvasTransform -> },
             onGraphChanged = {},
             onRepaintRequested = {},
-            launchImport = { _: (InputStream) -> Unit -> },
+            launchImport = { _: (InputStream) -> Unit, _: () -> Unit -> },
             panelProvider = { error("panel is not used by this cancellation test") },
             onPreviewGraph = {},
             workspaceController = workspace,

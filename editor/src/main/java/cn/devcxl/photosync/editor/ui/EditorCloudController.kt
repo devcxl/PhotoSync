@@ -121,7 +121,7 @@ internal class EditorCloudController(
             return
         }
         if (mode != CloudEditMode.WHOLE_IMAGE && commandFactory.maskMode() == CloudMaskMode.NONE) {
-            host.showToast(R.string.editor_cloud_mask_unsupported)
+            host.showFeedback(R.string.editor_cloud_mask_unsupported)
             return
         }
         this.mode = mode
@@ -143,7 +143,7 @@ internal class EditorCloudController(
             return
         }
         if (prompt.isBlank()) {
-            host.showToast(R.string.editor_cloud_prompt_required)
+            host.showFeedback(R.string.editor_cloud_prompt_required)
             return
         }
         if (!consent.isAccepted()) {
@@ -170,7 +170,7 @@ internal class EditorCloudController(
         val graph = undoController.currentGraph
         if (graph.cloudLayer == null) return
         commit(graph.copy(cloudLayer = null), EditParameterKey.AI_CLOUD)
-        host.showToast(R.string.editor_cloud_layer_removed)
+        host.showFeedback(R.string.editor_cloud_layer_removed)
     }
 
     private fun startGeneration() {
@@ -227,28 +227,28 @@ internal class EditorCloudController(
                     // belongs to the current canvas and must not be committed as if it did.
                     Timber.w("Discarding a cloud result produced for a different geometry")
                     host.showFailure(runId, R.string.editor_cloud_failed)
-                    host.showToast(R.string.editor_cloud_failed)
+                    host.showFeedback(R.string.editor_cloud_failed)
                     return
                 }
                 commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
-                host.showToast(R.string.editor_cloud_applied)
+                host.showFeedback(R.string.editor_cloud_applied)
             }
             is CloudEditOutcome.Failed -> {
                 if (outcome.error is CloudEditError.Cancelled) {
-                    host.showToast(R.string.editor_cloud_cancelled)
+                    host.showFeedback(R.string.editor_cloud_cancelled)
                 } else {
                     host.showFailure(runId, R.string.editor_cloud_failed)
-                    host.showToast(R.string.editor_cloud_failed)
+                    host.showFeedback(R.string.editor_cloud_failed)
                 }
             }
             CloudEditOutcome.ConsentRequired -> host.showConsentDialog(::startGeneration)
             CloudEditOutcome.ProviderUnavailable -> {
                 host.showFailure(runId, R.string.editor_cloud_failed)
-                host.showToast(R.string.editor_cloud_failed)
+                host.showFeedback(R.string.editor_cloud_failed)
             }
             is CloudEditOutcome.InvalidInput -> {
                 host.showFailure(runId, labelFor(outcome.issue))
-                host.showToast(labelFor(outcome.issue))
+                host.showFeedback(labelFor(outcome.issue))
             }
         }
     }
