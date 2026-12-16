@@ -57,6 +57,17 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     /** Stroke, bbox and gesture callbacks. */
     var listener: Listener? = null
 
+    /**
+     * While true, an in-flight stroke is discarded and touches fall through to the canvas browse
+     * overlay underneath so zoom/pan and compare stay available.
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureState()
+        }
+
     /** Width/height ratio of the image the GL preview renders. */
     var frameAspect: Float = 1.0f
         set(value) {
@@ -194,6 +205,12 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (editLocked) {
+            if (touchSequenceValid || pinchTracker.isActive || activePoints != null) {
+                cancelGestureState()
+            }
+            return false
+        }
         if (canvasRect.isEmpty) {
             if (touchSequenceValid || pinchTracker.isActive || activePoints != null) {
                 cancelGestureState()

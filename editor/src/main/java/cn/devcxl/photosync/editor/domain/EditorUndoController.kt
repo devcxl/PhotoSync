@@ -77,6 +77,15 @@ class EditorUndoController(
      */
     var parameterGuard: ((EditGraph, EditParameterKey) -> Boolean)? = null
 
+    /**
+     * Optional gate consulted before any graph write, undo or redo is applied.
+     *
+     * Returning `false` rejects the operation without mutating the graph or undo stacks, which is
+     * how the editor UI's non-modal export edit-lock prevents changes while a bake runs. Defaults to
+     * unguarded so domain-only callers keep their existing semantics.
+     */
+    var editGuard: (() -> Boolean)? = null
+
     private var activeTransactionKey: EditParameterKey? = null
     private var lastDragTimestampMs: Long = 0L
 
@@ -111,6 +120,7 @@ class EditorUndoController(
         parameterKey: EditParameterKey,
         timestampMs: Long = System.currentTimeMillis()
     ): EditGraph {
+        if (!editsAllowed()) return currentGraph
         val sanitized = EditValidator.sanitize(newGraph)
         if (sanitized == currentGraph) {
             return currentGraph
@@ -136,6 +146,7 @@ class EditorUndoController(
      * undo step, because stroke undo/redo is owned by [LiquifyHistory].
      */
     fun replaceLiquifyRefInPlace(liquify: LiquifyRef?) {
+        if (!editsAllowed()) return
         val updated = currentGraph.copy(
             geometry = currentGraph.geometry.copy(liquify = liquify)
         )
@@ -157,6 +168,7 @@ class EditorUndoController(
      * liquify mesh reference which is managed independently by [LiquifyHistory].
      */
     fun undo(): EditGraph {
+        if (!editsAllowed()) return currentGraph
         onParameterRelease()
         val previous = undoStack.removeLastOrNull() ?: return currentGraph
         val liveLiquify = currentGraph.geometry.liquify
@@ -169,6 +181,7 @@ class EditorUndoController(
      * Re-applies the most recently undone snapshot, if any.
      */
     fun redo(): EditGraph {
+        if (!editsAllowed()) return currentGraph
         onParameterRelease()
         val next = redoStack.removeLastOrNull() ?: return currentGraph
         val liveLiquify = currentGraph.geometry.liquify
@@ -176,6 +189,8 @@ class EditorUndoController(
         currentGraph = next.copy(geometry = next.geometry.copy(liquify = liveLiquify))
         return currentGraph
     }
+
+    private fun editsAllowed(): Boolean = editGuard?.invoke() != false
 
     private fun pushUndoSnapshot(snapshot: EditGraph) {
         if (undoStack.size >= maxDepth) {

@@ -17,6 +17,7 @@ import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.ui.EditorEditLock
 import cn.devcxl.photosync.editor.ui.EditorFeedback
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 import cn.devcxl.photosync.editor.ui.NoOpEditorFeedback
@@ -43,7 +44,8 @@ internal class EditorPanelController(
     private val host: Host,
     lutStore: CubeLutStore,
     owner: LifecycleOwner,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val editLock: EditorEditLock = EditorEditLock()
 ) {
 
     /** Host callbacks that keep the preview canvas in sync with the drawer. */
@@ -117,6 +119,9 @@ internal class EditorPanelController(
         fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) = Unit
     }
 
+    /** Hook invoked after drawer content changes so the workspace can re-apply the edit lock. */
+    var onControlsRefreshed: (() -> Unit)? = null
+
     var currentGroup: EditorGroup = EditorGroup.TONE
         private set
 
@@ -132,10 +137,13 @@ internal class EditorPanelController(
         context = context,
         binding = binding,
         host = object : LiquifyBrushPanelController.Host {
-            override fun onLiquifySettingsChanged(settings: LiquifyBrushSettings) =
-                host.onLiquifySettingsChanged(settings)
+            override fun onLiquifySettingsChanged(settings: LiquifyBrushSettings) {
+                if (!editLock.isLocked) host.onLiquifySettingsChanged(settings)
+            }
 
-            override fun onLiquifyResetRequested() = host.onLiquifyResetRequested()
+            override fun onLiquifyResetRequested() {
+                if (!editLock.isLocked) host.onLiquifyResetRequested()
+            }
         }
     )
     private val rotateFlipPanel = RotateFlipPanelBinder(binding, ::commit)
@@ -143,36 +151,54 @@ internal class EditorPanelController(
         binding = binding,
         undoController = undoController,
         onEdited = ::handleSubPanelEdited,
-        onCommitted = ::handleSubPanelCommitted
+        onCommitted = ::handleSubPanelCommitted,
+        isEditLocked = { editLock.isLocked }
     )
     private val detailPanels = DetailPanelsBinder(
         binding = binding,
         undoController = undoController,
         onEdited = ::handleSubPanelEdited,
-        onCommitted = ::handleSubPanelCommitted
+        onCommitted = ::handleSubPanelCommitted,
+        isEditLocked = { editLock.isLocked }
     )
     private val portraitPanels = PortraitPanelsBinder(
         binding = binding,
         undoController = undoController,
         onEdited = ::handleSubPanelEdited,
-        onCommitted = ::handleSubPanelCommitted
+        onCommitted = ::handleSubPanelCommitted,
+        isEditLocked = { editLock.isLocked }
     )
     private val effectsPanels = EffectsPanelsBinder(
         binding = binding,
         undoController = undoController,
         lutStore = lutStore,
-        onImportRequested = host::onLutImportRequested,
+        onImportRequested = { if (!editLock.isLocked) host.onLutImportRequested() },
         onEdited = ::handleSubPanelEdited,
-        onCommitted = ::handleSubPanelCommitted
+        onCommitted = ::handleSubPanelCommitted,
+        isEditLocked = { editLock.isLocked }
     )
     private val skyPanels = SkyPanelBinder(
         binding = binding,
         host = object : SkyPanelBinder.Host {
-            override fun onSkySelected(sky: SkyOps) = host.onSkySelected(sky)
-            override fun onSkyAdjusted(sky: SkyOps) = host.onSkyAdjusted(sky)
-            override fun onSkyAdjustmentStopped() = host.onSkyAdjustmentStopped()
-            override fun onSkyImportRequested() = host.onSkyImportRequested()
-            override fun onSkyDeleteRequested(sha256: String) = host.onSkyDeleteRequested(sha256)
+            override fun onSkySelected(sky: SkyOps) {
+                if (!editLock.isLocked) host.onSkySelected(sky)
+            }
+
+            override fun onSkyAdjusted(sky: SkyOps) {
+                if (!editLock.isLocked) host.onSkyAdjusted(sky)
+            }
+
+            override fun onSkyAdjustmentStopped() {
+                if (!editLock.isLocked) host.onSkyAdjustmentStopped()
+            }
+
+            override fun onSkyImportRequested() {
+                if (!editLock.isLocked) host.onSkyImportRequested()
+            }
+
+            override fun onSkyDeleteRequested(sha256: String) {
+                if (!editLock.isLocked) host.onSkyDeleteRequested(sha256)
+            }
             override fun skyCustomAssets(): List<SkyCustomAsset> = host.skyCustomAssets()
             override fun skyHasSky(): Boolean = host.skyHasSky()
         }
@@ -180,10 +206,13 @@ internal class EditorPanelController(
     private val subjectPanels = SubjectPanelBinder(
         binding = binding,
         host = object : SubjectPanelBinder.Host {
-            override fun onSubjectModeRequested(mode: SubjectBackgroundMode) =
-                host.onSubjectModeRequested(mode)
+            override fun onSubjectModeRequested(mode: SubjectBackgroundMode) {
+                if (!editLock.isLocked) host.onSubjectModeRequested(mode)
+            }
 
-            override fun onSubjectColorRequested(argb: Int) = host.onSubjectColorRequested(argb)
+            override fun onSubjectColorRequested(argb: Int) {
+                if (!editLock.isLocked) host.onSubjectColorRequested(argb)
+            }
         }
     )
     private val rawDenoisePanels = RawDenoisePanelBinder(
@@ -203,7 +232,8 @@ internal class EditorPanelController(
 
             override fun onRawDenoiseCommitted(graph: EditGraph, key: EditParameterKey) =
                 handleSubPanelCommitted(graph, key)
-        }
+        },
+        isEditLocked = { editLock.isLocked }
     )
     private val presetPanels = PresetPanelBinder(
         context = context,
@@ -213,18 +243,22 @@ internal class EditorPanelController(
         feedback = feedback,
         host = object : PresetPanelBinder.Host {
             override fun onPresetApplied(graph: EditGraph) {
+                if (editLock.isLocked) return
                 host.onGraphCommitted(graph, EditParameterKey.PRESET)
                 refresh()
             }
 
             override fun onPresetCleared(): Boolean {
+                if (editLock.isLocked) return false
                 val cleared = host.onResetAllRequested()
                 if (cleared) refresh()
                 return cleared
             }
 
             override fun onLiveTetherPresetChanged(presetId: String?) = Unit
-        }
+        },
+        isEditLocked = { editLock.isLocked },
+        onControlsChanged = { onControlsRefreshed?.invoke() }
     )
     private val aspectRow = CropAspectChipRow(context, binding, ::applyAspectPreset)
     private val chipRow = SubToolChipRow(
@@ -295,6 +329,7 @@ internal class EditorPanelController(
         aspectRow.refresh(lockedAspect, host.previewAspect())
         applyCloudPanelVisibility()
         notifyModifiedStates(graph)
+        onControlsRefreshed?.invoke()
     }
 
     /** Selects a category and, when it has tools, its first sub-tool. */
@@ -336,7 +371,9 @@ internal class EditorPanelController(
         configureTierOneControl(spec)
         binding.activeToolLabel.setText(spec.labelRes)
         val action = spec.instantAction
-        if (applyInstantAction && spec.controlStyle == EditorControlStyle.INSTANT && action != null) {
+        if (applyInstantAction && !editLock.isLocked &&
+            spec.controlStyle == EditorControlStyle.INSTANT && action != null
+        ) {
             commit(spec.parameterKey) { action(it) }
         }
         if (restoreState) restoreSubSelection(tool)
@@ -408,6 +445,7 @@ internal class EditorPanelController(
 
     /** Releases or installs the crop aspect lock and re-fits the crop rectangle. */
     fun applyAspectPreset(preset: CropAspectPreset) {
+        if (editLock.isLocked) return
         val frameAspect = host.previewAspect().takeIf { it.isFinite() && it > 0.0f } ?: 1.0f
         val aspect = preset.aspectOf(frameAspect)
         lockedAspect = aspect
@@ -469,11 +507,13 @@ internal class EditorPanelController(
     }
 
     private fun handleSubPanelEdited(graph: EditGraph, key: EditParameterKey) {
+        if (editLock.isLocked) return
         refreshHeaderReadout(graph)
         host.onGraphEdited(graph, key)
     }
 
     private fun handleSubPanelCommitted(graph: EditGraph, key: EditParameterKey) {
+        if (editLock.isLocked) return
         host.onGraphCommitted(graph, key)
         refresh()
     }
@@ -512,7 +552,7 @@ internal class EditorPanelController(
     private fun setupDial() {
         binding.dialSeekBar.listener = object : DialSeekBar.OnDialChangeListener {
             override fun onValueChanged(value: Float, fromUser: Boolean) {
-                if (!fromUser) return
+                if (!fromUser || editLock.isLocked) return
                 val spec = EditorToolCatalog.specFor(dialTool ?: return) ?: return
                 val updated = spec.writeValue(undoController.currentGraph, value)
                 val applied = undoController.onParameterDrag(updated, spec.parameterKey)
@@ -521,6 +561,7 @@ internal class EditorPanelController(
             }
 
             override fun onStopTrackingTouch() {
+                if (editLock.isLocked) return
                 undoController.onParameterRelease()
                 val spec = EditorToolCatalog.specFor(dialTool ?: return) ?: return
                 host.onGraphCommitted(undoController.currentGraph, spec.parameterKey)
@@ -530,6 +571,7 @@ internal class EditorPanelController(
     }
 
     private fun resetTool(spec: EditorToolSpec) {
+        if (editLock.isLocked) return
         if (spec.controlStyle == EditorControlStyle.LIQUIFY) {
             host.onLiquifyResetRequested()
             return
@@ -573,6 +615,7 @@ internal class EditorPanelController(
     }
 
     private fun commit(parameterKey: EditParameterKey, transform: (EditGraph) -> EditGraph) {
+        if (editLock.isLocked) return
         val updated = undoController.onParameterDrag(transform(undoController.currentGraph), parameterKey)
         undoController.onParameterRelease()
         host.onGraphCommitted(updated, parameterKey)

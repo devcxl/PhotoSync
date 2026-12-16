@@ -24,11 +24,12 @@ internal class EffectsPanelsBinder(
     private val lutStore: CubeLutStore,
     private val onImportRequested: () -> Unit,
     onEdited: (EditGraph, EditParameterKey) -> Unit,
-    onCommitted: (EditGraph, EditParameterKey) -> Unit
+    onCommitted: (EditGraph, EditParameterKey) -> Unit,
+    isEditLocked: () -> Boolean = { false }
 ) {
 
     private val panels = binding.effectPanels
-    private val dispatcher = PanelEditDispatcher(undoController, onEdited, onCommitted)
+    private val dispatcher = PanelEditDispatcher(undoController, onEdited, onCommitted, isEditLocked)
 
     init {
         panels.lutPanelView.listener = object : LutPanelView.Listener {
