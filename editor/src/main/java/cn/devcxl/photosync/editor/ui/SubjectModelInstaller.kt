@@ -99,7 +99,8 @@ internal class SubjectModelInstaller(
 
     /** Imports a user-selected `.onnx` and hands the verified file to [onReady]. */
     fun import(input: InputStream, onReady: suspend (File) -> Unit, onFailed: () -> Unit) {
-        launchWork {
+        job?.cancel()
+        job = scope.launchOwnedImport(input) { stream ->
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_subject_model_importing)
             )
@@ -108,7 +109,7 @@ internal class SubjectModelInstaller(
             inferenceBar.updateProgress(runId, IMPORT_PROGRESS)
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(spec),
-                input = input,
+                input = stream,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
                 runStateLock = inferenceBar.runStateLock,
                 commitRunIfCurrent = { inferenceBar.commitRunIfCurrent(runId) }
@@ -116,7 +117,7 @@ internal class SubjectModelInstaller(
             currentCoroutineContext().ensureActive()
             clearRun(runId)
             if (result.isSuccess) {
-                if (!inferenceBar.isRunCurrent(runId)) return@launchWork
+                if (!inferenceBar.isRunCurrent(runId)) return@launchOwnedImport
                 inferenceBar.dismiss(runId)
                 onReady(result.getOrThrow())
             } else if (inferenceBar.isRunCurrent(runId)) {

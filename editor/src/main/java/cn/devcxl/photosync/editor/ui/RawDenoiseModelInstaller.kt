@@ -140,7 +140,7 @@ internal class RawDenoiseModelInstaller(
 
     /** Imports a SAF-selected `.onnx` file and invokes the remembered readiness callback. */
     fun import(input: InputStream) {
-        job = scope.launch {
+        job = scope.launchOwnedImport(input) { stream ->
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_subject_model_importing)
             )
@@ -148,7 +148,7 @@ internal class RawDenoiseModelInstaller(
             inferenceBar.setCancelHandler(runId) { cancel(runId) }
             val result = downloads.importLocal(
                 spec = spec,
-                input = input,
+                input = stream,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
                 runStateLock = inferenceBar.runStateLock,
                 commitRunIfCurrent = { inferenceBar.commitRunIfCurrent(runId) }
@@ -157,7 +157,7 @@ internal class RawDenoiseModelInstaller(
             if (result.isSuccess) {
                 if (!inferenceBar.isRunCurrent(runId)) {
                     clearStaleRun(runId)
-                    return@launch
+                    return@launchOwnedImport
                 }
                 activeRunId = null
                 inferenceBar.dismiss(runId)

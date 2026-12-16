@@ -8,6 +8,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 import android.app.Application
@@ -292,6 +293,66 @@ class RawDenoiseModelInstallerTest {
         assertEquals(15, bar.progress)
         assertEquals(15, host.progressValue)
         assertTrue(host.barVisible)
+    }
+
+    @Test
+    fun shouldKeepSafStreamOpenUntilAsyncImportFinishes_andCloseItOnce() {
+        val digestEntered = CountDownLatch(1)
+        val releaseDigest = CountDownLatch(1)
+        val ready = CountDownLatch(1)
+        val created = createInstaller(
+            digest = {
+                digestEntered.countDown()
+                releaseDigest.await(5, TimeUnit.SECONDS)
+                spec.sha256
+            }
+        )
+        val tracking = TrackingInputStream(ByteArray(spec.byteSize.toInt()))
+        created.first.requestInstall { ready.countDown() }
+
+        created.first.import(tracking)
+        assertTrue(digestEntered.await(5, TimeUnit.SECONDS))
+        assertFalse("stream must stay open while the async import verifies it", tracking.isClosed())
+        releaseDigest.countDown()
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
+        assertTrue(tracking.closeLatch.await(5, TimeUnit.SECONDS))
+        assertEquals(1, tracking.closeCount())
+        assertTrue(created.second.isInstalled(spec))
+        assertTrue(tracking.readCompleted.get())
+    }
+
+    private class TrackingInputStream(private val data: ByteArray) : java.io.InputStream() {
+
+        private val index = AtomicInteger(0)
+        private val closed = AtomicBoolean(false)
+        private val closes = AtomicInteger(0)
+        val closeLatch = CountDownLatch(1)
+        val readCompleted = AtomicBoolean(false)
+
+        fun isClosed(): Boolean = closed.get()
+
+        fun closeCount(): Int = closes.get()
+
+        override fun read(): Int = read(ByteArray(1), 0, 1)
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            check(!closed.get()) { "stream read after close" }
+            val position = index.get()
+            if (position >= data.size) {
+                readCompleted.set(true)
+                return -1
+            }
+            val count = minOf(length, data.size - position)
+            data.copyInto(buffer, offset, position, position + count)
+            index.set(position + count)
+            return count
+        }
+
+        override fun close() {
+            closes.incrementAndGet()
+            closed.set(true)
+            closeLatch.countDown()
+        }
     }
 
     private fun createInstaller(

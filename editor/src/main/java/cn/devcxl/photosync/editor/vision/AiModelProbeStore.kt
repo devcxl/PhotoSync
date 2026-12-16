@@ -94,19 +94,29 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         }
     }
 
-    /** Captures the exact journal bytes so a rolled-back transaction can restore them. */
+    /**
+     * Captures the exact journal bytes so a rolled-back transaction can restore them.
+     *
+     * A failed read is returned as a failure instead of an absent snapshot: treating an unreadable
+     * existing journal as absent would make a later rollback delete it.
+     */
     @Synchronized
-    fun snapshot(spec: AiModelSpec): AiModelProbeSnapshot {
+    fun snapshot(spec: AiModelSpec): Result<AiModelProbeSnapshot> {
         val file = probeFile(spec)
-        if (!file.isFile) return AiModelProbeSnapshot(existed = false, bytes = null)
         return try {
-            AiModelProbeSnapshot(existed = true, bytes = file.readBytes())
+            when {
+                !file.exists() -> Result.success(AiModelProbeSnapshot(existed = false, bytes = null))
+                !file.isFile -> Result.failure(
+                    IOException("Probe journal of ${spec.id} is not a regular file")
+                )
+                else -> Result.success(AiModelProbeSnapshot(existed = true, bytes = file.readBytes()))
+            }
         } catch (e: IOException) {
             Timber.w(e, "Could not snapshot the probe journal of %s", spec.id)
-            AiModelProbeSnapshot(existed = false, bytes = null)
+            Result.failure(e)
         } catch (e: SecurityException) {
             Timber.w(e, "Could not snapshot the probe journal of %s", spec.id)
-            AiModelProbeSnapshot(existed = false, bytes = null)
+            Result.failure(e)
         }
     }
 

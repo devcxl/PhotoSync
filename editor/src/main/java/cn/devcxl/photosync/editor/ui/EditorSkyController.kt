@@ -176,19 +176,19 @@ internal class EditorSkyController(
     /** Imports a user-selected JPEG and selects it on success. */
     fun importSky(input: InputStream) {
         job?.cancel()
-        job = scope.launch {
+        job = scope.launchOwnedImport(input) { stream ->
             val runId = inferenceBar.show(context.getString(R.string.editor_sky_importing))
             registerCancel(runId)
             try {
                 val imported = withContext(Dispatchers.IO) {
                     SkyImportPipeline.import(
-                        input,
+                        stream,
                         customStore,
                         EditorSettings(context).previewCacheJpegQuality
                     )
                 }
                 currentCoroutineContext().ensureActive()
-                if (!inferenceBar.isRunCurrent(runId)) return@launch
+                if (!inferenceBar.isRunCurrent(runId)) return@launchOwnedImport
                 if (imported == null) {
                     inferenceBar.fail(runId, context.getString(R.string.editor_sky_import_failed))
                     Toast.makeText(
@@ -196,7 +196,7 @@ internal class EditorSkyController(
                         R.string.editor_sky_import_failed,
                         Toast.LENGTH_SHORT
                     ).show()
-                    return@launch
+                    return@launchOwnedImport
                 }
                 inferenceBar.dismiss(runId)
                 refreshAssets()

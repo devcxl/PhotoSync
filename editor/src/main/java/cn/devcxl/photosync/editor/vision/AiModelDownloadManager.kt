@@ -67,8 +67,7 @@ class AiModelDownloadManager(
      * probe writes) without sharing the run-state lock, so show/cancel never wait on file IO.
      */
     private fun <T> withModelFileLock(spec: AiModelSpec, block: () -> T): T {
-        val key = "${modelsRootDir.absoluteFile.normalize().path}${File.separator}${spec.id}"
-        val lock = MODEL_FILE_LOCKS.computeIfAbsent(key) { ReentrantLock() }
+        val lock = lockFor(spec)
         beforeFileLockAttemptHook?.invoke(spec)
         lock.lock()
         try {
@@ -78,8 +77,20 @@ class AiModelDownloadManager(
         }
     }
 
+    private fun lockFor(spec: AiModelSpec): ReentrantLock {
+        val key = "${modelsRootDir.absoluteFile.normalize().path}${File.separator}${spec.id}"
+        return MODEL_FILE_LOCKS.computeIfAbsent(key) { ReentrantLock() }
+    }
+
+    /** True when [thread] is actually queued waiting for [spec]'s per-model file transaction lock. */
+    internal fun isWaitingForModelFileLock(spec: AiModelSpec, thread: Thread): Boolean =
+        lockFor(spec).hasQueuedThread(thread)
+
     /** Test seam observed just before a caller blocks waiting for the per-model file lock. */
     internal var beforeFileLockAttemptHook: ((AiModelSpec) -> Unit)? = null
+
+    /** Test seam observed just before capturing the old probe journal; may throw a read failure. */
+    internal var beforeProbeSnapshotHook: (() -> Unit)? = null
 
     /** The per-model directory under `<modelsRoot>/<model-id>/`. */
     fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
@@ -140,6 +151,8 @@ class AiModelDownloadManager(
         runStateLock: Any? = null,
         commitRunIfCurrent: () -> Boolean = { isRunCurrent() }
     ): Result<File> = withContext(ioDispatcher) {
+        val coroutineContext = currentCoroutineContext()
+        val checkActive: () -> Unit = { coroutineContext.ensureActive() }
         if (!spec.isDownloadable) {
             return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
@@ -208,9 +221,16 @@ class AiModelDownloadManager(
             seedDownloadStagingFromPart(spec, staging)
             val failures = mutableListOf<AiModelFailureReason>()
             for (url in spec.mirrorUrls) {
-                currentCoroutineContext().ensureActive()
+                checkActive()
                 if (!isRunCurrent() || cancellation?.isCancelled == true) {
-                    withModelFileLock(spec) { publishStagingAsPartialLocked(spec, staging) }
+                    withModelFileLock(spec) {
+                        publishOrDiscardStagingLocked(
+                            spec = spec,
+                            staging = staging,
+                            currentRun = isRunCurrent(),
+                            verified = false
+                        )
+                    }
                     return@withContext abortedFailure()
                 }
                 when (val outcome = transfer(spec, url, staging, onProgress, cancellation)) {
@@ -223,7 +243,8 @@ class AiModelDownloadManager(
                                 isRunCurrent = isRunCurrent,
                                 commitRunIfCurrent = commitRunIfCurrent,
                                 cancellation = cancellation,
-                                publishPartialOnAbort = true
+                                publishPartialOnAbort = true,
+                                ensureActive = checkActive
                             )
                         ) {
                             is StageOutcome.Committed -> {
@@ -247,7 +268,14 @@ class AiModelDownloadManager(
                         }
                     }
                     TransferOutcome.CANCELLED -> {
-                        withModelFileLock(spec) { publishStagingAsPartialLocked(spec, staging) }
+                        withModelFileLock(spec) {
+                            publishOrDiscardStagingLocked(
+                                spec = spec,
+                                staging = staging,
+                                currentRun = isRunCurrent(),
+                                verified = false
+                            )
+                        }
                         return@withContext installFailure(AiModelFailureReason.TRANSPORT)
                     }
                     is TransferOutcome.Failed -> failures += outcome.reason
@@ -255,8 +283,23 @@ class AiModelDownloadManager(
             }
             val reason = aggregateFailures(failures)
             withModelFileLock(spec) {
-                publishStagingAsPartialLocked(spec, staging)
-                if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                val current = isRunCurrent()
+                if (!current) {
+                    publishOrDiscardStagingLocked(
+                        spec = spec,
+                        staging = staging,
+                        currentRun = false,
+                        verified = false
+                    )
+                    return@withModelFileLock abortedFailure()
+                }
+                publishOrDiscardStagingLocked(
+                    spec = spec,
+                    staging = staging,
+                    currentRun = true,
+                    verified = false
+                )
+                if (cancellation?.isCancelled == true) {
                     return@withModelFileLock abortedFailure()
                 }
                 if (!commitRunIfCurrent()) return@withModelFileLock abortedFailure()
@@ -270,7 +313,14 @@ class AiModelDownloadManager(
             // Any non-committed exit keeps received bytes resumable through the shared .part and
             // removes this transaction's unique staging path.
             if (staging.exists()) {
-                withModelFileLock(spec) { publishStagingAsPartialLocked(spec, staging) }
+                withModelFileLock(spec) {
+                    publishOrDiscardStagingLocked(
+                        spec = spec,
+                        staging = staging,
+                        currentRun = isRunCurrent(),
+                        verified = false
+                    )
+                }
             }
             runCatching { http.close() }
                 .onFailure { Timber.w(it, "Failed to close the model HTTP source") }
@@ -313,6 +363,8 @@ class AiModelDownloadManager(
         runStateLock: Any? = null,
         commitRunIfCurrent: () -> Boolean = { isRunCurrent() }
     ): Result<File> = withContext(ioDispatcher) {
+        val coroutineContext = currentCoroutineContext()
+        val checkActive: () -> Unit = { coroutineContext.ensureActive() }
         val pinned = candidates.filter { it.hasPinnedArtifact }
         if (pinned.isEmpty()) {
             return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
@@ -372,7 +424,8 @@ class AiModelDownloadManager(
                     isRunCurrent = isRunCurrent,
                     commitRunIfCurrent = commitRunIfCurrent,
                     cancellation = null,
-                    publishPartialOnAbort = false
+                    publishPartialOnAbort = false,
+                    ensureActive = checkActive
                 )
             ) {
                 is StageOutcome.Committed -> Result.success(stageOutcome.file)
@@ -555,7 +608,8 @@ class AiModelDownloadManager(
         isRunCurrent: () -> Boolean,
         commitRunIfCurrent: () -> Boolean,
         cancellation: AiModelDownloadCancellation?,
-        publishPartialOnAbort: Boolean
+        publishPartialOnAbort: Boolean,
+        ensureActive: () -> Unit
     ): StageOutcome = withModelFileLock(spec) {
         fun stale(): Boolean = !isRunCurrent() || cancellation?.isCancelled == true
         fun discardStaging() {
@@ -563,33 +617,47 @@ class AiModelDownloadManager(
                 Timber.w("Could not delete the rejected staging file %s", staging.name)
             }
         }
-        fun publishOnAbort() {
+        fun publishOnAbort(verified: Boolean) {
             if (publishPartialOnAbort && staging.exists()) {
-                publishStagingAsPartialLocked(spec, staging)
+                publishOrDiscardStagingLocked(
+                    spec = spec,
+                    staging = staging,
+                    currentRun = isRunCurrent(),
+                    verified = verified
+                )
             }
         }
 
+        ensureActive()
         if (stale()) {
-            publishOnAbort()
+            publishOnAbort(verified = false)
             return@withModelFileLock StageOutcome.Aborted
         }
         val failure = verifyStagingFile(spec, staging)
-        if (stale()) {
-            publishOnAbort()
-            return@withModelFileLock StageOutcome.Aborted
-        }
         if (failure != null) {
             discardStaging()
+            ensureActive()
+            if (stale()) return@withModelFileLock StageOutcome.Aborted
             return@withModelFileLock StageOutcome.Rejected(failure)
         }
-        val compatible = variantCompatibility.accepts(staging, spec.variantHint)
+        ensureActive()
         if (stale()) {
-            publishOnAbort()
+            publishOnAbort(verified = true)
             return@withModelFileLock StageOutcome.Aborted
         }
+        val compatible = variantCompatibility.accepts(staging, spec.variantHint)
+        ensureActive()
         if (!compatible) {
+            if (stale()) {
+                publishOnAbort(verified = true)
+                return@withModelFileLock StageOutcome.Aborted
+            }
             discardStaging()
             return@withModelFileLock StageOutcome.Rejected(AiModelFailureReason.INCOMPATIBLE)
+        }
+        if (stale()) {
+            publishOnAbort(verified = true)
+            return@withModelFileLock StageOutcome.Aborted
         }
         val outcome = promoteVerifiedFileLocked(
             spec = spec,
@@ -597,9 +665,12 @@ class AiModelDownloadManager(
             probeFailureSpec = probeFailureSpec,
             isRunCurrent = isRunCurrent,
             commitRunIfCurrent = commitRunIfCurrent,
-            cancellation = cancellation
+            cancellation = cancellation,
+            ensureActive = ensureActive
         )
-        if (outcome !is StageOutcome.Committed) publishOnAbort()
+        if (outcome !is StageOutcome.Committed && staging.exists()) {
+            publishOnAbort(verified = true)
+        }
         outcome
     }
 
@@ -609,7 +680,8 @@ class AiModelDownloadManager(
         probeFailureSpec: AiModelSpec,
         isRunCurrent: () -> Boolean,
         commitRunIfCurrent: () -> Boolean,
-        cancellation: AiModelDownloadCancellation?
+        cancellation: AiModelDownloadCancellation?,
+        ensureActive: () -> Unit
     ): StageOutcome {
         fun stale(): Boolean = !isRunCurrent() || cancellation?.isCancelled == true
         fun failureProbe(): StageOutcome = if (commitRunIfCurrent()) {
@@ -628,14 +700,15 @@ class AiModelDownloadManager(
         var backupMovedOriginal = false
         var promoteAttempted = false
         var promoted = false
-        var probeTouched = false
+        var probeWriteStarted = false
+        var probeDirty = false
         var probeSnapshot: AiModelProbeSnapshot? = null
         var committedFinal = false
 
         fun restoreProbeSnapshot() {
-            if (!probeTouched) return
+            if (!probeDirty) return
             probeSnapshot?.let { probes.restore(spec, it) }
-            probeTouched = false
+            probeDirty = false
         }
 
         fun cleanupAfterFailure() {
@@ -669,13 +742,25 @@ class AiModelDownloadManager(
         }
 
         try {
+            ensureActive()
             if (stale()) return StageOutcome.Aborted
             beforePromoteHook?.invoke()
+            ensureActive()
             if (stale()) return StageOutcome.Aborted
             val parent = finalFile.parentFile
             if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
                 return failureProbe()
             }
+            val snapshot = try {
+                beforeProbeSnapshotHook?.invoke()
+                probes.snapshot(spec).getOrThrow()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Timber.w(error, "Could not snapshot the probe journal before promotion")
+                return StageOutcome.StorageFailed
+            }
+            probeSnapshot = snapshot
             if (finalFile.exists()) {
                 val candidate = File(
                     finalFile.parentFile,
@@ -703,6 +788,7 @@ class AiModelDownloadManager(
                     backup = candidate
                 }
             }
+            ensureActive()
             if (stale()) {
                 restoreBackupLocked(
                     finalFile = finalFile,
@@ -713,6 +799,7 @@ class AiModelDownloadManager(
                 return StageOutcome.Aborted
             }
             promoteAttempted = true
+            ensureActive()
             if (!promote(staging, finalFile)) {
                 restoreBackupAfterFailedPromotion(
                     finalFile = finalFile,
@@ -723,6 +810,7 @@ class AiModelDownloadManager(
             }
             promoted = true
             afterPromoteHook?.invoke()
+            ensureActive()
             if (stale() || !commitRunIfCurrent()) {
                 rollbackPromotedModel(
                     staging = staging,
@@ -733,14 +821,17 @@ class AiModelDownloadManager(
                 return StageOutcome.Aborted
             }
 
-            probeSnapshot = probes.snapshot(spec)
-            probeTouched = true
+            ensureActive()
+            probeWriteStarted = true
+            probeDirty = true
             beforeSuccessProbeRecordHook?.invoke()
+            ensureActive()
             val recorded = probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
             if (!recorded) {
                 rollbackCurrentTransaction()
-                return failureProbe()
+                return StageOutcome.StorageFailed
             }
+            ensureActive()
             // State confirmation after probe persistence, still with the old backup in place.
             if (stale() || !commitRunIfCurrent()) {
                 rollbackCurrentTransaction()
@@ -753,11 +844,12 @@ class AiModelDownloadManager(
 
             val oldBackup = backup
             if (oldBackup != null) {
+                ensureActive()
                 beforeBackupDeleteHook?.invoke()
                 val deleted = deleteBackupFile(oldBackup)
                 if (!deleted && oldBackup.exists()) {
                     rollbackCurrentTransaction()
-                    return failureProbe()
+                    return StageOutcome.StorageFailed
                 }
                 backup = null
             }
@@ -773,8 +865,9 @@ class AiModelDownloadManager(
             throw cancelled
         } catch (error: Throwable) {
             Timber.e(error, "Model promotion failed")
+            val preserveProbe = probeWriteStarted
             cleanupAfterFailure()
-            return failureProbe()
+            return if (preserveProbe) StageOutcome.StorageFailed else failureProbe()
         }
     }
 
@@ -905,17 +998,32 @@ class AiModelDownloadManager(
         }
     }
 
-    private fun publishStagingAsPartialLocked(spec: AiModelSpec, staging: File) {
-        when {
-            !staging.exists() -> return
-            staging.length() <= 0L -> {
-                if (!staging.delete()) {
-                    Timber.w("Could not delete the empty staging file %s", staging.name)
-                }
-                return
-            }
-        }
+    private fun publishOrDiscardStagingLocked(
+        spec: AiModelSpec,
+        staging: File,
+        currentRun: Boolean,
+        verified: Boolean
+    ) {
+        if (!staging.exists()) return
         val target = partFile(spec)
+        // A stale transaction must never overwrite another run's shared resume cache, and content
+        // that was not verified must not enter that cache unless the owning run is still current
+        // and legitimately pausing a partial transfer.
+        val allowed = currentRun || (verified && !target.exists())
+        if (!allowed) {
+            if (staging.length() > 0L || staging.exists()) {
+                if (!staging.delete()) {
+                    Timber.w("Could not discard the staging file %s", staging.name)
+                }
+            }
+            return
+        }
+        if (staging.length() <= 0L) {
+            if (!staging.delete()) {
+                Timber.w("Could not delete the empty staging file %s", staging.name)
+            }
+            return
+        }
         val parent = target.parentFile
         if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
             Timber.w("Could not recreate the model directory for %s", spec.id)

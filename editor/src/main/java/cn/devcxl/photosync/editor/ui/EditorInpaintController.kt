@@ -207,7 +207,12 @@ internal class EditorInpaintController(
             closeStaleImportStream(input)
             return
         }
-        launchWork(guardRunId) {
+        val previous = installJob
+        installJob = scope.launchOwnedImport(input) { stream ->
+            if (guardRunId != null && !inferenceBar.isRunCurrent(guardRunId)) {
+                return@launchOwnedImport
+            }
+            previous?.cancel()
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_inpaint_model_importing)
             )
@@ -215,7 +220,7 @@ internal class EditorInpaintController(
             inferenceBar.setCancelHandler(runId) { cancelInstallRun(runId) }
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
-                input = input,
+                input = stream,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
                 runStateLock = inferenceBar.runStateLock,
                 commitRunIfCurrent = { inferenceBar.commitRunIfCurrent(runId) }
