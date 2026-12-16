@@ -65,7 +65,7 @@ class CropOverlayView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            cancelActiveDrag()
+            cancelGestureState()
             invalidate()
         }
 
@@ -154,10 +154,35 @@ class CropOverlayView @JvmOverloads constructor(
      */
     private fun updateCanvasRect(rect: CanvasRect) {
         if (_canvasRect == rect) return
-        touchSequenceValid = false
-        cancelActiveDrag()
+        cancelGestureState()
         _canvasRect = rect
         refreshProjection(canvasTransform)
+    }
+
+    /**
+     * Safely cancels any in-flight handle drag, pinch/pan sequence, compare hold timer or held
+     * compare state. The handle stops at its last applied value and old touch events are ignored
+     * until a fresh ACTION_DOWN.
+     */
+    fun cancelActiveGesture() {
+        cancelGestureState()
+    }
+
+    /**
+     * Applies a new canvas rectangle and transform together, cancelling any in-flight gesture when
+     * the rectangle actually changed so all projection math stays on one atomic geometry state.
+     *
+     * @param canvasRect New canvas rectangle in parent/window pixels.
+     * @param transform Canvas zoom/pan transform for the new rectangle.
+     */
+    fun applyCanvasGeometry(canvasRect: CanvasRect, transform: CanvasTransform) {
+        canvasRectAssigned = true
+        if (_canvasRect != canvasRect) {
+            cancelGestureState()
+            _canvasRect = canvasRect
+        }
+        canvasTransform = transform
+        refreshProjection(transform)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -182,9 +207,8 @@ class CropOverlayView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (canvasRect.isEmpty) {
-            if (touchSequenceValid) {
-                touchSequenceValid = false
-                cancelActiveDrag()
+            if (touchSequenceValid || compareHolding) {
+                cancelGestureState()
             }
             return false
         }
@@ -347,13 +371,21 @@ class CropOverlayView @JvmOverloads constructor(
         }
     }
 
-    private fun cancelActiveDrag() {
+    private fun cancelGestureState() {
+        touchSequenceValid = false
         mainHandler.removeCallbacks(compareRunnable)
         if (compareHolding) {
             compareHolding = false
             listener?.onCompareHold(false)
         }
         finishActiveDrag()
+        lastTouchX = 0.0f
+        lastTouchY = 0.0f
+        gestureStartTransform = CanvasTransform()
+        gestureStartSpan = 1.0f
+        gestureStartFocusX = 0.5f
+        gestureStartFocusY = 0.5f
+        invalidate()
     }
 
     private fun refreshProjection(transform: CanvasTransform) {

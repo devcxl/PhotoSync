@@ -86,6 +86,7 @@ class EditorActivity : AppCompatActivity(),
     private lateinit var workspaceController: EditorWorkspaceController
     private val modelImport = EditorModelImportLauncher(this)
     private val renderer = EditorGlRenderer()
+    private lateinit var redrawGate: EditorCanvasRedrawGate
     private lateinit var renderSettings: EditorRenderSettings
     private lateinit var editorSettings: EditorSettings
     private lateinit var undoController: EditorUndoController
@@ -115,6 +116,7 @@ class EditorActivity : AppCompatActivity(),
         super.onCreate(savedInstanceState)
         binding = ActivityEditorBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        redrawGate = EditorCanvasRedrawGate { binding.glSurfaceView.requestRender() }
         applyImmersiveMode()
         applyScreenOnPolicy()
         // One coherent settings snapshot per editor session: preview resolution, quality and undo
@@ -203,7 +205,7 @@ class EditorActivity : AppCompatActivity(),
             scope = lifecycleScope,
             panelProvider = { panel },
             sourceProvider = { previewSession.source },
-            onWarpsPublished = { binding.glSurfaceView.requestRender() },
+            onWarpsPublished = { redrawGate.request() },
             onPreviewStatus = { EditorPortraitStatusBinder.render(binding, it) },
             onGraphEdited = { renderCoordinator.renderCurrentGraph(useProxy = true) },
             onGraphCommitted = {
@@ -222,7 +224,8 @@ class EditorActivity : AppCompatActivity(),
             scope = lifecycleScope,
             isRaw = { isRaw },
             panelProvider = { panel },
-            overlaySyncProvider = { overlaySync }
+            overlaySyncProvider = { overlaySync },
+            redraw = redrawGate
         )
         rawDenoiseCoordinator = EditorRawDenoiseCoordinator(
             sourcePath = sourcePath,
@@ -292,7 +295,8 @@ class EditorActivity : AppCompatActivity(),
             historyCoordinator = historyCoordinator,
             portraitHost = portraitHost,
             renderCoordinatorProvider = { renderCoordinator },
-            cancelSettle = { mainHandler.removeCallbacks(settleFullQualityRunnable) }
+            cancelSettle = { mainHandler.removeCallbacks(settleFullQualityRunnable) },
+            redraw = redrawGate
         )
     }
 
@@ -314,7 +318,7 @@ class EditorActivity : AppCompatActivity(),
                 renderCoordinator.renderCurrentGraph(useProxy = false)
                 renderCoordinator.updateHistoryButtons()
             },
-            onRepaintRequested = { binding.glSurfaceView.requestRender() },
+            onRepaintRequested = { redrawGate.request() },
             launchImport = modelImport::launch,
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
@@ -548,8 +552,12 @@ class EditorActivity : AppCompatActivity(),
         exportCoordinator.export(sourcePath, photoId, isRaw, undoController.currentGraph)
     }
 
-    override fun onCanvasTransformChanged(transform: CanvasTransform) =
+    override fun onCanvasTransformChanged(transform: CanvasTransform) {
+        if (::workspaceController.isInitialized) {
+            workspaceController.onCanvasTransformChanged(transform)
+        }
         gestureHost.onCanvasTransformChanged(transform)
+    }
 
     private fun loadInitialPhotoAndEditState() {
         lifecycleScope.launch {
@@ -583,8 +591,30 @@ class EditorActivity : AppCompatActivity(),
             workspaceBackCallback.isEnabled = true
         }
 
+        override fun previewImageAspect(): Float = previewAspect()
+
+        override fun onCanvasRectChangeStarted(previousRect: CanvasRect, nextRect: CanvasRect) {
+            redrawGate.beginBatch()
+            // Cancel in-flight canvas gestures with second-finger-preemption safety before sizes
+            // change: handles stop at their last applied value, brush strokes roll back their
+            // uncommitted increment, and a held compare restores After.
+            binding.cropOverlayView.cancelActiveGesture()
+            binding.liquifyBrushOverlayView.cancelActiveGesture()
+            binding.bodyGuideOverlayView.cancelActiveGesture()
+            binding.inpaintBrushOverlayView.cancelActiveGesture()
+            onCompareChanged(false)
+        }
+
         override fun applyCanvasRect(canvasRect: CanvasRect) {
-            renderer.updateCanvasRect(canvasRect)
+            renderCoordinator.applyResizeCanvasRect(canvasRect)
+        }
+
+        override fun applyCanvasTransform(transform: CanvasTransform) {
+            renderCoordinator.applyResizeCanvasTransform(transform)
+        }
+
+        override fun requestCanvasRedraw() {
+            redrawGate.endBatchWithSingleRedraw()
         }
 
         override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {

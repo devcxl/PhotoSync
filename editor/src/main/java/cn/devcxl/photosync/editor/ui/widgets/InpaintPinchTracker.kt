@@ -61,9 +61,13 @@ internal class InpaintPinchTracker {
             .panByPixels(focusX - startFocusX, focusY - startFocusY, canvasRect)
     }
 
-    /** Clears the gesture state without producing a transform. */
+    /** Clears the gesture state and its pinch start without producing a transform. */
     fun reset() {
         isActive = false
+        startTransform = CanvasTransform()
+        startSpan = 1.0f
+        startFocusX = 0.0f
+        startFocusY = 0.0f
     }
 
     private fun spanOf(event: MotionEvent): Float {

@@ -146,9 +146,33 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
      */
     private fun updateCanvasRect(rect: CanvasRect) {
         if (_canvasRect == rect) return
-        touchSequenceValid = false
-        onGestureCancelled()
+        cancelGestureState()
         _canvasRect = rect
+        refreshProjection()
+    }
+
+    /**
+     * Discards the in-flight stroke/pinch sequence while keeping every committed stroke, brush mode,
+     * radius and quality state. Old touch events are ignored until a fresh ACTION_DOWN.
+     */
+    fun cancelActiveGesture() {
+        cancelGestureState()
+    }
+
+    /**
+     * Applies a new canvas rectangle and transform together, cancelling any in-flight gesture when
+     * the rectangle actually changed.
+     *
+     * @param canvasRect New canvas rectangle in parent/window pixels.
+     * @param transform Canvas zoom/pan transform for the new rectangle.
+     */
+    fun applyCanvasGeometry(canvasRect: CanvasRect, transform: CanvasTransform) {
+        canvasRectAssigned = true
+        if (_canvasRect != canvasRect) {
+            cancelGestureState()
+            _canvasRect = canvasRect
+        }
+        canvasTransform = transform
         refreshProjection()
     }
 
@@ -171,9 +195,8 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (canvasRect.isEmpty) {
-            if (touchSequenceValid) {
-                touchSequenceValid = false
-                onGestureCancelled()
+            if (touchSequenceValid || pinchTracker.isActive || activePoints != null) {
+                cancelGestureState()
             }
             return false
         }
@@ -308,11 +331,18 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     }
 
     private fun onGestureCancelled(): Boolean {
+        cancelGestureState()
+        return true
+    }
+
+    private fun cancelGestureState() {
+        touchSequenceValid = false
         abortActiveStroke()
         pinchTracker.reset()
         brushCentre = null
+        lastSampleX = 0.0f
+        lastSampleY = 0.0f
         invalidate()
-        return true
     }
 
     private fun commitActiveStroke() {

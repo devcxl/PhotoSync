@@ -51,9 +51,14 @@ internal class LiquifyGestures(
     }
 
     override fun onLiquifyStrokeFinished(committed: Boolean) {
-        if (committed) session.commitStroke() else session.cancelStroke()
-        onMeshChanged()
-        onStrokeFinished()
+        if (committed) {
+            session.commitStroke()
+            onMeshChanged()
+            onStrokeFinished()
+        } else {
+            session.cancelStroke()
+            onMeshChanged()
+        }
     }
 
     override fun onLiquifyCanvasTransformChanged(transform: CanvasTransform) {

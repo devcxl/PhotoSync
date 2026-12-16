@@ -11,6 +11,7 @@ import cn.devcxl.photosync.editor.domain.BaseLook
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifySession
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.render.CanvasViewportTransform
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
@@ -37,7 +38,10 @@ internal class EditorRenderCoordinator(
     private val scope: CoroutineScope,
     private val isRaw: () -> Boolean,
     private val panelProvider: () -> EditorPanelController,
-    private val overlaySyncProvider: () -> EditorOverlaySync
+    private val overlaySyncProvider: () -> EditorOverlaySync,
+    private val redraw: EditorCanvasRedrawGate = EditorCanvasRedrawGate {
+        binding.glSurfaceView.requestRender()
+    }
 ) {
 
     private var stagedCloudKey: String? = null
@@ -57,7 +61,7 @@ internal class EditorRenderCoordinator(
         overlaySyncProvider().sync(graph)
         panel.refresh()
         updateBaseLookPill(graph.baseLook)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
         if (!lutWarm) preloadLutAsync(graph)
     }
 
@@ -81,7 +85,7 @@ internal class EditorRenderCoordinator(
         previewSession.applyGraph(preview, useProxy = false)
         syncCloudLayer(graph)
         syncSkyLayer(graph)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
     }
 
     /** Mirrors a pinch/pan gesture into the renderer and every overlay. */
@@ -89,13 +93,27 @@ internal class EditorRenderCoordinator(
         renderer.canvasTransform =
             CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
         overlaySyncProvider().syncCanvasTransform(transform)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
+    }
+
+    /** Publishes the resized canvas rectangle to the GL viewport/letterbox. */
+    fun applyResizeCanvasRect(canvasRect: CanvasRect) {
+        renderer.updateCanvasRect(canvasRect)
+    }
+
+    /**
+     * Publishes the resize-adapted transform to the renderer without requesting a redraw; the
+     * caller requests one frame after all four overlays share the same geometry.
+     */
+    fun applyResizeCanvasTransform(transform: CanvasTransform) {
+        renderer.canvasTransform =
+            CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
     }
 
     /** Re-stages the liquify grid after a stroke or a reset. */
     fun publishLiquifyMesh() {
         previewSession.applyLiquifyMesh(liquifySession.mesh)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
     }
 
     /** Shows the `BaseLook` pill only for RAW sources that carry a linear buffer. */
@@ -128,7 +146,7 @@ internal class EditorRenderCoordinator(
         cloudJob = scope.launch {
             val pixels = withContext(Dispatchers.IO) { previewSession.decodeCloudLayer(graph) }
             previewSession.applyCloudLayer(pixels)
-            binding.glSurfaceView.requestRender()
+            redraw.request()
         }
     }
 
@@ -156,7 +174,7 @@ internal class EditorRenderCoordinator(
         skyJob = scope.launch {
             val layer = withContext(Dispatchers.IO) { previewSession.prepareSkyLayer(graph) }
             previewSession.applySkyLayer(layer)
-            binding.glSurfaceView.requestRender()
+            redraw.request()
         }
     }
 
@@ -167,7 +185,7 @@ internal class EditorRenderCoordinator(
         scope.launch {
             val loaded = withContext(Dispatchers.IO) { previewSession.preloadLut(graph) }
             if (loaded && undoController.currentGraph.color.lut?.id == graph.color.lut?.id) {
-                binding.glSurfaceView.requestRender()
+                redraw.request()
             }
         }
     }

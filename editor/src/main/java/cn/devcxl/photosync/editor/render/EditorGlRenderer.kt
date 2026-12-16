@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.render
 
+import kotlin.math.roundToInt
+
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -38,7 +40,10 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
     private val pipeline = PreviewPassPipeline()
     private val stateLock = Any()
 
+    @Volatile
     private var viewportWidth: Int = 1
+
+    @Volatile
     private var viewportHeight: Int = 1
 
     /**
@@ -118,8 +123,10 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
     /**
      * Publishes the workspace canvas rectangle in pixels.
      *
-     * An empty rectangle (single-window drawer state) keeps the viewport untouched and disables
-     * coordinate operations through [canvasRect]'s empty state.
+     * A non-empty rectangle also updates the renderer's viewport size so the letterbox math and
+     * draw requests match the new canvas before the single resize redraw. An empty rectangle
+     * (single-window drawer state) keeps the viewport untouched and disables coordinate operations
+     * through [canvasRect]'s empty state.
      */
     fun updateCanvasRect(rect: CanvasRect) {
         synchronized(stateLock) {
@@ -132,6 +139,8 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
                 )
             } else {
                 canvasRect = rect
+                viewportWidth = rect.width.roundToInt().coerceAtLeast(1)
+                viewportHeight = rect.height.roundToInt().coerceAtLeast(1)
             }
         }
     }

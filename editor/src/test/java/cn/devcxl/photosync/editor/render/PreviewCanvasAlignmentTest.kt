@@ -97,6 +97,65 @@ class PreviewCanvasAlignmentTest {
         assertEquals(expected, actual)
     }
 
+    @Test
+    fun shouldKeepBeforeAfterAlignedWithResizedTransformAndViewport() {
+        val oldRect = CanvasRect(32f, 68f, 476f, 276f)
+        val newRect = CanvasRect(32f, 68f, 348f, 276f)
+        val oldTransform = CanvasTransform(scale = 2.5f, offsetX = 0.15f, offsetY = -0.12f)
+        val resized = oldTransform.resized(oldRect, newRect, imageAspect = 1.5f)
+
+        val request = frameRequest().copy(
+            viewportWidth = newRect.width.toInt(),
+            viewportHeight = newRect.height.toInt(),
+            canvas = CanvasViewportTransform(
+                scale = resized.scale,
+                offsetX = resized.offsetX,
+                offsetY = resized.offsetY
+            )
+        )
+        val before = request.copy(compareOriginal = true)
+        val frame = PreviewFrameInput(
+            textureId = 1,
+            isLinear = false,
+            aspect = 1.5f,
+            texelWidth = 1500,
+            texelHeight = 1000
+        )
+
+        val editedDraw = PreviewDrawRequests.viewportPassB(request, frame, 0, 0f)
+        val beforeDraw = PreviewDrawRequests.viewportPassB(before, frame, 0, 0f)
+        assertEquals(editedDraw.scaleX, beforeDraw.scaleX, 1e-4f)
+        assertEquals(editedDraw.scaleY, beforeDraw.scaleY, 1e-4f)
+        assertEquals(editedDraw.offsetX, beforeDraw.offsetX, 1e-4f)
+        assertEquals(editedDraw.offsetY, beforeDraw.offsetY, 1e-4f)
+
+        val expectedScale = CanvasLetterbox.scale(
+            imageAspect = 1.5f,
+            viewAspect = newRect.width / newRect.height,
+            rawZoom = resized.scale
+        )
+        assertEquals(expectedScale.first, editedDraw.scaleX, 1e-4f)
+        assertEquals(expectedScale.second, editedDraw.scaleY, 1e-4f)
+
+        val graph = EditGraph()
+        val expectedImage = CanvasLetterbox.imageRect(
+            canvasRect = newRect,
+            imageAspect = 1.5f,
+            rawScale = resized.scale,
+            offsetX = resized.offsetX,
+            offsetY = resized.offsetY
+        )
+        val actualImage = EditorPreviewGeometry.previewImageRect(
+            canvasRect = newRect,
+            graph = graph,
+            tool = EditorTool.EXPOSURE,
+            sourceAspect = 1.5f,
+            transform = resized
+        )
+        assertEquals(expectedImage, actualImage)
+        assertEquals(resized.scale, oldTransform.scale, 1e-4f)
+    }
+
     private fun frameRequest(): PreviewFrameRequest {
         val canvasRect = CanvasRect(32f, 68f, 476f, 276f)
         return PreviewFrameRequest(
