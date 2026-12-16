@@ -28,7 +28,8 @@ internal class RawDenoisePanelBinder(
     private val binding: EditorRawDenoisePanelBinding,
     private val undoController: EditorUndoController,
     private val host: Host,
-    private val defaultStrength: () -> Int
+    private val defaultStrength: () -> Int,
+    private val isEditLocked: () -> Boolean = { false }
 ) {
 
     /** Everything the panel needs from the editor host. */
@@ -91,6 +92,10 @@ internal class RawDenoisePanelBinder(
                     id: Long
                 ) {
                     if (suppressSpinnerCallback || !binding.rawDenoiseIsoSpinner.isShown) return
+                    if (isEditLocked()) {
+                        undoController.currentGraph.rawDenoise.isoOverride?.let(::selectSpinnerIso)
+                        return
+                    }
                     if (!host.isLinearRawSource()) return
                     val iso = isoChoices.getOrNull(position) ?: return
                     val current = undoController.currentGraph.rawDenoise
@@ -111,7 +116,7 @@ internal class RawDenoisePanelBinder(
                         RawDenoiseOps.MAX_STRENGTH
                     )
                     binding.rawDenoiseStrengthValue.text = percentText(strength)
-                    if (!fromUser) return
+                    if (!fromUser || isEditLocked()) return
                     val updated = undoController.onParameterDrag(
                         undoController.currentGraph.copy(
                             rawDenoise = undoController.currentGraph.rawDenoise.copy(strength = strength)
@@ -124,18 +129,22 @@ internal class RawDenoisePanelBinder(
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
 
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (isEditLocked()) return
                     undoController.onParameterRelease()
                     host.onRawDenoiseCommitted(undoController.currentGraph, EditParameterKey.AI_RAW_DENOISE)
                 }
             }
         )
         binding.rawDenoiseIsoAutoChip.setOnClickListener {
+            if (isEditLocked()) return@setOnClickListener
             if (undoController.currentGraph.rawDenoise.isoOverride == null) {
                 return@setOnClickListener
             }
             commit { graph -> graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = null)) }
         }
-        binding.rawDenoiseIsoManualChip.setOnClickListener { enableManualIso() }
+        binding.rawDenoiseIsoManualChip.setOnClickListener {
+            if (!isEditLocked()) enableManualIso()
+        }
         // The adapter's first selection arrives during inflation; release the guard only after it
         // had a chance to run, so a restored manual ISO is never overwritten by the default row.
         binding.rawDenoiseIsoSpinner.post { suppressSpinnerCallback = false }
@@ -185,6 +194,10 @@ internal class RawDenoisePanelBinder(
     }
 
     private fun onSwitchToggled() {
+        if (isEditLocked()) {
+            binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
+            return
+        }
         val graph = undoController.currentGraph
         if (!host.isLinearRawSource()) {
             binding.rawDenoiseSwitch.isChecked = graph.rawDenoise.enabled
@@ -235,6 +248,7 @@ internal class RawDenoisePanelBinder(
     }
 
     private fun commit(transform: (EditGraph) -> EditGraph) {
+        if (isEditLocked()) return
         val updated = undoController.onParameterDrag(
             transform(undoController.currentGraph),
             EditParameterKey.AI_RAW_DENOISE

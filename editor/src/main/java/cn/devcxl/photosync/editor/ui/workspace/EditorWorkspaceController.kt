@@ -9,8 +9,12 @@ import android.view.MotionEvent
 import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CompoundButton
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 
 import androidx.core.content.ContextCompat
@@ -21,10 +25,13 @@ import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.AndroidEditorModalPresenter
+import cn.devcxl.photosync.editor.ui.EditorEditLock
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
+import cn.devcxl.photosync.editor.ui.widgets.CurveCanvasView
+import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
 
 /**
  * High-level workspace coordinator and test seam for the landscape editor.
@@ -47,7 +54,8 @@ class EditorWorkspaceController(
     private val modalPresenter: EditorModalPresenter =
         AndroidEditorModalPresenter(binding.root.context),
     val modalRestorationPolicy: EditorModalRestorationPolicy =
-        EditorModalRestorationPolicy.NeverRestore
+        EditorModalRestorationPolicy.NeverRestore,
+    val editLock: EditorEditLock = EditorEditLock()
 ) {
 
     private val modalArbiter = EditorModalArbiter(
@@ -80,6 +88,14 @@ class EditorWorkspaceController(
     /** Whether the parameter drawer is expanded; collapsed by default. */
     var isDrawerExpanded: Boolean = false
         private set
+
+    /** True while a full-resolution export is running and editing is locked. */
+    var isExporting: Boolean = false
+        private set
+
+    /** True while the shared central edit lock rejects graph-mutating actions. */
+    val isEditLocked: Boolean
+        get() = editLock.isLocked
 
     /** Latest computed layout budget, or `null` before the first window measurement. */
     var currentLayout: EditorWorkspaceLayout? = null
@@ -143,6 +159,8 @@ class EditorWorkspaceController(
     private var pendingLayoutWhileModal = false
     private var released = false
     private var pendingFocusAnchor: View? = null
+    private val lockedTopBarViews = mutableMapOf<View, Pair<Boolean, Float>>()
+    private val lockedControls = mutableMapOf<View, Boolean>()
 
     /** True once [release] has run for editor destruction. */
     val isReleased: Boolean
@@ -164,6 +182,10 @@ class EditorWorkspaceController(
         val anchor = pendingFocusAnchor
         pendingFocusAnchor = null
         EditorModalFocusAnchors.focusAnchor(binding, anchor)
+    }
+
+    init {
+        editLock.addListener(::applyEditLockState)
     }
 
     /**
@@ -476,13 +498,59 @@ class EditorWorkspaceController(
     /** Shows inline status-slot feedback with an already localized [message]. */
     fun showFeedback(message: CharSequence) = statusSlot.show(message)
 
+    /**
+     * Starts or ends the non-blocking export state.
+     *
+     * While exporting the Export button shows its spinner and rejects duplicate taps, the status
+     * slot shows sticky progress text (never a fabricated percentage), and the central [editLock]
+     * rejects every EditGraph-mutating panel action, canvas edit gesture, Undo/Redo, Done and
+     * repeat export. Browsing, zoom/pan, compare and category/tool/drawer navigation stay enabled.
+     * No full-screen overlay or modal is shown.
+     *
+     * @param exporting True when the bake starts, false when it finishes, fails or is cancelled.
+     */
+    fun setExporting(exporting: Boolean) {
+        if (isExporting == exporting) return
+        isExporting = exporting
+        if (exporting) {
+            editLock.setLocked(true)
+            applyExportVisualState(true)
+            statusSlot.setProgress(R.string.editor_exporting)
+        } else {
+            editLock.setLocked(false)
+            applyExportVisualState(false)
+            statusSlot.clearProgress()
+        }
+    }
+
+    /**
+     * Re-applies the export edit lock to newly created or refreshed drawer controls.
+     *
+     * Called after navigation switches tools while locked, so dynamically rebuilt panel controls
+     * stay disabled until the export ends or fails.
+     */
+    fun refreshEditLockViews() {
+        if (!editLock.isLocked) return
+        lockInteractiveControls(binding.drawerContent)
+        lockInteractiveControls(binding.aspectChipScroll)
+        lockInteractiveControls(binding.baseLookToggle)
+        topBarLockViews().forEach { view ->
+            view.isEnabled = false
+            view.alpha = DISABLED_ALPHA
+        }
+    }
+
     /** Records one synced photo for the status-slot chip. */
     fun recordSyncedPhoto() = statusSlot.recordSyncedPhoto()
 
     @SuppressLint("ClickableViewAccessibility")
     private fun bindTopBarChrome() {
-        binding.btnUndo.setOnClickListener { if (!isModalActive) host.onUndoRequested() }
-        binding.btnRedo.setOnClickListener { if (!isModalActive) host.onRedoRequested() }
+        binding.btnUndo.setOnClickListener {
+            if (!isModalActive && !editLock.isLocked) host.onUndoRequested()
+        }
+        binding.btnRedo.setOnClickListener {
+            if (!isModalActive && !editLock.isLocked) host.onRedoRequested()
+        }
         binding.btnCompare.setOnTouchListener { _, event ->
             if (isModalActive) return@setOnTouchListener true
             when (event.actionMasked) {
@@ -498,13 +566,13 @@ class EditorWorkspaceController(
             false
         }
         binding.baseLookToggle.onLookSelected = { baseLook ->
-            if (!isModalActive) host.onBaseLookSelected(baseLook)
+            if (!isModalActive && !editLock.isLocked) host.onBaseLookSelected(baseLook)
         }
         binding.btnDone.setOnClickListener {
-            if (!isModalActive) host.onSaveAndFinishRequested()
+            if (!isModalActive && !editLock.isLocked) host.onSaveAndFinishRequested()
         }
         binding.btnExport.setOnClickListener {
-            if (!isModalActive) host.onExportRequested()
+            if (!isModalActive && !editLock.isLocked && !isExporting) host.onExportRequested()
         }
     }
 
@@ -782,6 +850,87 @@ class EditorWorkspaceController(
         binding.inpaintBrushOverlayView.applyCanvasGeometry(canvasRect, transform)
     }
 
+    private fun applyEditLockState(locked: Boolean) {
+        applyOverlayEditLock(locked)
+        if (locked) {
+            lockTopBarViews()
+            refreshEditLockViews()
+        } else {
+            unlockLockedViews()
+        }
+        host.onEditLockChanged(locked)
+    }
+
+    private fun applyOverlayEditLock(locked: Boolean) {
+        binding.cropOverlayView.editLocked = locked
+        binding.liquifyBrushOverlayView.editLocked = locked
+        binding.bodyGuideOverlayView.editLocked = locked
+        binding.inpaintBrushOverlayView.editLocked = locked
+    }
+
+    private fun applyExportVisualState(exporting: Boolean) {
+        val icon = if (exporting) {
+            null
+        } else {
+            ContextCompat.getDrawable(binding.btnExport.context, R.drawable.ic_editor_export_24)
+        }
+        binding.btnExport.setImageDrawable(icon)
+        binding.btnExportSpinner.visibility = if (exporting) View.VISIBLE else View.GONE
+        binding.btnExport.isEnabled = !exporting
+    }
+
+    private fun topBarLockViews(): List<View> = listOf(
+        binding.btnUndo,
+        binding.btnRedo,
+        binding.btnDone,
+        binding.btnExport,
+        binding.baseLookToggle
+    )
+
+    private fun lockTopBarViews() {
+        topBarLockViews().forEach { view ->
+            if (!lockedTopBarViews.containsKey(view)) {
+                lockedTopBarViews[view] = view.isEnabled to view.alpha
+            }
+            view.isEnabled = false
+            view.alpha = DISABLED_ALPHA
+        }
+        lockInteractiveControls(binding.baseLookToggle)
+    }
+
+    private fun lockInteractiveControls(root: View) {
+        if (isLockableControl(root)) {
+            if (!lockedControls.containsKey(root)) lockedControls[root] = root.isEnabled
+            root.isEnabled = false
+        }
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                lockInteractiveControls(root.getChildAt(index))
+            }
+        }
+    }
+
+    private fun isLockableControl(view: View): Boolean {
+        // Spinner is itself a ViewGroup; check concrete interactive controls before the container
+        // early-return so the RAW ISO selector is disabled instead of only its children.
+        when (view) {
+            is Spinner, is DialSeekBar, is SeekBar, is CompoundButton, is EditText,
+            is CurveCanvasView -> return true
+        }
+        if (view is ViewGroup) return false
+        return view.isClickable || view.isLongClickable
+    }
+
+    private fun unlockLockedViews() {
+        lockedControls.forEach { (view, enabled) -> view.isEnabled = enabled }
+        lockedControls.clear()
+        lockedTopBarViews.forEach { (view, state) ->
+            view.isEnabled = state.first
+            view.alpha = state.second
+        }
+        lockedTopBarViews.clear()
+    }
+
     private fun density(): Float =
         binding.root.resources.displayMetrics.density.takeIf { it > 0f && it.isFinite() } ?: 1f
 
@@ -844,4 +993,8 @@ class EditorWorkspaceController(
     }
 
     private fun dpToPx(valueDp: Float): Int = Math.round(valueDp * density())
+
+    private companion object {
+        private const val DISABLED_ALPHA = 0.4f
+    }
 }

@@ -118,6 +118,16 @@ interface EditorWorkspaceHost {
     fun onExportRequested()
 
     /**
+     * The central non-modal edit lock entered or left the export-locked state.
+     *
+     * Hosts forward this to the panel/gesture coordinators so mutations and canvas edit gestures
+     * stay blocked while browsing, zoom/pan, compare and drawer navigation remain available.
+     *
+     * @param locked True while editing must be rejected.
+     */
+    fun onEditLockChanged(locked: Boolean) {}
+
+    /**
      * Opens the system document picker for an on-device model import.
      *
      * @param importer Receiver for the selected model stream.

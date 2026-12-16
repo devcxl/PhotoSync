@@ -57,6 +57,17 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     /** Stroke and gesture callbacks. */
     var listener: Listener? = null
 
+    /**
+     * While true, liquify strokes are cancelled/rolled back and touches fall through to the
+     * canvas browse overlay underneath so zoom/pan and compare stay available.
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureAndRollback()
+        }
+
     /** Width/height ratio of the frame the GL canvas currently renders. */
     var frameAspect: Float = 1.0f
         set(value) {
@@ -186,6 +197,12 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (editLocked) {
+            if (touchSequenceValid || strokeActive || pinchActive) {
+                cancelGestureAndRollback()
+            }
+            return false
+        }
         if (canvasRect.isEmpty) {
             if (touchSequenceValid || strokeActive || pinchActive) {
                 onGestureCancelled()

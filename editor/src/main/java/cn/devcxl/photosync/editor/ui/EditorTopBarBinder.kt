@@ -10,25 +10,29 @@ import cn.devcxl.photosync.editor.domain.BaseLook
 
 /**
  * Binds the visual state of the editor top bar (undo/redo enablement and alpha, `BaseLook` toggle,
- * Done/Export spinners) to the edit history. Status-slot content (compare, feedback, new photos)
- * is owned by [cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot].
+ * Done spinner) to the edit history. Status-slot content (compare, export progress, feedback, new
+ * photos) is owned by [cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot].
  *
  * Click and touch handlers are wired by [cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController]
  * so the activity only assembles and forwards through the narrow workspace host.
  */
 internal class EditorTopBarBinder(
     private val binding: ActivityEditorBinding,
-    private val historyCoordinator: EditorHistoryCoordinator
+    private val historyCoordinator: EditorHistoryCoordinator,
+    private val isEditLocked: () -> Boolean = { false }
 ) {
+
+    private var saving = false
 
     init {
         updateHistoryButtons()
     }
 
-    /** Enables or dims undo/redo from the current history depth. */
+    /** Enables or dims undo/redo from the current history depth while no edit lock is active. */
     fun updateHistoryButtons() {
-        val canUndo = historyCoordinator.canUndo
-        val canRedo = historyCoordinator.canRedo
+        val locked = isEditLocked()
+        val canUndo = historyCoordinator.canUndo && !locked
+        val canRedo = historyCoordinator.canRedo && !locked
         binding.btnUndo.isEnabled = canUndo
         binding.btnRedo.isEnabled = canRedo
         binding.btnUndo.alpha = if (canUndo) 1.0f else DISABLED_ALPHA
@@ -42,22 +46,10 @@ internal class EditorTopBarBinder(
         binding.baseLookToggle.setLook(baseLook)
     }
 
-    /** Shows or hides the in-button spinner and full-resolution export progress overlay. */
-    fun setExporting(exporting: Boolean) {
-        binding.btnExport.isEnabled = !exporting
-        val icon = if (exporting) {
-            null
-        } else {
-            ContextCompat.getDrawable(binding.btnExport.context, R.drawable.ic_editor_export_24)
-        }
-        binding.btnExport.setImageDrawable(icon)
-        binding.btnExportSpinner.visibility = if (exporting) View.VISIBLE else View.GONE
-        fadeOverlay(binding.exportProgressOverlay, exporting)
-    }
-
     /** Shows an in-button circular spinner inside Done while preview persistence runs. */
     fun setSaving(saving: Boolean) {
-        binding.btnDone.isEnabled = !saving
+        this.saving = saving
+        binding.btnDone.isEnabled = !saving && !isEditLocked()
         val icon = if (saving) {
             null
         } else {
@@ -67,23 +59,13 @@ internal class EditorTopBarBinder(
         binding.btnDoneSpinner.visibility = if (saving) View.VISIBLE else View.GONE
     }
 
-    private fun fadeOverlay(overlay: View, visible: Boolean) {
-        overlay.animate().cancel()
-        if (visible) {
-            overlay.alpha = 0.0f
-            overlay.visibility = View.VISIBLE
-            overlay.animate().alpha(1.0f).setDuration(OVERLAY_FADE_MS).withEndAction(null).start()
-        } else if (overlay.visibility == View.VISIBLE) {
-            overlay.animate()
-                .alpha(0.0f)
-                .setDuration(OVERLAY_FADE_MS)
-                .withEndAction { overlay.visibility = View.GONE }
-                .start()
-        }
+    /** Re-applies history/Done enablement after the shared edit lock toggles. */
+    fun onEditLockChanged() {
+        updateHistoryButtons()
+        binding.btnDone.isEnabled = !saving && !isEditLocked()
     }
 
     private companion object {
         private const val DISABLED_ALPHA = 0.4f
-        private const val OVERLAY_FADE_MS = 180L
     }
 }

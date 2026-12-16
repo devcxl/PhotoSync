@@ -128,6 +128,7 @@ internal class CurveCanvasView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
         updateGridRect()
         if (gridRect.width() <= 1.0f || gridRect.height() <= 1.0f) return false
         return when (event.actionMasked) {

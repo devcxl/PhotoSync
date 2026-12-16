@@ -46,6 +46,17 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     /** Listener notified on guide changes and release. */
     var listener: Listener? = null
 
+    /**
+     * While true, guide dragging is cancelled and touches fall through to the canvas browse
+     * overlay underneath so zoom/pan and compare stay available.
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureState()
+        }
+
     /** Normalized waist line, `0` top edge / `1` bottom edge. */
     var waistY: Float = DEFAULT_WAIST_Y
         set(value) {
@@ -169,6 +180,12 @@ class BodyGuideOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (editLocked) {
+            if (touchSequenceValid || dragging != null) {
+                cancelGestureState()
+            }
+            return false
+        }
         if (canvasRect.isEmpty) {
             if (touchSequenceValid || dragging != null) {
                 cancelGestureState()

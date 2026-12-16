@@ -25,32 +25,33 @@ import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 
 /**
- * Guards ticket 07's feedback migration: every non-export editor message goes through
- * [EditorFeedback] instead of Android toasts/snackbars, the cloud bridge forwards into that sink
- * without touching Toast, and the export coordinator keeps its own Toast for ticket 08.
+ * Guards the feedback migration: every editor message, including export completion/failure and
+ * missing-sink feedback, goes through [EditorFeedback] instead of Android toasts/snackbars, and
+ * the legacy full-screen export progress overlay stays removed from the layout and sources.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "land-mdpi")
 class EditorFeedbackMigrationTest {
 
     @Test
-    fun shouldNotUseAndroidToastOrSnackbarInNonExportEditorSources() {
+    fun shouldNotUseAndroidToastSnackbarOrExportOverlayInEditorSources() {
         val mainDir = editorMainDir()
         val offending = mutableListOf<String>()
         mainDir.walkTopDown()
             .filter { it.isFile && (it.extension == "kt" || it.extension == "xml") }
             .forEach { file ->
-                if (file.name == "EditorExportCoordinator.kt") return@forEach
                 val text = file.readText()
                 if (text.contains("Toast.makeText") ||
                     text.contains("android.widget.Toast") ||
-                    text.contains("Snackbar")
+                    text.contains("Snackbar") ||
+                    text.contains("exportProgressOverlay") ||
+                    text.contains("fadeOverlay")
                 ) {
                     offending += file.relativeTo(mainDir).path
                 }
             }
         assertTrue(
-            "Non-export editor sources must not reference Toast/Snackbar: $offending",
+            "Editor sources must not reference Toast/Snackbar/export overlay: $offending",
             offending.isEmpty()
         )
     }
@@ -64,31 +65,37 @@ class EditorFeedbackMigrationTest {
         assertFalse(xml.contains("newSyncedPhotoPill"))
         assertTrue(xml.contains("editorStatusSlot"))
         assertTrue(xml.contains("editorStatusSlotText"))
+        assertFalse(xml.contains("exportProgressOverlay"))
+        assertFalse(xml.contains("bg_editor_progress_card"))
+        assertFalse(xml.contains("editor_exporting_detail"))
     }
 
     @Test
-    fun shouldKeepExportToastUntouched_whenGallerySinkIsMissing() {
+    fun shouldShowInlineFeedbackWithoutToast_whenGallerySinkIsMissing() {
         val originalSink = EditorHostRegistry.gallerySink
         val application = RuntimeEnvironment.getApplication()
         try {
             ShadowToast.reset()
             EditorHostRegistry.gallerySink = null
+            val feedback = RecordingFeedback()
+            val exportedChanges = mutableListOf<Boolean>()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
             val coordinator = EditorExportCoordinator(
                 context = application,
                 scope = scope,
                 filesDir = File(application.filesDir, "export-test"),
-                onExportingChanged = {},
-                onFinished = {}
+                onExportingChanged = { exportedChanges += it },
+                onFinished = {},
+                feedback = feedback
             )
 
             coordinator.export("source.jpg", 1L, isRaw = false, graph = EditGraph())
 
-            assertEquals(1, ShadowToast.shownToastCount())
-            assertEquals(
-                application.getString(R.string.editor_export_no_sink),
-                ShadowToast.getTextOfLatestToast()
-            )
+            assertEquals(listOf(R.string.editor_export_no_sink), feedback.resources)
+            assertTrue(feedback.messages.isEmpty())
+            assertTrue(exportedChanges.isEmpty())
+            assertFalse(coordinator.isExporting)
+            assertEquals(0, ShadowToast.shownToastCount())
         } finally {
             EditorHostRegistry.gallerySink = originalSink
         }
