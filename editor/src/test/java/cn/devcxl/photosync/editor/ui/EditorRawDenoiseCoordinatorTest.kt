@@ -1,13 +1,24 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.RawDenoiseOps
@@ -139,17 +150,126 @@ class EditorRawDenoiseCoordinatorTest {
         assertEquals(listOf(100L), recorded)
     }
 
+    @Test
+    fun shouldNotCancelReplacementJob_whenCancelAValidatesAcrossBJobSwap() {
+        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val host = FakeHost()
+            val engine = GatedEngine()
+            val coordinator = coordinator(
+                host = host,
+                engine = engine,
+                scope = localScope,
+                workDispatcher = Dispatchers.Unconfined
+            )
+            host.graph = EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 70))
+            coordinator.onSourceLoaded(host.graph)
+            assertTrue(engine.firstStarted.await(5, TimeUnit.SECONDS))
+            val runA = host.progressRunIds.last()
+
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            coordinator.beforeCancelJobHook = {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            val cancelThread = Thread { coordinator.cancel(runA) }
+            cancelThread.start()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            host.graph = host.graph.copy(
+                rawDenoise = host.graph.rawDenoise.copy(isoOverride = 6400)
+            )
+            val startNanos = System.nanoTime()
+            coordinator.refresh(host.graph)
+            val refreshElapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+            assertTrue(
+                "refresh must not wait for cancel's callback, took ${refreshElapsedMs}ms",
+                refreshElapsedMs < 2_000L
+            )
+            assertTrue(engine.secondStarted.await(5, TimeUnit.SECONDS))
+            val runB = host.progressRunIds.last()
+            assertNotEquals(runA, runB)
+
+            release.countDown()
+            cancelThread.join(5_000)
+            assertFalse(cancelThread.isAlive)
+            assertTrue(engine.firstCancelled.await(5, TimeUnit.SECONDS))
+            assertFalse(engine.secondCancelled.await(200, TimeUnit.MILLISECONDS))
+
+            // A stale run-id cancel must leave the replacement job untouched.
+            coordinator.beforeCancelJobHook = null
+            coordinator.cancel(runA)
+            assertFalse(engine.secondCancelled.await(200, TimeUnit.MILLISECONDS))
+
+            coordinator.cancel(runB)
+            assertTrue(engine.secondCancelled.await(5, TimeUnit.SECONDS))
+        } finally {
+            localScope.cancel()
+        }
+    }
+
+    @Test
+    fun shouldNotCancelReplacementJob_whenStaleApplyBlendRunsAfterJobSwap() {
+        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val host = FakeHost()
+            val engine = GatedSecondRunEngine()
+            val coordinator = coordinator(
+                host = host,
+                engine = engine,
+                scope = localScope,
+                workDispatcher = Dispatchers.Unconfined
+            )
+            val staleApplyEntered = CountDownLatch(1)
+            val releaseStaleApply = CountDownLatch(1)
+            val staleApplyDecided = CountDownLatch(1)
+            coordinator.beforeApplyBlendHook = {
+                staleApplyEntered.countDown()
+                releaseStaleApply.await(5, TimeUnit.SECONDS)
+            }
+            coordinator.afterApplyBlendStateHook = { accepted ->
+                if (!accepted) staleApplyDecided.countDown()
+            }
+            host.graph = EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 70))
+            coordinator.onSourceLoaded(host.graph)
+            assertTrue(staleApplyEntered.await(5, TimeUnit.SECONDS))
+
+            coordinator.beforeApplyBlendHook = null
+            host.graph = host.graph.copy(
+                rawDenoise = host.graph.rawDenoise.copy(isoOverride = 6400)
+            )
+            coordinator.refresh(host.graph)
+            assertTrue(engine.secondStarted.await(5, TimeUnit.SECONDS))
+
+            releaseStaleApply.countDown()
+            assertTrue(staleApplyDecided.await(5, TimeUnit.SECONDS))
+            assertFalse(
+                "stale applyBlend must not cancel the replacement job",
+                engine.secondCancelled.get()
+            )
+            engine.releaseSecond.complete(Unit)
+            assertTrue(host.applySignal.await(5, TimeUnit.SECONDS))
+            assertFalse(engine.secondCancelled.get())
+            assertTrue(host.appliedSources.last() != null)
+        } finally {
+            localScope.cancel()
+        }
+    }
+
     private fun coordinator(
         host: FakeHost,
-        engine: FakeEngine,
-        recordTileMs: (DeviceMemoryTier, String, Long) -> Unit = { _, _, _ -> }
+        engine: RawDenoiseEngine,
+        recordTileMs: (DeviceMemoryTier, String, Long) -> Unit = { _, _, _ -> },
+        scope: CoroutineScope = this.scope,
+        workDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
     ): EditorRawDenoiseCoordinator = EditorRawDenoiseCoordinator(
         sourcePath = sourcePath,
         scope = scope,
         engine = engine,
         host = host,
         proxyMaxEdgePx = 1024,
-        workDispatcher = Dispatchers.Unconfined,
+        workDispatcher = workDispatcher,
         mainDispatcher = Dispatchers.Unconfined,
         measuredTileMs = { _, _ -> 10L },
         recordTileMs = recordTileMs
@@ -165,6 +285,12 @@ class EditorRawDenoiseCoordinatorTest {
         var graph: EditGraph = EditGraph()
         val appliedSources = mutableListOf<EditorSource.LinearRawSource?>()
         val failures = mutableListOf<RawDenoiseFailure>()
+        val failureRunIds = mutableListOf<Long?>()
+        val progressRunIds = mutableListOf<Long>()
+        val applySignal = CountDownLatch(1)
+        private var nextRunId = 0L
+        @Volatile
+        private var activeRunId = 0L
         val source = EditorSource.LinearRawSource(
             full = uniformFrame(value = 0.2f),
             proxy = uniformFrame(value = 0.2f)
@@ -174,22 +300,119 @@ class EditorRawDenoiseCoordinatorTest {
 
         override fun applyDenoisedSource(source: EditorSource.LinearRawSource?, graph: EditGraph) {
             appliedSources += source
+            applySignal.countDown()
         }
 
-        override fun showProgress(label: CharSequence, percent: Int) = Unit
+        override fun showProgress(label: CharSequence, percent: Int): Long {
+            val runId = ++nextRunId
+            activeRunId = runId
+            progressRunIds += runId
+            return runId
+        }
 
-        override fun updateProgress(label: CharSequence, percent: Int) = Unit
+        override fun updateProgress(runId: Long, label: CharSequence, percent: Int) = Unit
 
-        override fun hideProgress() = Unit
+        override fun hideProgress(runId: Long) = Unit
+
+        override fun isProgressRunCurrent(runId: Long): Boolean = runId == activeRunId
 
         override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
             "$completed/$total"
 
-        override fun onDenoiseFailed(reason: RawDenoiseFailure) {
+        override fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure) {
+            failureRunIds += runId
             failures += reason
         }
 
         override fun currentGraph(): EditGraph = graph
+    }
+
+    private class GatedSecondRunEngine(
+        override val denoiseSpec: RawDenoiseSpec = RawDenoiseSpec.STANDARD
+    ) : RawDenoiseEngine {
+
+        private val runs = AtomicInteger(0)
+        val secondStarted = CountDownLatch(1)
+        val releaseSecond = CompletableDeferred<Unit>()
+        val secondCancelled = AtomicBoolean(false)
+
+        override fun isInstalled(): Boolean = true
+
+        override suspend fun run(
+            source: LinearRawBuffer,
+            strength: Int,
+            isoOverride: Int?,
+            plan: RawDenoisePlan?,
+            onProgress: (completedTiles: Int, tileCount: Int) -> Unit
+        ): RawDenoiseResult {
+            if (runs.incrementAndGet() == 1) {
+                onProgress(1, 1)
+                return RawDenoiseResult.Success(
+                    buffer = uniformFrame(source.width, source.height, 0.4f),
+                    tiles = 1,
+                    elapsedMs = 100L
+                )
+            }
+            secondStarted.countDown()
+            try {
+                releaseSecond.await()
+            } catch (cancelled: CancellationException) {
+                secondCancelled.set(true)
+                throw cancelled
+            }
+            onProgress(1, 1)
+            return RawDenoiseResult.Success(
+                buffer = uniformFrame(source.width, source.height, 0.6f),
+                tiles = 1,
+                elapsedMs = 100L
+            )
+        }
+    }
+
+    private class GatedEngine(
+        override val denoiseSpec: RawDenoiseSpec = RawDenoiseSpec.STANDARD
+    ) : RawDenoiseEngine {
+
+        private val runs = AtomicInteger(0)
+        private val firstGate = CompletableDeferred<Unit>()
+        private val secondGate = CompletableDeferred<Unit>()
+        val firstStarted = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val firstCancelled = CountDownLatch(1)
+        val secondCancelled = CountDownLatch(1)
+
+        override fun isInstalled(): Boolean = true
+
+        override suspend fun run(
+            source: LinearRawBuffer,
+            strength: Int,
+            isoOverride: Int?,
+            plan: RawDenoisePlan?,
+            onProgress: (completedTiles: Int, tileCount: Int) -> Unit
+        ): RawDenoiseResult {
+            if (runs.incrementAndGet() == 1) {
+                firstStarted.countDown()
+                try {
+                    firstGate.await()
+                } catch (cancelled: CancellationException) {
+                    firstCancelled.countDown()
+                    throw cancelled
+                }
+            } else {
+                secondStarted.countDown()
+                try {
+                    secondGate.await()
+                } catch (cancelled: CancellationException) {
+                    secondCancelled.countDown()
+                    throw cancelled
+                }
+            }
+            return RawDenoiseResult.Success(
+                buffer = uniformFrame(source.width, source.height, 0.4f),
+                tiles = 1,
+                elapsedMs = 100L
+            )
+        }
     }
 
     private class FakeEngine(

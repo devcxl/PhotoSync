@@ -453,20 +453,39 @@ class EditorCloudControllerTest {
         var progressVisible: Boolean = false
             private set
 
+        val failures = mutableListOf<Int>()
+        val progressRunIds = mutableListOf<Long>()
+        val failureRunIds = mutableListOf<Long>()
+        private var nextRunId = 0L
+        private var activeRunId = 0L
+
         override fun currentPostPassABitmap(): Bitmap = bitmap
 
         override fun paintedMaskBitmap(): Bitmap = painted
 
         override fun subjectMask(): SubjectMask = subject
 
-        override fun showProgress(labelRes: Int, initialPercent: Int) {
+        override fun showProgress(labelRes: Int, initialPercent: Int): Long {
             progressVisible = true
+            val runId = ++nextRunId
+            activeRunId = runId
+            progressRunIds += runId
+            return runId
         }
 
-        override fun updateProgress(labelRes: Int, percent: Int) = Unit
+        override fun isProgressRunCurrent(runId: Long): Boolean = runId == activeRunId
 
-        override fun hideProgress() {
+        override fun setProgressCancelHandler(runId: Long, handler: () -> Unit) = Unit
+
+        override fun updateProgress(runId: Long, labelRes: Int, percent: Int) = Unit
+
+        override fun hideProgress(runId: Long) {
             progressVisible = false
+        }
+
+        override fun showFailure(runId: Long, labelRes: Int) {
+            failureRunIds += runId
+            failures += labelRes
         }
 
         override fun showFeedback(messageRes: Int) {

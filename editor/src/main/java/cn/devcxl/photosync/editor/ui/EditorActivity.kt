@@ -169,7 +169,6 @@ class EditorActivity : AppCompatActivity(),
             sourceSize = { previewSession.source?.let { source -> source.width to source.height } }
         )
         overlaySync.syncBrush()
-        initActionHosts()
         onBackPressedDispatcher.addCallback(this, workspaceBackCallback)
         workspaceController = EditorWorkspaceController(
             binding = binding,
@@ -177,6 +176,7 @@ class EditorActivity : AppCompatActivity(),
             statusSlot = statusSlot,
             editLock = editLock
         ).also { it.bind() }
+        initActionHosts()
         panel.onControlsRefreshed = { workspaceController.refreshEditLockViews() }
         panel.selectGroup(EditorGroup.TONE)
         loadInitialPhotoAndEditState()
@@ -282,13 +282,16 @@ class EditorActivity : AppCompatActivity(),
             renderCoordinator.renderCurrentGraph(useProxy = false)
         }
 
-        override fun showProgress(label: CharSequence, percent: Int) =
+        override fun showProgress(label: CharSequence, percent: Int): Long =
             aiTools.showRawDenoiseProgress(label, percent)
 
-        override fun updateProgress(label: CharSequence, percent: Int) =
-            aiTools.updateRawDenoiseProgress(label, percent)
+        override fun updateProgress(runId: Long, label: CharSequence, percent: Int) =
+            aiTools.updateRawDenoiseProgress(runId, label, percent)
 
-        override fun hideProgress() = aiTools.hideRawDenoiseProgress()
+        override fun hideProgress(runId: Long) = aiTools.hideRawDenoiseProgress(runId)
+
+        override fun isProgressRunCurrent(runId: Long): Boolean =
+            ::aiTools.isInitialized && aiTools.isAiRunCurrent(runId)
 
         override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
             if (etaMillis != null && etaMillis > 0L) {
@@ -302,8 +305,14 @@ class EditorActivity : AppCompatActivity(),
                 getString(R.string.editor_raw_denoise_progress, completed, total)
             }
 
-        override fun onDenoiseFailed(reason: RawDenoiseFailure) {
+        override fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure) {
             if (reason == RawDenoiseFailure.CANCELLED) return
+            if (::aiTools.isInitialized) {
+                aiTools.showRawDenoiseFailure(
+                    runId,
+                    getString(R.string.editor_raw_denoise_failed)
+                )
+            }
             statusSlot.show(R.string.editor_raw_denoise_failed)
         }
 
@@ -344,7 +353,8 @@ class EditorActivity : AppCompatActivity(),
             launchImport = { importer, onCancelled -> modelImport.launch(importer, onCancelled) },
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
-            onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() },
+            workspaceController = workspaceController,
+            onRawDenoiseCancel = { runId -> rawDenoiseCoordinator.cancel(runId) },
             feedback = statusSlot,
             modalRequester = modalRequester
         )

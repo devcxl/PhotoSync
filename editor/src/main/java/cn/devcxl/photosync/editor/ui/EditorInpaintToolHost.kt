@@ -83,8 +83,8 @@ internal class EditorInpaintToolHost(
             onCanvasTransform = onCanvasTransform,
             onGraphCommitted = { _, _ -> onGraphChanged() },
             onPatchesApplied = onSubjectCompositeStale,
-            onImportRequested = {
-                launchImport({ stream -> inpaint.importModel(stream) }, {})
+            onImportRequested = { onResult ->
+                launchImport({ stream -> onResult(stream) }, {})
             },
             onConfirmRequested = { brush.confirmInpaint() },
             feedback = feedback,
@@ -109,6 +109,7 @@ internal class EditorInpaintToolHost(
             memoryTier = inpaint.memoryTier(),
             measuredTileMsProvider = { inpaint.measuredTileMs() }
         )
+        inpaint.onInpaintInferenceCancel = { runId -> brush.cancelInference(runId) }
         brush.attach(binding.inpaintBrushOverlayView, binding.inpaintPanelView)
         binding.inpaintBrushOverlayView.visibility = View.GONE
     }

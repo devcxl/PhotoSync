@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -64,6 +66,7 @@ internal class EditorCloudController(
     private var prompt = ""
     private var featherPx = CloudEditCommand.DEFAULT_FEATHER_PX.toInt()
     private var job: Job? = null
+    private var progressRunId: Long? = null
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
         host = { host },
@@ -98,12 +101,15 @@ internal class EditorCloudController(
     fun isEnabled(): Boolean = providers.isCloudEnabled()
 
     /** Cancels a running generation; a committed layer is never touched. */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null && progressRunId != runId) return
+        val activeRunId = progressRunId
         if (job?.isActive == true) {
             job?.cancel()
-            host.hideProgress()
+            if (activeRunId != null) host.hideProgress(activeRunId)
         }
         job = null
+        progressRunId = null
     }
 
     /** Cancels jobs owned by this controller. */
@@ -170,35 +176,49 @@ internal class EditorCloudController(
     private fun startGeneration() {
         job?.cancel()
         job = scope.launch {
-            host.showProgress(R.string.editor_cloud_progress_preparing, 0)
-            // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building the
-            // command must never block the drawer.
-            val command = withContext(frameDispatcher) {
-                commandFactory.build(mode, prompt, featherPx.toFloat())
-            }
-            if (command == null) {
-                host.hideProgress()
-                return@launch
-            }
-            val outcome = try {
-                executor.execute(command) { stage ->
-                    // A provider may report from its own worker thread; the launch keeps the update
-                    // on the main thread and cancels it together with this job.
-                    launch(Dispatchers.Main) { host.updateProgress(labelFor(stage), percentFor(stage)) }
+            val runId = host.showProgress(R.string.editor_cloud_progress_preparing, 0)
+            progressRunId = runId
+            host.setProgressCancelHandler(runId) { cancel(runId) }
+            try {
+                // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building
+                // the command must never block the drawer.
+                val command = withContext(frameDispatcher) {
+                    commandFactory.build(mode, prompt, featherPx.toFloat())
                 }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                Timber.e(error, "Cloud edit failed")
-                CloudEditOutcome.Failed(CloudEditError.Unknown(error))
+                currentCoroutineContext().ensureActive()
+                if (!host.isProgressRunCurrent(runId)) return@launch
+                if (command == null) {
+                    host.hideProgress(runId)
+                    host.showFailure(runId, R.string.editor_cloud_failed)
+                    return@launch
+                }
+                val outcome = try {
+                    executor.execute(command) { stage ->
+                        // A provider may report from its own worker thread; the launch keeps the
+                        // update on the main thread and cancels it together with this job.
+                        launch(Dispatchers.Main) {
+                            host.updateProgress(runId, labelFor(stage), percentFor(stage))
+                        }
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    Timber.e(error, "Cloud edit failed")
+                    CloudEditOutcome.Failed(CloudEditError.Unknown(error))
+                } finally {
+                    host.hideProgress(runId)
+                }
+                currentCoroutineContext().ensureActive()
+                if (!host.isProgressRunCurrent(runId)) return@launch
+                handleOutcome(runId, outcome)
             } finally {
-                host.hideProgress()
+                host.hideProgress(runId)
+                if (progressRunId == runId) progressRunId = null
             }
-            handleOutcome(outcome)
         }
     }
 
-    private fun handleOutcome(outcome: CloudEditOutcome) {
+    private fun handleOutcome(runId: Long, outcome: CloudEditOutcome) {
         when (outcome) {
             is CloudEditOutcome.Applied -> {
                 val graph = undoController.currentGraph
@@ -206,22 +226,30 @@ internal class EditorCloudController(
                     // The user changed framing while the request was in flight; the result no longer
                     // belongs to the current canvas and must not be committed as if it did.
                     Timber.w("Discarding a cloud result produced for a different geometry")
+                    host.showFailure(runId, R.string.editor_cloud_failed)
                     host.showFeedback(R.string.editor_cloud_failed)
                     return
                 }
                 commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
                 host.showFeedback(R.string.editor_cloud_applied)
             }
-            is CloudEditOutcome.Failed -> host.showFeedback(
+            is CloudEditOutcome.Failed -> {
                 if (outcome.error is CloudEditError.Cancelled) {
-                    R.string.editor_cloud_cancelled
+                    host.showFeedback(R.string.editor_cloud_cancelled)
                 } else {
-                    R.string.editor_cloud_failed
+                    host.showFailure(runId, R.string.editor_cloud_failed)
+                    host.showFeedback(R.string.editor_cloud_failed)
                 }
-            )
+            }
             CloudEditOutcome.ConsentRequired -> host.showConsentDialog(::startGeneration)
-            CloudEditOutcome.ProviderUnavailable -> host.showFeedback(R.string.editor_cloud_failed)
-            is CloudEditOutcome.InvalidInput -> host.showFeedback(labelFor(outcome.issue))
+            CloudEditOutcome.ProviderUnavailable -> {
+                host.showFailure(runId, R.string.editor_cloud_failed)
+                host.showFeedback(R.string.editor_cloud_failed)
+            }
+            is CloudEditOutcome.InvalidInput -> {
+                host.showFailure(runId, labelFor(outcome.issue))
+                host.showFeedback(labelFor(outcome.issue))
+            }
         }
     }
 

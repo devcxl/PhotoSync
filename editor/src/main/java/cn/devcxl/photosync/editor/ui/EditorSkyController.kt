@@ -104,7 +104,12 @@ internal class EditorSkyController(
     fun lastSegmentationHasSky(): Boolean = hasSky
 
     /** Stops the running segmentation or import; the graph is left as it was. */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null) {
+            synchronized(assetLock) {
+                if (activeSkyBarToken != runId) return
+            }
+        }
         val previousJob: Job?
         val barToken: Long?
         synchronized(assetLock) {
@@ -449,6 +454,7 @@ internal class EditorSkyController(
     private fun showSkyProgress(label: CharSequence): Long {
         val token = inferenceBar.show(label)
         activeSkyBarToken = token
+        inferenceBar.setCancelHandler(token) { cancel(token) }
         return token
     }
 

@@ -1,5 +1,8 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -206,8 +210,79 @@ class InpaintBrushControllerTest {
         assertEquals(1, canvas.strokeLayer.strokeCount)
         assertEquals(1, host.inferenceStarted)
         assertEquals(1, host.inferenceFinished)
+        assertEquals(host.startedRunIds.single(), host.finishedRunIds.single())
         assertEquals(0, host.failures)
         assertFalse(panel.busyState)
+        assertFalse(canvas.strokesCleared)
+    }
+
+    @Test
+    fun shouldKeepStrokesAndAllowNewRun_whenPreviousRunIsSuperseded() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        var runs = 0
+        val executor = InpaintBrushController.InpaintExecutor { _, _, _, onProgress, _ ->
+            runs++
+            if (runs == 1) {
+                firstStarted.complete(Unit)
+                releaseFirst.await()
+                onProgress(40)
+                Result.success(Unit)
+            } else {
+                onProgress(100)
+                Result.success(Unit)
+            }
+        }
+        val controller = controller(executor)
+        canvas.strokeLayer.add(stroke())
+
+        assertTrue(controller.confirmInpaint())
+        withTimeout(5_000) { firstStarted.await() }
+        host.runCurrent = false
+        releaseFirst.complete(Unit)
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
+
+        assertEquals(0, canvas.clearCalls)
+        assertEquals(1, canvas.strokeLayer.strokeCount)
+
+        host.runCurrent = true
+        assertTrue(controller.confirmInpaint())
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
+
+        assertEquals(2, host.inferenceStarted)
+        assertEquals(1, canvas.clearCalls)
+        assertTrue(canvas.strokeLayer.isEmpty)
+    }
+
+    @Test
+    fun shouldNotReportStaleFailure_whenTheRunIsNoLongerCurrent() = runBlocking {
+        host.runCurrent = false
+        val controller = controller(PartialFailureExecutor())
+        canvas.strokeLayer.add(stroke())
+
+        assertTrue(controller.confirmInpaint())
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
+
+        assertEquals(0, host.failures)
+        assertEquals(1, canvas.strokeLayer.strokeCount)
+    }
+
+    @Test
+    fun shouldKeepTheStrokes_whenAStaleInferenceSuccessArrivesAfterCancellation() = runBlocking {
+        host.runCurrent = false
+        val controller = controller(SuccessExecutor())
+        canvas.strokeLayer.add(stroke())
+
+        assertTrue(controller.confirmInpaint())
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
+
+        assertEquals(1, host.inferenceFinished)
+        assertEquals(0, canvas.clearCalls)
+        assertEquals(1, canvas.strokeLayer.strokeCount)
         assertFalse(canvas.strokesCleared)
     }
 
@@ -221,6 +296,8 @@ class InpaintBrushControllerTest {
 
         assertEquals(100, host.inferenceProgress.last())
         assertEquals(0, host.inferenceProgress.first())
+        assertEquals(setOf(host.startedRunIds.single()), host.progressRunIds.toSet())
+        assertEquals(host.startedRunIds.single(), host.finishedRunIds.single())
         assertEquals(1, host.inferenceFinished)
         assertEquals(1, canvas.clearCalls)
         assertTrue(canvas.strokeLayer.isEmpty)
@@ -241,6 +318,8 @@ class InpaintBrushControllerTest {
         withTimeout(5_000) { while (controller.isInferring) delay(5) }
 
         assertEquals(1, host.failures)
+        assertEquals(host.startedRunIds.single(), host.failureRunIds.single())
+        assertEquals(host.startedRunIds.single(), host.finishedRunIds.single())
         assertEquals(1, canvas.replaceCalls)
         assertEquals(1, canvas.strokeLayer.strokeCount)
         assertEquals(1, host.inferenceFinished)
@@ -255,6 +334,21 @@ class InpaintBrushControllerTest {
 
         assertEquals(1, host.noStrokes)
         assertEquals(0, host.inferenceStarted)
+    }
+
+    @Test
+    fun shouldReportFreshFailureWithoutRunId_whenSourceSizeIsNotReady() {
+        val controller = controller(NoopExecutor())
+        canvas.strokeLayer.add(stroke())
+        canvas.sourceWidth = 0
+        canvas.sourceHeight = 0
+
+        assertFalse(controller.confirmInpaint())
+
+        assertEquals(0, host.inferenceStarted)
+        assertEquals(1, host.failures)
+        assertEquals(listOf<Long?>(null), host.failureRunIds)
+        assertTrue(host.lastFailure is IllegalStateException)
     }
 
     @Test
@@ -379,26 +473,49 @@ class InpaintBrushControllerTest {
         var inferenceStarted = 0
         var inferenceFinished = 0
         val inferenceProgress = mutableListOf<Int>()
+        val startedRunIds = mutableListOf<Long>()
+        val progressRunIds = mutableListOf<Long>()
+        val finishedRunIds = mutableListOf<Long>()
+        val failureRunIds = mutableListOf<Long?>()
         var failures = 0
         var lastFailure: Throwable? = null
         var noStrokes = 0
         var cleared = 0
+        @Volatile
+        var runCurrent = true
+        val withCurrentCompleted = LinkedBlockingQueue<Unit>()
 
         override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) = Unit
 
-        override fun onInpaintInferenceStarted() {
+        override fun onInpaintInferenceStarted(): Long {
             inferenceStarted++
+            val runId = 100L + inferenceStarted
+            startedRunIds += runId
+            return runId
         }
 
-        override fun onInpaintInferenceProgress(percent: Int) {
+        override fun onInpaintInferenceProgress(runId: Long, percent: Int) {
+            progressRunIds += runId
             inferenceProgress.add(percent)
         }
 
-        override fun onInpaintInferenceFinished() {
+        override fun onInpaintInferenceFinished(runId: Long) {
+            finishedRunIds += runId
             inferenceFinished++
         }
 
-        override fun onInpaintFailed(cause: Throwable) {
+        override fun isInferenceRunCurrent(runId: Long): Boolean = runCurrent
+
+        override fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T? {
+            return try {
+                if (runCurrent) block() else null
+            } finally {
+                withCurrentCompleted.offer(Unit)
+            }
+        }
+
+        override fun onInpaintFailed(runId: Long?, cause: Throwable) {
+            failureRunIds += runId
             failures++
             lastFailure = cause
         }
@@ -414,6 +531,7 @@ class InpaintBrushControllerTest {
 
     private class NoopExecutor : InpaintBrushController.InpaintExecutor {
         override suspend fun inpaint(
+            runId: Long,
             strokes: List<InpaintStroke>,
             mode: InpaintQualityMode,
             onProgress: (Int) -> Unit,
@@ -422,21 +540,23 @@ class InpaintBrushControllerTest {
     }
 
     private class BlockingExecutor : InpaintBrushController.InpaintExecutor {
-        val started = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Long>()
 
         override suspend fun inpaint(
+            runId: Long,
             strokes: List<InpaintStroke>,
             mode: InpaintQualityMode,
             onProgress: (Int) -> Unit,
             onRemainingCoverageChanged: (List<InpaintPixelRect>) -> Unit
         ): Result<Unit> {
-            started.complete(Unit)
+            started.complete(runId)
             awaitCancellation()
         }
     }
 
     private class SuccessExecutor : InpaintBrushController.InpaintExecutor {
         override suspend fun inpaint(
+            runId: Long,
             strokes: List<InpaintStroke>,
             mode: InpaintQualityMode,
             onProgress: (Int) -> Unit,
@@ -451,6 +571,7 @@ class InpaintBrushControllerTest {
 
     private class PartialFailureExecutor : InpaintBrushController.InpaintExecutor {
         override suspend fun inpaint(
+            runId: Long,
             strokes: List<InpaintStroke>,
             mode: InpaintQualityMode,
             onProgress: (Int) -> Unit,

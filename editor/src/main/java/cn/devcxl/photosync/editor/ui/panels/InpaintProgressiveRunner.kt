@@ -78,8 +78,15 @@ internal class InpaintProgressiveRunner(
     private val onTileMeasured: (Long) -> Unit = {},
     private val onMemoryPressure: () -> Unit = {},
     private val onBatchStarted: (InpaintBatch, Int) -> Unit = { _, _ -> },
-    private val onProgress: (Int) -> Unit = {}
+    private val onProgress: (Int) -> Unit = { },
+    private val isRunActive: () -> Boolean = { true },
+    private val runStateLock: Any? = null
 ) {
+
+    private val localRunLock = Any()
+
+    private inline fun <T> withCommitLock(block: () -> T): T =
+        synchronized(runStateLock ?: localRunLock, block)
 
     private val commits = mutableListOf<InpaintBatchCommit>()
 
@@ -93,7 +100,11 @@ internal class InpaintProgressiveRunner(
         var committedTiles = 0
         for (batch in batches.batches) {
             currentCoroutineContext().ensureActive()
-            onBatchStarted(batch, batches.count)
+            withCommitLock {
+                ensureRunActive()
+                onBatchStarted(batch, batches.count)
+                ensureRunActive()
+            }
             val outcomes = ArrayList<MiGanTileOutcome>(batch.size)
             var chunkSize = batch.size
             var halved = false
@@ -113,6 +124,7 @@ internal class InpaintProgressiveRunner(
                 } catch (error: Throwable) {
                     Result.failure(error)
                 }
+                withCommitLock { ensureRunActive() }
                 result.fold(
                     onSuccess = { tileOutcomes ->
                         outcomes.addAll(tileOutcomes)
@@ -120,7 +132,7 @@ internal class InpaintProgressiveRunner(
                     },
                     onFailure = { error ->
                         if (isMemoryFailure(error) && !halved && chunk.size > 1) {
-                            onMemoryPressure()
+                            requestMemoryPressure()
                             halved = true
                             chunkSize = maxOf(1, batch.size / 2)
                         } else {
@@ -143,13 +155,27 @@ internal class InpaintProgressiveRunner(
                 patches = outcomes.map { it.patch },
                 averageTileMs = averageTileMs(outcomes)
             )
-            commits.add(commit)
-            onBatchCommitted(commit)
-            if (commit.averageTileMs > 0L) onTileMeasured(commit.averageTileMs)
-            committedTiles += batch.size
-            onProgress(committedTiles * PERCENT_SCALE / totalTiles)
+            currentCoroutineContext().ensureActive()
+            withCommitLock {
+                ensureRunActive()
+                onBatchCommitted(commit)
+                ensureRunActive()
+                commits.add(commit)
+                if (commit.averageTileMs > 0L) {
+                    onTileMeasured(commit.averageTileMs)
+                    ensureRunActive()
+                }
+                committedTiles += batch.size
+                if (isRunActive()) {
+                    onProgress(committedTiles * PERCENT_SCALE / totalTiles)
+                }
+            }
         }
         return InpaintProgressiveOutcome.Completed(commits.toList())
+    }
+
+    private fun ensureRunActive() {
+        if (!isRunActive()) throw CancellationException("Inpaint run is no longer current")
     }
 
     private fun averageTileMs(outcomes: List<MiGanTileOutcome>): Long {
@@ -162,7 +188,13 @@ internal class InpaintProgressiveRunner(
     private fun clearSessionIfRecoverable(error: Throwable) {
         val reason = (error as? MiGanInpaintException)?.reason
         if (reason == MiGanFailureReason.MODEL_MISSING) return
-        onMemoryPressure()
+        requestMemoryPressure()
+    }
+
+    private fun requestMemoryPressure() {
+        withCommitLock {
+            if (isRunActive()) onMemoryPressure()
+        }
     }
 
     private fun isMemoryFailure(error: Throwable): Boolean {

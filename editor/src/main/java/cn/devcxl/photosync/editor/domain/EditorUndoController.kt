@@ -118,7 +118,8 @@ class EditorUndoController(
     fun onParameterDrag(
         newGraph: EditGraph,
         parameterKey: EditParameterKey,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        canCommit: () -> Boolean = { true }
     ): EditGraph {
         if (!editsAllowed()) return currentGraph
         val sanitized = EditValidator.sanitize(newGraph)
@@ -128,12 +129,28 @@ class EditorUndoController(
         if (parameterGuard?.invoke(sanitized, parameterKey) == false) {
             return currentGraph
         }
+        if (!canCommit()) return currentGraph
         val withinWindow = activeTransactionKey == parameterKey &&
             (timestampMs - lastDragTimestampMs) in 0..coalesceWindowMs
+        val previousKey = activeTransactionKey
+        var pushed = false
+        var evicted: EditGraph? = null
         if (!withinWindow) {
-            pushUndoSnapshot(currentGraph)
+            if (undoStack.size >= maxDepth) {
+                evicted = undoStack.removeFirst()
+            }
+            undoStack.addLast(currentGraph)
             activeTransactionKey = parameterKey
+            pushed = true
             onStepPushed?.invoke()
+        }
+        if (!canCommit()) {
+            if (pushed) {
+                undoStack.removeLastOrNull()
+                evicted?.let { undoStack.addFirst(it) }
+                activeTransactionKey = previousKey
+            }
+            return currentGraph
         }
         lastDragTimestampMs = timestampMs
         redoStack.clear()

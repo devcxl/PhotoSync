@@ -28,6 +28,7 @@ import cn.devcxl.photosync.editor.ui.EditorEditLock
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
+import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
 import cn.devcxl.photosync.editor.ui.widgets.CurveCanvasView
 import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
@@ -154,6 +155,11 @@ class EditorWorkspaceController(
     private var lastViewWidthPx = -1
     private var lastViewHeightPx = -1
     private var bound = false
+    private var drawerHeaderVisible = false
+    private var aiBarActive = false
+    private var aiBarFailed = false
+    private var aiBarProgress = 0
+    private var aiBarCreated = false
     private var lastNonEmptyCanvasRect: CanvasRect? = null
     private var pendingLayoutWhileModal = false
     private var released = false
@@ -246,6 +252,68 @@ class EditorWorkspaceController(
         }
         ViewCompat.requestApplyInsets(binding.root)
         refreshFromView(binding.root.width, binding.root.height)
+    }
+
+    /**
+     * Creates the shared AI inference bar controller wired to the fixed drawer header, its action
+     * button and the AI category rail indicator.
+     *
+     * The caller owns the cancellation side behind [onCancelRequested]; tapping the action while a
+     * task runs invokes it at most once per run, while a failure state dismisses without cancelling.
+     *
+     * @param onCancelRequested Cancels every task sharing the inference bar.
+     */
+    internal fun createAiInferenceBar(
+        onCancelRequested: () -> Unit
+    ): AiInferenceBarController {
+        check(!aiBarCreated) { "The AI inference bar controller is created once per workspace" }
+        aiBarCreated = true
+        lateinit var inferenceBar: AiInferenceBarController
+        val host = object : AiInferenceBarController.Host {
+            override fun setVisible(visible: Boolean) {
+                aiBarActive = visible
+                updateAiInferenceChrome()
+            }
+
+            override fun setLabel(label: CharSequence) {
+                binding.aiInferenceLabel.text = label
+            }
+
+            override fun setProgress(percent: Int) {
+                aiBarProgress = percent.coerceIn(0, 100)
+                binding.aiInferenceProgress.progress = aiBarProgress
+                binding.railAiProgress.progress = aiBarProgress
+            }
+
+            override fun setFailed(failed: Boolean) {
+                aiBarFailed = failed
+                if (failed) binding.aiInferenceProgress.progress = 0
+                binding.aiInferenceCancel.setText(
+                    if (failed) {
+                        R.string.editor_ai_inference_close
+                    } else {
+                        R.string.editor_ai_inference_cancel
+                    }
+                )
+                updateAiInferenceChrome()
+            }
+        }
+        inferenceBar = AiInferenceBarController(host, onCancelRequested)
+        binding.aiInferenceCancel.setOnClickListener { inferenceBar.onActionClicked() }
+        updateAiInferenceChrome()
+        return inferenceBar
+    }
+
+    private fun updateAiInferenceChrome() {
+        val barVisible = aiBarActive && drawerHeaderVisible
+        binding.aiInferenceBar.visibility = if (barVisible) View.VISIBLE else View.GONE
+        binding.aiInferenceProgress.visibility =
+            if (aiBarActive && !aiBarFailed) View.VISIBLE else View.GONE
+        binding.railAiProgress.progress = aiBarProgress
+        binding.railAiProgress.visibility =
+            if (aiBarActive && !aiBarFailed) View.VISIBLE else View.GONE
+        binding.railAiFailure.visibility =
+            if (aiBarActive && aiBarFailed) View.VISIBLE else View.GONE
     }
 
     /**
@@ -829,8 +897,10 @@ class EditorWorkspaceController(
         binding.categoryRail.visibility =
             if (layout.railVisible && layout.railWidth > 0f) View.VISIBLE else View.GONE
         val headerVisible = layout.drawerVisible && layout.drawerWidth > 0f
+        drawerHeaderVisible = headerVisible
         binding.drawerHeader.visibility = if (headerVisible) View.VISIBLE else View.GONE
         binding.drawerCloseRow.visibility = if (headerVisible) View.VISIBLE else View.GONE
+        updateAiInferenceChrome()
     }
 
     /**

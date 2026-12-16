@@ -8,6 +8,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -145,34 +146,53 @@ internal class EditorRawDenoiseCoordinator(
         /** Stages [source] (or restores the untouched decode when `null`) and repaints. */
         fun applyDenoisedSource(source: EditorSource.LinearRawSource?, graph: EditGraph)
 
-        /** Shows the shared inference bar. */
-        fun showProgress(label: CharSequence, percent: Int)
+        /** Shows the shared inference bar and returns the run id of this attempt. */
+        fun showProgress(label: CharSequence, percent: Int): Long
 
-        /** Updates the shared inference bar. */
-        fun updateProgress(label: CharSequence, percent: Int)
+        /** Updates the shared inference bar of [runId]. */
+        fun updateProgress(runId: Long, label: CharSequence, percent: Int)
 
-        /** Hides the shared inference bar without cancelling. */
-        fun hideProgress()
+        /** Hides the shared inference bar of [runId] without cancelling. */
+        fun hideProgress(runId: Long)
+
+        /** True when [runId] is still the active, non-cancelled inference run. */
+        fun isProgressRunCurrent(runId: Long): Boolean
 
         /** Formats `RAW 降噪 n/N` plus the measured ETA when one exists. */
         fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence
 
-        /** One-shot hint after a recoverable failure; cancellation is not reported here. */
-        fun onDenoiseFailed(reason: RawDenoiseFailure)
+        /**
+         * One-shot hint after a recoverable failure; cancellation is not reported here.
+         *
+         * [runId] is `null` for a failure before any inference bar run started.
+         */
+        fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure)
 
         /** The graph currently in the undo controller; used to validate a late inference result. */
         fun currentGraph(): EditGraph
     }
 
+    private val stateLock = Any()
     private var job: Job? = null
+    private var jobOwnerToken: Int? = null
     private var generation: Int = 0
+    private var progressRunId: Long? = null
     private var activeKey: RawDenoiseFrameCache.Key? = null
     private var stagedKey: RawDenoiseFrameCache.Key? = null
     private var stagedStrength: Int? = null
 
+    /** Test seam observed after capturing the job for cancellation, before cancelling it. */
+    internal var beforeCancelJobHook: (() -> Unit)? = null
+
+    /** Test seam observed at applyBlend entry before validating the token or touching job state. */
+    internal var beforeApplyBlendHook: (() -> Unit)? = null
+
+    /** Test seam observed after applyBlend validates the token and updates/detaches job state. */
+    internal var afterApplyBlendStateHook: ((accepted: Boolean) -> Unit)? = null
+
     /** True while a guarded frame is the canvas base. */
     val hasDenoisedFrame: Boolean
-        get() = stagedKey != null
+        get() = synchronized(stateLock) { stagedKey != null }
 
     /**
      * Starts the session: the decode is already on screen, so this only schedules the background
@@ -180,11 +200,17 @@ internal class EditorRawDenoiseCoordinator(
      */
     fun onSourceLoaded(graph: EditGraph) {
         cache.clear()
-        stagedKey = null
-        stagedStrength = null
-        activeKey = null
-        generation++
-        job?.cancel()
+        val previous = synchronized(stateLock) {
+            stagedKey = null
+            stagedStrength = null
+            activeKey = null
+            generation++
+            val old = job
+            job = null
+            jobOwnerToken = null
+            old
+        }
+        previous?.cancel()
         if (graph.rawDenoise.enabled) refresh(graph) else host.applyDenoisedSource(null, graph)
     }
 
@@ -207,37 +233,66 @@ internal class EditorRawDenoiseCoordinator(
             return
         }
         val key = keyOf(graph, source)
-        if (stagedKey == key && stagedStrength == ops.strength) return
-        if (activeKey != key) {
-            job?.cancel()
-            activeKey = null
+        var previousJob: Job? = null
+        var guarded: LinearRawBuffer? = null
+        var startKey: RawDenoiseFrameCache.Key? = null
+        var token = 0
+        synchronized(stateLock) {
+            if (stagedKey == key && stagedStrength == ops.strength) return
+            if (activeKey != key) {
+                previousJob = job
+                job = null
+                jobOwnerToken = null
+                activeKey = null
+            }
+            val cached = cache.get(key)
+            if (cached != null) {
+                generation++
+                token = generation
+                guarded = cached
+            } else {
+                if (job?.isActive == true && activeKey == key) return
+                generation++
+                token = generation
+                startKey = key
+            }
         }
-        val guarded = cache.get(key)
-        if (guarded != null) {
-            generation++
-            applyBlend(source, guarded, ops.strength, key, graph, generation)
-            return
+        previousJob?.cancel()
+        val cached = guarded
+        if (cached != null) {
+            applyBlend(source, cached, ops.strength, key, graph, token)
+        } else {
+            startInference(source, checkNotNull(startKey), graph, token)
         }
-        if (job?.isActive == true && activeKey == key) return
-        generation++
-        startInference(source, key, graph, generation)
     }
 
     /** Cancels the running inference and hides the bar; the cached frame stays valid. */
-    fun cancel() {
-        generation++
-        job?.cancel()
-        job = null
-        activeKey = null
-        host.hideProgress()
+    fun cancel(runId: Long? = null) {
+        val cancellation = synchronized(stateLock) {
+            if (runId != null && progressRunId != runId) return
+            val activeRunId = progressRunId
+            val capturedJob = job
+            progressRunId = null
+            generation++
+            job = null
+            jobOwnerToken = null
+            activeKey = null
+            capturedJob to activeRunId
+        }
+        beforeCancelJobHook?.invoke()
+        cancellation.first?.cancel()
+        val activeRunId = cancellation.second
+        if (activeRunId != null) host.hideProgress(activeRunId)
     }
 
     /** Drops the cache and cancels everything; the activity calls this from `onDestroy`. */
     fun release() {
         cancel()
         cache.clear()
-        stagedKey = null
-        stagedStrength = null
+        synchronized(stateLock) {
+            stagedKey = null
+            stagedStrength = null
+        }
     }
 
     private fun startInference(
@@ -246,10 +301,11 @@ internal class EditorRawDenoiseCoordinator(
         graph: EditGraph,
         token: Int
     ) {
-        activeKey = key
+        val current = synchronized(stateLock) { token == generation }
+        if (!current) return
         val eta = estimateEta(source)
-        host.showProgress(host.progressLabel(0, estimatedTiles(source), eta), 0)
-        job = scope.launch {
+        val runId = host.showProgress(host.progressLabel(0, estimatedTiles(source), eta), 0)
+        val newJob = scope.launch(start = CoroutineStart.LAZY) {
             val result = withContext(workDispatcher) {
                 try {
                     engine.run(
@@ -257,7 +313,7 @@ internal class EditorRawDenoiseCoordinator(
                         strength = FULL_STRENGTH,
                         isoOverride = graph.rawDenoise.isoOverride,
                         onProgress = { completed, total ->
-                            publishProgress(completed, total, eta)
+                            publishProgress(runId, completed, total, eta)
                         }
                     )
                 } catch (cancelled: CancellationException) {
@@ -267,31 +323,76 @@ internal class EditorRawDenoiseCoordinator(
                     RawDenoiseResult.Failure(RawDenoiseFailure.SESSION_UNAVAILABLE, error)
                 }
             }
-            onInferenceFinished(key, graph, source, result, token)
+            onInferenceFinished(runId, key, graph, source, result, token)
         }
+        val accepted = synchronized(stateLock) {
+            if (token != generation) {
+                false
+            } else {
+                activeKey = key
+                progressRunId = runId
+                job = newJob
+                jobOwnerToken = token
+                true
+            }
+        }
+        if (!accepted) {
+            newJob.cancel()
+            host.hideProgress(runId)
+            return
+        }
+        newJob.start()
     }
 
     private fun onInferenceFinished(
+        runId: Long,
         key: RawDenoiseFrameCache.Key,
         graph: EditGraph,
         source: EditorSource.LinearRawSource,
         result: RawDenoiseResult,
         token: Int
     ) {
-        if (token != generation) return
-        host.hideProgress()
-        job = null
+        if (!synchronized(stateLock) { token == generation }) return
+        if (!host.isProgressRunCurrent(runId)) {
+            synchronized(stateLock) {
+                if (progressRunId == runId) progressRunId = null
+            }
+            return
+        }
+        val current = synchronized(stateLock) {
+            if (token != generation) {
+                false
+            } else {
+                if (progressRunId == runId) progressRunId = null
+                if (jobOwnerToken == token) {
+                    job = null
+                    jobOwnerToken = null
+                }
+                true
+            }
+        }
+        if (!current) return
+        host.hideProgress(runId)
         when (result) {
             is RawDenoiseResult.Success -> {
                 cache.put(key, result.buffer)
                 recordMeasurement(result)
-                val current = host.currentGraph()
-                if (stagedGraphStillMatches(key, current)) {
-                    applyBlend(source, result.buffer, current.rawDenoise.strength, key, current, token)
+                val currentGraph = host.currentGraph()
+                if (stagedGraphStillMatches(key, currentGraph)) {
+                    applyBlend(
+                        source,
+                        result.buffer,
+                        currentGraph.rawDenoise.strength,
+                        key,
+                        currentGraph,
+                        token
+                    )
                 }
             }
             is RawDenoiseResult.Failure -> {
-                activeKey = null
+                synchronized(stateLock) {
+                    if (token == generation) activeKey = null
+                }
                 if (result.reason == RawDenoiseFailure.CANCELLED) return
                 if (result.reason == RawDenoiseFailure.MODEL_MISSING) {
                     // The degradation matrix keeps the switch but skips every path silently; the
@@ -301,7 +402,7 @@ internal class EditorRawDenoiseCoordinator(
                 if (result.reason == RawDenoiseFailure.OUT_OF_MEMORY) {
                     Timber.e(result.cause, "RAW denoise preview abandoned after an OOM")
                 }
-                host.onDenoiseFailed(result.reason)
+                host.onDenoiseFailed(runId, result.reason)
             }
         }
     }
@@ -319,41 +420,90 @@ internal class EditorRawDenoiseCoordinator(
         graph: EditGraph,
         token: Int
     ) {
-        job?.cancel()
-        job = scope.launch {
+        beforeApplyBlendHook?.invoke()
+        val newJob = scope.launch(start = CoroutineStart.LAZY) {
             val blended = withContext(workDispatcher) {
                 RawDenoiseStrengthMixer.mix(source.full, guarded, strength)
             }
             if (blended == null) {
-                host.onDenoiseFailed(RawDenoiseFailure.OUT_OF_MEMORY)
+                if (synchronized(stateLock) { token == generation }) {
+                    host.onDenoiseFailed(null, RawDenoiseFailure.OUT_OF_MEMORY)
+                }
                 return@launch
             }
             val proxy = withContext(workDispatcher) { blended.downscaledTo(proxyMaxEdgePx) }
             withContext(mainDispatcher) {
-                if (token != generation) return@withContext
-                stagedKey = key
-                stagedStrength = strength
+                val stage = synchronized(stateLock) {
+                    if (token != generation) {
+                        false
+                    } else {
+                        stagedKey = key
+                        stagedStrength = strength
+                        true
+                    }
+                }
+                if (!stage) return@withContext
                 host.applyDenoisedSource(EditorSource.LinearRawSource(blended, proxy), graph)
             }
         }
+        var previous: Job? = null
+        val accepted = synchronized(stateLock) {
+            if (token != generation) {
+                false
+            } else {
+                val old = job
+                val oldOwner = jobOwnerToken
+                if (old != null && oldOwner != null && oldOwner > token) {
+                    false
+                } else {
+                    previous = old
+                    job = newJob
+                    jobOwnerToken = token
+                    true
+                }
+            }
+        }
+        afterApplyBlendStateHook?.invoke(accepted)
+        if (!accepted) {
+            newJob.cancel()
+            return
+        }
+        previous?.cancel()
+        newJob.start()
     }
 
     private fun restoreOriginal(graph: EditGraph) {
-        val hadStagedFrame = stagedKey != null
-        generation++
-        job?.cancel()
-        job = null
-        activeKey = null
-        stagedKey = null
-        stagedStrength = null
-        host.hideProgress()
-        if (hadStagedFrame) host.applyDenoisedSource(null, graph)
+        val state = synchronized(stateLock) {
+            val hadStagedFrame = stagedKey != null
+            val runId = progressRunId
+            val oldJob = job
+            progressRunId = null
+            generation++
+            job = null
+            jobOwnerToken = null
+            activeKey = null
+            stagedKey = null
+            stagedStrength = null
+            Triple(hadStagedFrame, runId, oldJob)
+        }
+        state.third?.cancel()
+        state.second?.let { host.hideProgress(it) }
+        if (state.first) host.applyDenoisedSource(null, graph)
     }
 
-    private fun publishProgress(completed: Int, total: Int, etaMillis: Long?) {
+    private fun publishProgress(
+        runId: Long,
+        completed: Int,
+        total: Int,
+        etaMillis: Long?
+    ) {
         val percent = if (total <= 0) 0 else (completed * 100.0 / total).roundToInt()
         scope.launch(mainDispatcher) {
-            host.updateProgress(host.progressLabel(completed, total, etaMillis), percent)
+            host.updateProgress(
+                runId,
+                host.progressLabel(completed, total, etaMillis),
+                percent
+            )
         }
     }
 

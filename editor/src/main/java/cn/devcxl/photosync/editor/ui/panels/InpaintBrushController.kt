@@ -64,17 +64,31 @@ internal class InpaintBrushController(
         /** Two fingers changed the preview zoom/pan. */
         fun onInpaintCanvasTransformChanged(transform: CanvasTransform)
 
-        /** Shows the non-blocking inference bar. */
-        fun onInpaintInferenceStarted()
+        /** Shows the non-blocking inference bar and returns the run id of this attempt. */
+        fun onInpaintInferenceStarted(): Long
 
-        /** Moves the inference bar, `0..100`. */
-        fun onInpaintInferenceProgress(percent: Int)
+        /** Moves the inference bar of [runId], `0..100`. */
+        fun onInpaintInferenceProgress(runId: Long, percent: Int)
 
-        /** Hides the inference bar; called once per run, including cancellation. */
-        fun onInpaintInferenceFinished()
+        /** Hides the inference bar of [runId]; called once per run, including cancellation. */
+        fun onInpaintInferenceFinished(runId: Long)
 
-        /** The run ended in a recoverable failure; the surviving strokes are kept for a retry. */
-        fun onInpaintFailed(cause: Throwable)
+        /** True when [runId] is still the active, non-cancelled inference run. */
+        fun isInferenceRunCurrent(runId: Long): Boolean
+
+        /**
+         * Runs [block] atomically only while [runId] is still current; returns `null` when stale.
+         */
+        fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T?
+
+        /**
+         * The run ended in a recoverable failure; the surviving strokes are kept for a retry.
+         *
+         * [runId] is `null` when the attempt failed before its inference bar started, such as an
+         * unavailable source size; that is a fresh failure rather than a late callback of an old
+         * cancelled run.
+         */
+        fun onInpaintFailed(runId: Long?, cause: Throwable)
 
         /** Confirm was tapped with no committed stroke. */
         fun onInpaintNoStrokes()
@@ -93,6 +107,7 @@ internal class InpaintBrushController(
     fun interface InpaintExecutor {
 
         /**
+         * @param runId Run id of this inference attempt, for progress/label updates.
          * @param strokes Committed visible-frame strokes, oldest first.
          * @param mode Fine/fast grid density chosen in the panel.
          * @param onProgress Completion callback in `0..100`, already on the work dispatcher.
@@ -101,6 +116,7 @@ internal class InpaintBrushController(
          *   It is **not** called on a fully successful run.
          */
         suspend fun inpaint(
+            runId: Long,
             strokes: List<InpaintStroke>,
             mode: InpaintQualityMode,
             onProgress: (Int) -> Unit,
@@ -150,6 +166,8 @@ internal class InpaintBrushController(
 
     private var inferenceJob: Job? = null
     private var lastVisibleStrokes: List<InpaintStroke> = emptyList()
+    @Volatile
+    private var currentInferenceRunId: Long? = null
 
     /** Wires the real overlay and panel listeners and pushes the current state into both. */
     fun attach(overlay: InpaintBrushOverlayView, panelView: InpaintPanelView) {
@@ -338,27 +356,30 @@ internal class InpaintBrushController(
             return false
         }
         if (currentSourceSize() == null) {
-            host.onInpaintFailed(IllegalStateException("Inpaint source size is not ready"))
+            host.onInpaintFailed(null, IllegalStateException("Inpaint source size is not ready"))
             return false
         }
         isInferring = true
         panel.setBusy(true)
-        host.onInpaintInferenceStarted()
+        val runId = host.onInpaintInferenceStarted()
+        currentInferenceRunId = runId
         inferenceJob = scope.launch {
             var outcome: Result<Unit>? = null
             try {
                 val strokes = canvas.strokeLayer.snapshot()
                 currentCoroutineContext().ensureActive()
                 outcome = executor.inpaint(
+                    runId = runId,
                     strokes = strokes,
                     mode = qualityMode,
                     onProgress = { percent ->
-                        host.onInpaintInferenceProgress(percent.coerceIn(0, 100))
+                        host.onInpaintInferenceProgress(runId, percent.coerceIn(0, 100))
                     },
                     onRemainingCoverageChanged = { remainingCores ->
                         handleRemainingCoverageChanged(remainingCores)
                     }
                 )
+                currentCoroutineContext().ensureActive()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -366,31 +387,37 @@ internal class InpaintBrushController(
             } finally {
                 isInferring = false
                 panel.setBusy(false)
-                host.onInpaintInferenceFinished()
+                if (currentInferenceRunId == runId) currentInferenceRunId = null
+                host.onInpaintInferenceFinished(runId)
             }
-            finish(outcome)
+            finish(runId, outcome)
         }
         return true
     }
 
-    /** Cancels the run in flight; the surviving strokes stay in place. */
-    fun cancelInference() {
+    /** Cancels the run in flight (optionally only when [runId] matches); strokes stay in place. */
+    fun cancelInference(runId: Long? = null) {
+        if (runId != null && currentInferenceRunId != runId) return
+        if (runId == null || currentInferenceRunId == runId) currentInferenceRunId = null
         inferenceJob?.cancel()
         inferenceJob = null
     }
 
-    private fun finish(outcome: Result<Unit>?) {
+    private fun finish(runId: Long, outcome: Result<Unit>?) {
         if (outcome == null) return
         outcome.fold(
             onSuccess = {
-                canvas.clearStrokes()
-                lastVisibleStrokes = emptyList()
-                clearPaintedBounds()
-                refreshWorkload()
+                host.withCurrentInferenceRun(runId) {
+                    canvas.clearStrokes()
+                    lastVisibleStrokes = emptyList()
+                    clearPaintedBounds()
+                    refreshWorkload()
+                }
             },
             onFailure = { error ->
+                if (host.withCurrentInferenceRun(runId) { Unit } == null) return@fold
                 Timber.e(error, "Inpainting failed")
-                host.onInpaintFailed(error)
+                host.onInpaintFailed(runId, error)
             }
         )
     }

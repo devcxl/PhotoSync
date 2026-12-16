@@ -262,7 +262,7 @@ class CanvasResizeGestureCancelTest {
             canvas = overlay,
             panel = panelView,
             scope = scope,
-            executor = InpaintBrushController.InpaintExecutor { _, _, _, _ -> Result.success(Unit) },
+            executor = InpaintBrushController.InpaintExecutor { _, _, _, _, _ -> Result.success(Unit) },
             memoryTier = DeviceMemoryTier.STANDARD
         )
         controller.attach(overlay, panelView)
@@ -497,16 +497,19 @@ class CanvasResizeGestureCancelTest {
         var strokesCleared = 0
 
         override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) = Unit
-        override fun onInpaintInferenceStarted() {
+        override fun onInpaintInferenceStarted(): Long {
             inferenceStarted++
+            return 1L
         }
 
-        override fun onInpaintInferenceProgress(percent: Int) = Unit
-        override fun onInpaintInferenceFinished() {
+        override fun onInpaintInferenceProgress(runId: Long, percent: Int) = Unit
+        override fun onInpaintInferenceFinished(runId: Long) {
             inferenceFinished++
         }
 
-        override fun onInpaintFailed(cause: Throwable) = Unit
+        override fun isInferenceRunCurrent(runId: Long): Boolean = true
+        override fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T? = block()
+        override fun onInpaintFailed(runId: Long?, cause: Throwable) = Unit
         override fun onInpaintNoStrokes() = Unit
         override fun onInpaintStrokesCleared() {
             strokesCleared++

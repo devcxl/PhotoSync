@@ -30,6 +30,7 @@ import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.widgets.SubjectPanelView
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 
 /**
  * Owns every AI tool of the editor: the shared inference bar, the subject cut-out, the erase brush
@@ -57,27 +58,14 @@ internal class EditorAiToolHost(
     launchImport: ((InputStream) -> Unit, () -> Unit) -> Unit,
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
-    private val onRawDenoiseCancel: () -> Unit = {},
+    workspaceController: EditorWorkspaceController,
+    private val onRawDenoiseCancel: (Long) -> Unit = {},
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val modalRequester: EditorModalRequester? = null
 ) {
 
-    private val inferenceBar = AiInferenceBarController(
-        host = object : AiInferenceBarController.Host {
-            override fun setVisible(visible: Boolean) {
-                binding.aiInferenceBar.visibility = if (visible) View.VISIBLE else View.GONE
-            }
-
-            override fun setLabel(label: CharSequence) {
-                binding.aiInferenceLabel.text = label
-            }
-
-            override fun setProgress(percent: Int) {
-                binding.aiInferenceProgress.progress = percent
-            }
-        },
-        onCancelRequested = ::cancelAiJobs
-    )
+    private val inferenceBar: AiInferenceBarController =
+        workspaceController.createAiInferenceBar { }
 
     private lateinit var subjectController: EditorSubjectController
     private lateinit var skyController: EditorSkyController
@@ -255,19 +243,40 @@ internal class EditorAiToolHost(
         }
     }
 
-    /** Shows the shared inference bar for the RAW-denoise run. */
-    fun showRawDenoiseProgress(label: CharSequence, percent: Int) {
-        inferenceBar.show(label, percent)
+    /** Shows the shared inference bar for the RAW-denoise run and returns its run id. */
+    fun showRawDenoiseProgress(label: CharSequence, percent: Int): Long {
+        val runId = inferenceBar.show(label, percent)
+        inferenceBar.setCancelHandler(runId) { onRawDenoiseCancel(runId) }
+        return runId
     }
 
-    /** Updates the shared inference bar for the RAW-denoise run. */
-    fun updateRawDenoiseProgress(label: CharSequence, percent: Int) {
-        inferenceBar.updateLabel(label)
-        inferenceBar.updateProgress(percent)
+    /** Updates the shared inference bar of [runId] for the RAW-denoise run. */
+    fun updateRawDenoiseProgress(runId: Long, label: CharSequence, percent: Int) {
+        inferenceBar.updateLabel(runId, label)
+        inferenceBar.updateProgress(runId, percent)
     }
 
-    /** Hides the shared inference bar after the RAW-denoise run finished. */
-    fun hideRawDenoiseProgress() = inferenceBar.dismiss()
+    /** Hides the shared inference bar of [runId] after the RAW-denoise run finished. */
+    fun hideRawDenoiseProgress(runId: Long) = inferenceBar.dismiss(runId)
+
+    /** True when [runId] is still the active, non-cancelled AI inference run. */
+    fun isAiRunCurrent(runId: Long): Boolean = inferenceBar.isRunCurrent(runId)
+
+    /**
+     * Shows the shared failure state of [runId], or a fresh failure when no run started.
+     *
+     * @return False when another run currently owns the bar and this stale failure was ignored.
+     */
+    fun showRawDenoiseFailure(runId: Long?, label: CharSequence): Boolean {
+        if (runId != null) {
+            if (!inferenceBar.isRunCurrent(runId)) return false
+            inferenceBar.fail(runId, label)
+            return true
+        }
+        if (inferenceBar.hasActiveRun()) return false
+        inferenceBar.fail(label)
+        return true
+    }
 
     /** True when the pinned TreeNet Light artifact passed its install check. */
     fun isRawDenoiseModelInstalled(): Boolean = rawDenoiseInstaller.isInstalled()
@@ -282,11 +291,11 @@ internal class EditorAiToolHost(
     fun release() {
         binding.subjectPanel.root.gradingListener = null
         cloud.release()
-        inferenceBar.dismiss()
         rawDenoiseInstaller.cancel()
         inpaintTools.release()
         subjectController.release()
         skyController.cancel()
+        inferenceBar.dismiss()
     }
 
     /** Convenience for the activity's tool-change hook. */
@@ -294,16 +303,6 @@ internal class EditorAiToolHost(
         if (tool == EditorTool.AI_ERASE) inpaintTools.onToolOpened()
         if (tool == EditorTool.AI_SKY) skyController.refreshAssets()
         if (tool == EditorTool.AI_CLOUD) cloud.refresh()
-    }
-
-    private fun cancelAiJobs() {
-        onRawDenoiseCancel()
-        rawDenoiseInstaller.cancel()
-        inpaintTools.brush.cancelInference()
-        inpaintTools.cancelInstall()
-        subjectController.cancel()
-        skyController.cancel()
-        cloud.cancel()
     }
 
     private fun postPassABitmap() =

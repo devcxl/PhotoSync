@@ -2,4 +2,6 @@
 <resources>
     <string name="editor_ai_inference_running">Running on-device AI inference…</string>
     <string name="editor_ai_inference_cancel">Cancel</string>
+    <string name="editor_ai_inference_close">Dismiss</string>
+    <string name="editor_ai_inference_failed">AI inference failed</string>
 </resources>

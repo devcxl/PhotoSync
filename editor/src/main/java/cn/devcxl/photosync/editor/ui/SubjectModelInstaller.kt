@@ -71,7 +71,12 @@ internal class SubjectModelInstaller(
      * handed over to the `onReady` inference job cannot commit its late result; a canceled
      * download still keeps its resumable `.part` file.
      */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null) {
+            synchronized(taskLock) {
+                if (activeBarToken != runId) return
+            }
+        }
         val previousJob: Job?
         val previousCancellation: AiModelDownloadCancellation?
         val barToken: Long?
@@ -185,15 +190,29 @@ internal class SubjectModelInstaller(
                     ) ?: return@launchConsuming
                     barToken = shownToken
                     postTaskProgress(generation, shownToken, IMPORT_PROGRESS)
-                    val result = downloads.importLocalAny(
+                    val barCurrent = { isCurrentTask(generation) && inferenceBar.isRunCurrent(shownToken) }
+                    val result = downloads.importLocalAnyWithRunState(
                         candidates = AiModelCatalog.importCandidates(spec),
-                        input = stream
+                        input = stream,
+                        isRunCurrent = barCurrent,
+                        runStateLock = inferenceBar.runStateLock,
+                        commitRunIfCurrent = {
+                            isCurrentTask(generation) &&
+                                inferenceBar.commitRunIfCurrent(shownToken)
+                        }
                     )
-                    if (!isCurrentTask(generation)) return@launchConsuming
+                    if (!isCurrentTask(generation)) {
+                        resetIfCurrent(generation)
+                        return@launchConsuming
+                    }
                     if (result.isSuccess) {
                         currentCoroutineContext().ensureActive()
                         onReady(result.getOrThrow(), shownToken)
                     } else {
+                        if (!inferenceBar.isRunCurrent(shownToken)) {
+                            resetIfCurrent(generation)
+                            return@launchConsuming
+                        }
                         dismissTaskBar(generation, barToken)
                         barToken = null
                         Timber.e(result.exceptionOrNull(), "The local MODNet model was rejected")
@@ -247,17 +266,31 @@ internal class SubjectModelInstaller(
                     context.getString(R.string.editor_subject_model_downloading)
                 ) ?: return@launch
                 barToken = shownToken
-                val result = downloads.download(
+                val result = downloads.downloadWithRunState(
                     spec = spec,
                     onProgress = { progress ->
-                        if (isCurrentTask(generation)) {
+                        if (isCurrentTask(generation) &&
+                            inferenceBar.isRunCurrent(shownToken)
+                        ) {
                             val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
                             postTaskProgress(generation, shownToken, percent)
                         }
                     },
-                    cancellation = token
+                    cancellation = token,
+                    isRunCurrent = {
+                        isCurrentTask(generation) && inferenceBar.isRunCurrent(shownToken)
+                    },
+                    runStateLock = inferenceBar.runStateLock,
+                    commitRunIfCurrent = {
+                        isCurrentTask(generation) &&
+                            inferenceBar.commitRunIfCurrent(shownToken) &&
+                            !token.isCancelled
+                    }
                 )
-                if (!isCurrentTask(generation)) return@launch
+                if (!isCurrentTask(generation)) {
+                    resetIfCurrent(generation)
+                    return@launch
+                }
                 if (result.isSuccess) {
                     val model = result.getOrThrow()
                     val canHandOff = synchronized(taskLock) {
@@ -278,9 +311,13 @@ internal class SubjectModelInstaller(
                     currentCoroutineContext().ensureActive()
                     onReady(model, shownToken)
                 } else {
+                    if (!inferenceBar.isRunCurrent(shownToken)) {
+                        resetIfCurrent(generation)
+                        return@launch
+                    }
                     dismissTaskBar(generation, barToken)
                     barToken = null
-                    Timber.e(result.exceptionOrNull(), "The MODNet model download failed")
+                    Timber.e(result.exceptionOrNull(), "The local MODNet model download failed")
                     if (isCurrentTask(generation)) onFailed()
                 }
             } catch (cancel: CancellationException) {
@@ -363,6 +400,7 @@ internal class SubjectModelInstaller(
             inferenceBar.dismissIfCurrent(token)
             return null
         }
+        inferenceBar.setCancelHandler(token) { cancel(token) }
         return token
     }
 

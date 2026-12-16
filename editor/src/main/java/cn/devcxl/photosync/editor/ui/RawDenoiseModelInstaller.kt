@@ -68,10 +68,15 @@ internal class RawDenoiseModelInstaller(
     fun isInstalled(): Boolean = downloads.isInstalled(spec)
 
     /** True while a download or import task is active. */
-    internal fun isBusy(): Boolean = synchronized(taskLock) { job?.isActive == true }
+    internal fun isBusy(): Boolean = synchronized(taskLock) { job?.isCompleted == false }
 
     /** Cancels an in-flight download/import; the panel's switch stays unchanged. */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null) {
+            synchronized(taskLock) {
+                if (activeBarToken != runId) return
+            }
+        }
         val previousJob: Job?
         val previousCancellation: AiModelDownloadCancellation?
         val barToken: Long?
@@ -79,7 +84,6 @@ internal class RawDenoiseModelInstaller(
             previousJob = job
             previousCancellation = cancellation
             barToken = activeBarToken
-            job = null
             cancellation = null
             activeBarToken = null
             taskGeneration++
@@ -158,17 +162,31 @@ internal class RawDenoiseModelInstaller(
                     context.getString(R.string.editor_subject_model_downloading)
                 ) ?: return@launch
                 barToken = shownToken
-                val result = downloads.download(
+                val result = downloads.downloadWithRunState(
                     spec = spec,
                     onProgress = { ratio ->
-                        if (isCurrentTask(generation)) {
+                        if (isCurrentTask(generation) &&
+                            inferenceBar.isRunCurrent(shownToken)
+                        ) {
                             val percent = (ratio * 100).toInt().coerceIn(0, 100)
                             postTaskProgress(generation, shownToken, percent)
                         }
                     },
-                    cancellation = token
+                    cancellation = token,
+                    isRunCurrent = {
+                        isCurrentTask(generation) && inferenceBar.isRunCurrent(shownToken)
+                    },
+                    runStateLock = inferenceBar.runStateLock,
+                    commitRunIfCurrent = {
+                        isCurrentTask(generation) &&
+                            inferenceBar.commitRunIfCurrent(shownToken) &&
+                            !token.isCancelled
+                    }
                 )
-                if (!isCurrentTask(generation)) return@launch
+                if (!isCurrentTask(generation) || !inferenceBar.isRunCurrent(shownToken)) {
+                    resetIfCurrent(generation)
+                    return@launch
+                }
                 dismissTaskBar(generation, barToken)
                 barToken = null
                 if (result.isSuccess) {
@@ -208,8 +226,22 @@ internal class RawDenoiseModelInstaller(
                         context.getString(R.string.editor_subject_model_importing)
                     ) ?: return@launchConsuming
                     barToken = shownToken
-                    val result = downloads.importLocal(spec, stream)
-                    if (!isCurrentTask(generation)) return@launchConsuming
+                    val result = downloads.importLocalWithRunState(
+                        spec = spec,
+                        input = stream,
+                        isRunCurrent = {
+                            isCurrentTask(generation) && inferenceBar.isRunCurrent(shownToken)
+                        },
+                        runStateLock = inferenceBar.runStateLock,
+                        commitRunIfCurrent = {
+                            isCurrentTask(generation) &&
+                                inferenceBar.commitRunIfCurrent(shownToken)
+                        }
+                    )
+                    if (!isCurrentTask(generation) || !inferenceBar.isRunCurrent(shownToken)) {
+                        resetIfCurrent(generation)
+                        return@launchConsuming
+                    }
                     dismissTaskBar(generation, barToken)
                     barToken = null
                     if (result.isSuccess) {
@@ -301,6 +333,7 @@ internal class RawDenoiseModelInstaller(
             inferenceBar.dismissIfCurrent(token)
             return null
         }
+        inferenceBar.setCancelHandler(token) { cancel(token) }
         return token
     }
 
