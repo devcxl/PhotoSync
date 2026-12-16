@@ -6,6 +6,7 @@ import java.io.InputStream
 import android.content.Context
 import android.view.View
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -29,6 +30,11 @@ import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
  * download or a SAF import, both reporting on the shared inference bar. Nothing starts before the
  * user confirms, and the panel's enable switch only flips after the file passed its size and
  * SHA-256 check.
+ *
+ * Every download/import task owns its job, cooperative cancellation token and bar token. Starting a
+ * new task clears the previous task's state before canceling it, and a task's cleanup only touches
+ * shared state when its generation is still current, so a stale download token can never mask a
+ * later import job.
  */
 internal class RawDenoiseModelInstaller(
     private val context: Context,
@@ -38,25 +44,46 @@ internal class RawDenoiseModelInstaller(
     private val onImportRequested: () -> Unit,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val modalRequester: EditorModalRequester? = null,
-    private val modalTrigger: () -> View? = { null }
+    private val modalTrigger: () -> View? = { null },
+    private val downloads: AiModelDownloadManager = AiModelDownloadManager(
+        File(filesDir, AiModelCatalog.MODELS_DIR_NAME)
+    )
 ) {
 
-    private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
     private val spec: AiModelSpec = AiModelCatalog.RAW_DENOISE_TREENET_LIGHT
+    private val taskLock = Any()
     private var job: Job? = null
     private var cancellation: AiModelDownloadCancellation? = null
+    private var taskGeneration: Long = 0L
+    private var activeBarToken: Long? = null
     private var pendingReady: (() -> Unit)? = null
     private var installStarted = false
 
     /** True when the verified artifact is already installed. */
     fun isInstalled(): Boolean = downloads.isInstalled(spec)
 
+    /** True while a download or import task is active. */
+    internal fun isBusy(): Boolean = synchronized(taskLock) { job?.isActive == true }
+
     /** Cancels an in-flight download/import; the panel's switch stays unchanged. */
     fun cancel() {
-        val active = cancellation
-        if (active != null) active.cancel() else job?.cancel()
-        installStarted = false
-        pendingReady = null
+        val previousJob: Job?
+        val previousCancellation: AiModelDownloadCancellation?
+        val barToken: Long?
+        synchronized(taskLock) {
+            previousJob = job
+            previousCancellation = cancellation
+            barToken = activeBarToken
+            job = null
+            cancellation = null
+            activeBarToken = null
+            taskGeneration++
+            installStarted = false
+            pendingReady = null
+        }
+        previousCancellation?.cancel()
+        previousJob?.cancel()
+        barToken?.let { inferenceBar.dismissIfCurrent(it) }
     }
 
     /**
@@ -113,49 +140,193 @@ internal class RawDenoiseModelInstaller(
 
     /** Downloads the pinned artifact and invokes the remembered readiness callback. */
     fun download() {
-        installStarted = true
-        val cancellation = AiModelDownloadCancellation().also { this.cancellation = it }
-        job = scope.launch {
-            inferenceBar.show(context.getString(R.string.editor_subject_model_downloading))
-            val result = downloads.download(
-                spec = spec,
-                onProgress = { ratio ->
-                    inferenceBar.updateProgress((ratio * 100).toInt().coerceIn(0, 100))
-                },
-                cancellation = cancellation
-            )
-            inferenceBar.dismiss()
-            if (result.isSuccess) {
-                finishInstall()
-            } else {
-                showFailure(result.exceptionOrNull())
+        val token = AiModelDownloadCancellation()
+        val generation = beginTask(token)
+        val launched = scope.launch {
+            var barToken: Long? = null
+            try {
+                if (!isCurrentTask(generation)) return@launch
+                barToken = showTaskBar(
+                    generation,
+                    context.getString(R.string.editor_subject_model_downloading)
+                ) ?: return@launch
+                val result = downloads.download(
+                    spec = spec,
+                    onProgress = { ratio ->
+                        if (isCurrentTask(generation)) {
+                            inferenceBar.updateProgress((ratio * 100).toInt().coerceIn(0, 100))
+                        }
+                    },
+                    cancellation = token
+                )
+                if (!isCurrentTask(generation)) return@launch
+                dismissTaskBar(generation, barToken)
+                barToken = null
+                if (result.isSuccess) {
+                    finishInstall(generation)
+                } else {
+                    showFailure(generation, result.exceptionOrNull())
+                }
+            } catch (cancel: CancellationException) {
+                resetIfCurrent(generation)
+                throw cancel
+            } catch (error: Throwable) {
+                if (isCurrentTask(generation)) {
+                    dismissTaskBar(generation, barToken)
+                    barToken = null
+                    showFailure(generation, error)
+                }
+            } finally {
+                barToken?.let { inferenceBar.dismissIfCurrent(it) }
+                clearTaskIfCurrent(generation)
             }
         }
+        assignJob(generation, launched)
     }
 
     /** Imports a SAF-selected `.onnx` file and invokes the remembered readiness callback. */
     fun import(input: InputStream) {
-        job?.cancel()
-        job = EditorImportStreams.launchConsuming(scope, input) { stream ->
-            inferenceBar.show(context.getString(R.string.editor_subject_model_importing))
-            val result = downloads.importLocal(spec, stream)
-            inferenceBar.dismiss()
-            if (result.isSuccess) {
-                finishInstall()
+        val generation = beginTask(newCancellation = null)
+        val launched = try {
+            EditorImportStreams.launchConsuming(scope, input) { stream ->
+                var barToken: Long? = null
+                try {
+                    if (!isCurrentTask(generation)) return@launchConsuming
+                    barToken = showTaskBar(
+                        generation,
+                        context.getString(R.string.editor_subject_model_importing)
+                    ) ?: return@launchConsuming
+                    val result = downloads.importLocal(spec, stream)
+                    if (!isCurrentTask(generation)) return@launchConsuming
+                    dismissTaskBar(generation, barToken)
+                    barToken = null
+                    if (result.isSuccess) {
+                        finishInstall(generation)
+                    } else {
+                        showFailure(generation, result.exceptionOrNull())
+                    }
+                } catch (cancel: CancellationException) {
+                    resetIfCurrent(generation)
+                    throw cancel
+                } catch (error: Throwable) {
+                    if (isCurrentTask(generation)) {
+                        dismissTaskBar(generation, barToken)
+                        barToken = null
+                        showFailure(generation, error)
+                    }
+                } finally {
+                    barToken?.let { inferenceBar.dismissIfCurrent(it) }
+                    clearTaskIfCurrent(generation)
+                }
+            }
+        } catch (error: Throwable) {
+            resetIfCurrent(generation)
+            throw error
+        }
+        assignJob(generation, launched)
+    }
+
+    private fun beginTask(newCancellation: AiModelDownloadCancellation?): Long {
+        val previousJob: Job?
+        val previousCancellation: AiModelDownloadCancellation?
+        val previousBarToken: Long?
+        val generation: Long
+        synchronized(taskLock) {
+            previousJob = job
+            previousCancellation = cancellation
+            previousBarToken = activeBarToken
+            job = null
+            cancellation = newCancellation
+            activeBarToken = null
+            generation = ++taskGeneration
+            installStarted = true
+        }
+        previousCancellation?.cancel()
+        previousJob?.cancel()
+        previousBarToken?.let { inferenceBar.dismissIfCurrent(it) }
+        return generation
+    }
+
+    private fun assignJob(generation: Long, launched: Job) {
+        val shouldCancel = synchronized(taskLock) {
+            if (generation != taskGeneration) {
+                true
             } else {
-                showFailure(result.exceptionOrNull())
+                if (!launched.isCompleted) job = launched
+                false
+            }
+        }
+        if (shouldCancel) launched.cancel()
+    }
+
+    private fun isCurrentTask(generation: Long): Boolean = synchronized(taskLock) {
+        generation == taskGeneration
+    }
+
+    private fun showTaskBar(generation: Long, label: CharSequence): Long? {
+        if (!isCurrentTask(generation)) return null
+        val token = inferenceBar.show(label)
+        val accepted = synchronized(taskLock) {
+            if (generation == taskGeneration) {
+                activeBarToken = token
+                true
+            } else {
+                false
+            }
+        }
+        if (!accepted) {
+            inferenceBar.dismissIfCurrent(token)
+            return null
+        }
+        return token
+    }
+
+    private fun dismissTaskBar(generation: Long, token: Long?) {
+        if (token == null) return
+        inferenceBar.dismissIfCurrent(token)
+        synchronized(taskLock) {
+            if (generation == taskGeneration && activeBarToken == token) {
+                activeBarToken = null
             }
         }
     }
 
-    private fun finishInstall() {
-        installStarted = false
-        val ready = pendingReady
-        pendingReady = null
+    private fun finishInstall(generation: Long) {
+        val ready: (() -> Unit)?
+        synchronized(taskLock) {
+            if (generation != taskGeneration) return
+            installStarted = false
+            ready = pendingReady
+            pendingReady = null
+            job = null
+            cancellation = null
+            activeBarToken = null
+        }
         ready?.invoke()
     }
 
-    private fun showFailure(error: Throwable?) {
+    private fun resetIfCurrent(generation: Long) {
+        synchronized(taskLock) {
+            if (generation != taskGeneration) return
+            installStarted = false
+            pendingReady = null
+            job = null
+            cancellation = null
+            activeBarToken = null
+        }
+    }
+
+    private fun clearTaskIfCurrent(generation: Long) {
+        synchronized(taskLock) {
+            if (generation != taskGeneration) return
+            job = null
+            cancellation = null
+            activeBarToken = null
+        }
+    }
+
+    private fun showFailure(generation: Long, error: Throwable?) {
+        if (!isCurrentTask(generation)) return
         Timber.e(error, "The TreeNet Light artifact could not be installed")
         val reason = downloads.lastProbeResult(spec).failureReason
         val message = if (reason != null) {
@@ -163,8 +334,18 @@ internal class RawDenoiseModelInstaller(
         } else {
             context.getString(R.string.editor_subject_model_unavailable)
         }
-        feedback.show(message)
-        installStarted = false
-        pendingReady = null
+        val accepted = synchronized(taskLock) {
+            if (generation != taskGeneration) {
+                false
+            } else {
+                installStarted = false
+                pendingReady = null
+                job = null
+                cancellation = null
+                activeBarToken = null
+                true
+            }
+        }
+        if (accepted) feedback.show(message)
     }
 }

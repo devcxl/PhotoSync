@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.domain
 import java.io.File
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -85,6 +86,68 @@ class SkyCustomAssetStoreTest {
         assertNull(store.fileFor(first.sha256)?.takeIf { it.exists() })
         assertTrue(store.contains(second.sha256))
         assertEquals(listOf(second.sha256), store.list().map { it.sha256 })
+    }
+
+    @Test
+    fun shouldShareTombsAcrossIndependentStoreInstances_andRejectStagedPublishAfterDelete() {
+        val editorStore = SkyCustomAssetStore(temporaryFolder.root)
+        val settingsStore = SkyCustomAssetStore(temporaryFolder.root)
+        val jpeg = jpegOf(640, 480)
+        val seeded = checkNotNull(editorStore.importJpeg(jpeg, 640, 480))
+        val lease = editorStore.beginImportLease()
+        val staged = try {
+            checkNotNull(editorStore.stageJpeg(jpeg, 640, 480, lease.startDeleteSequence))
+        } catch (error: Throwable) {
+            editorStore.endImportLease(lease)
+            throw error
+        }
+
+        assertTrue(settingsStore.delete(seeded.sha256))
+        assertNull("staged publish must observe the shared deletion tombstone", editorStore.publishStaged(staged))
+
+        editorStore.endImportLease(lease)
+        assertFalse("stale temp file must be removed", staged.temporaryFile.exists())
+        assertTrue(editorStore.list().isEmpty())
+        assertTrue(settingsStore.list().isEmpty())
+        assertEquals(0, editorStore.tombstoneCount())
+        assertEquals(0, editorStore.activeImportCount())
+    }
+
+    @Test
+    fun shouldRejectDirectStagedPublishAndCleanTemp_whenDeletedAfterStaging() {
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val staged = checkNotNull(store.stageJpeg(jpegOf(640, 480), 640, 480))
+
+        assertTrue(store.delete(staged.asset.sha256))
+        assertEquals("staged file must retain the deletion tombstone", 1, store.tombstoneCount())
+        assertNull(store.publishStaged(staged))
+
+        assertFalse(staged.temporaryFile.exists())
+        assertFalse(store.contains(staged.asset.sha256))
+        assertEquals(0, store.tombstoneCount())
+        assertEquals(0, store.activeImportCount())
+    }
+
+    @Test
+    fun shouldRetainAndThenReclaimTombstone_whenAnImportLeaseIsActive() {
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val jpeg = jpegOf(320, 200)
+        val seeded = checkNotNull(store.importJpeg(jpeg, 320, 200))
+
+        val lease = store.beginImportLease()
+        try {
+            assertTrue(store.delete(seeded.sha256))
+            assertEquals("active import must retain its tombstone", 1, store.tombstoneCount())
+            assertEquals(1, store.activeImportCount())
+            assertTrue(store.tombstoneSequence(seeded.sha256) > lease.startDeleteSequence)
+        } finally {
+            store.endImportLease(lease)
+        }
+
+        assertEquals("tombstone must be reclaimed once no import needs it", 0, store.tombstoneCount())
+        assertEquals(0, store.activeImportCount())
+        assertTrue("deletion epoch stays monotonic after reclamation", store.deleteSequenceSnapshot() > 0L)
+        assertNotNull(store.importJpeg(jpeg, 320, 200))
     }
 
     @Test

@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -44,6 +45,7 @@ import cn.devcxl.photosync.editor.domain.ProceduralSkyPreset
 import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
 import cn.devcxl.photosync.editor.domain.SkyOps
+import cn.devcxl.photosync.editor.domain.StagedSkyJpegImport
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
@@ -617,6 +619,279 @@ class EditorSkyControllerTest {
         assertFalse(store.contains(asset.sha256))
     }
 
+    @Test
+    fun shouldBlockLateEditorPublish_whenIndependentSettingsStoreDeletesAsset() {
+        val jpegA = importableJpegBytes(64, 64)
+        val root = temporaryFolder.root
+        val editorStore = SkyCustomAssetStore(root)
+        val settingsStore = SkyCustomAssetStore(root)
+        val quality = EditorSettings(application).previewCacheJpegQuality
+        val seededA = checkNotNull(
+            SkyImportPipeline.import(ByteArrayInputStream(jpegA), editorStore, quality)
+        )
+        val other = checkNotNull(settingsStore.importJpeg(jpegOf(64, 48), 64, 48))
+        val undo = EditorUndoController(
+            EditGraph(
+                sky = SkyOps(
+                    assetType = SkyAssetType.CUSTOM,
+                    assetIdOrRelPath = seededA.relativePath,
+                    assetSha256 = seededA.sha256
+                )
+            )
+        )
+        val controller = controller(
+            undo = undo,
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            sourceProvider = { tinySource() },
+            customStore = editorStore
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val input = GatedInputStream(jpegA, started, release)
+
+        controller.importSky(input)
+        assertTrue("re-import IO should start", started.await(5, TimeUnit.SECONDS))
+        assertFalse(input.isClosed)
+
+        assertTrue(settingsStore.delete(seededA.sha256))
+        assertFalse(settingsStore.contains(seededA.sha256))
+        assertFalse(editorStore.contains(seededA.sha256))
+        assertTrue(settingsStore.contains(other.sha256))
+
+        release.countDown()
+        joinScope()
+
+        assertFalse(
+            "a late publish from the editor store must not resurrect settings-deleted A",
+            editorStore.contains(seededA.sha256)
+        )
+        assertTrue("unrelated asset must stay intact", settingsStore.contains(other.sha256))
+        controller.refreshAssets()
+        assertTrue(controller.assets().none { it.sha256 == seededA.sha256 })
+        assertTrue("stale publish must not show feedback", feedback.messages.isEmpty())
+        assertEquals(1, input.closeCount)
+        assertNoTempSkyFiles()
+
+        val fresh = GatedInputStream(jpegA)
+        controller.importSky(fresh)
+        joinScope()
+        assertTrue("new import after shared delete must succeed", editorStore.contains(seededA.sha256))
+        assertEquals(seededA.sha256, undo.currentGraph.sky.assetSha256)
+        assertEquals(listOf(application.getString(R.string.editor_sky_imported)), feedback.messages)
+        assertEquals(1, fresh.closeCount)
+        assertNoTempSkyFiles()
+    }
+
+    @Test
+    fun shouldRejectPublishAndCleanTemp_whenAssetDeletedBetweenStageAndPublish() {
+        val jpegA = importableJpegBytes(64, 64)
+        val root = temporaryFolder.root
+        val editorStore = SkyCustomAssetStore(root)
+        val settingsStore = SkyCustomAssetStore(root)
+        val quality = EditorSettings(application).previewCacheJpegQuality
+        val seededA = checkNotNull(
+            SkyImportPipeline.import(ByteArrayInputStream(jpegA), editorStore, quality)
+        )
+        val other = checkNotNull(editorStore.importJpeg(jpegOf(64, 48), 64, 48))
+        val stagedReached = CountDownLatch(1)
+        val allowPublish = CountDownLatch(1)
+        val undo = EditorUndoController()
+        val controller = controller(
+            undo = undo,
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            sourceProvider = { tinySource() },
+            customStore = editorStore,
+            beforePublish = {
+                stagedReached.countDown()
+                allowPublish.await(5, TimeUnit.SECONDS)
+            }
+        )
+        val input = GatedInputStream(jpegA)
+
+        controller.importSky(input)
+        assertTrue(
+            "import should reach the staged-before-publish gate",
+            stagedReached.await(5, TimeUnit.SECONDS)
+        )
+        val skyDirectory = File(root, SkyCustomAssetStore.SKIES_DIR)
+        assertTrue(
+            "staged temp file must exist before publish",
+            skyDirectory.listFiles()?.any { it.name.endsWith(".tmp") } == true
+        )
+
+        assertTrue(settingsStore.delete(seededA.sha256))
+        assertFalse(settingsStore.contains(seededA.sha256))
+        allowPublish.countDown()
+        joinScope()
+
+        assertFalse("staged import must not resurrect deleted A", editorStore.contains(seededA.sha256))
+        assertTrue("unrelated asset must stay intact", editorStore.contains(other.sha256))
+        assertTrue("stale publish must stay silent", feedback.messages.isEmpty())
+        assertEquals(1, input.closeCount)
+        assertNoTempSkyFiles()
+
+        val fresh = GatedInputStream(jpegA)
+        controller.importSky(fresh)
+        joinScope()
+        assertTrue(editorStore.contains(seededA.sha256))
+        assertEquals(seededA.sha256, undo.currentGraph.sky.assetSha256)
+        assertEquals(listOf(application.getString(R.string.editor_sky_imported)), feedback.messages)
+        assertNoTempSkyFiles()
+    }
+
+    @Test
+    fun shouldReportStageFailureAndAllowRetry_whenStageThrowsOrReturnsNull() {
+        val root = temporaryFolder.root
+        val store = FailingSkyStore(root)
+        val controller = controller(
+            undo = EditorUndoController(),
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            sourceProvider = { tinySource() },
+            customStore = store
+        )
+        val jpeg = importableJpegBytes(64, 64)
+        val failed = application.getString(R.string.editor_sky_import_failed)
+
+        for (mode in listOf(FailingSkyStore.Mode.STAGE_THROW, FailingSkyStore.Mode.STAGE_NULL)) {
+            store.mode = mode
+            val input = GatedInputStream(jpeg)
+            controller.importSky(input)
+            joinScope()
+            assertTrue("stage failure must not store an asset", store.list().isEmpty())
+            assertEquals(1, input.closeCount)
+            assertTrue(input.isClosed)
+            assertNoTempSkyFiles()
+            assertTrue("stage failure must reach feedback", feedback.messages.last() == failed)
+        }
+
+        store.mode = FailingSkyStore.Mode.NONE
+        val retry = GatedInputStream(jpeg)
+        controller.importSky(retry)
+        joinScope()
+        val imported = store.list().singleOrNull()
+        assertNotNull("retry after stage failure must import", imported)
+        assertEquals(imported!!.sha256, controller.assets().single().sha256)
+        assertTrue(feedback.messages.last() == application.getString(R.string.editor_sky_imported))
+        assertEquals(1, retry.closeCount)
+        assertNoTempSkyFiles()
+    }
+
+    @Test
+    fun shouldReportPublishFailureAndAllowRetry_whenPublishThrowsOrReturnsNull() {
+        val root = temporaryFolder.root
+        val store = FailingSkyStore(root)
+        val controller = controller(
+            undo = EditorUndoController(),
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            sourceProvider = { tinySource() },
+            customStore = store
+        )
+        val jpeg = importableJpegBytes(64, 64)
+        val failed = application.getString(R.string.editor_sky_import_failed)
+
+        for (mode in listOf(FailingSkyStore.Mode.PUBLISH_THROW, FailingSkyStore.Mode.PUBLISH_NULL)) {
+            store.mode = mode
+            val input = GatedInputStream(jpeg)
+            controller.importSky(input)
+            joinScope()
+            assertTrue("publish failure must not publish target", store.list().isEmpty())
+            assertEquals(1, input.closeCount)
+            assertTrue(input.isClosed)
+            assertNoTempSkyFiles()
+            assertTrue("publish failure must reach feedback", feedback.messages.last() == failed)
+        }
+
+        store.mode = FailingSkyStore.Mode.NONE
+        val retry = GatedInputStream(jpeg)
+        controller.importSky(retry)
+        joinScope()
+        val imported = store.list().singleOrNull()
+        assertNotNull("retry after publish failure must import", imported)
+        assertEquals(imported!!.sha256, controller.assets().single().sha256)
+        assertTrue(feedback.messages.last() == application.getString(R.string.editor_sky_imported))
+        assertEquals(1, retry.closeCount)
+        assertNoTempSkyFiles()
+    }
+
+    @Test
+    fun shouldReclaimTombstonesWithoutGrowingAndAllowNewImport_whenNoImportInFlight() {
+        val root = temporaryFolder.root
+        val store = SkyCustomAssetStore(root)
+        var previousSequence = store.deleteSequenceSnapshot()
+
+        repeat(12) { index ->
+            val width = 64 + index
+            val asset = checkNotNull(store.importJpeg(jpegOf(width, 64), width, 64))
+            assertTrue(store.delete(asset.sha256))
+            assertEquals("tombstones must not accumulate without in-flight imports", 0, store.tombstoneCount())
+            assertEquals(0, store.activeImportCount())
+            assertTrue(store.deleteSequenceSnapshot() > previousSequence)
+            previousSequence = store.deleteSequenceSnapshot()
+        }
+
+        val controller = controller(
+            undo = EditorUndoController(),
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            sourceProvider = { tinySource() },
+            customStore = store
+        )
+        val jpeg = importableJpegBytes(64, 64)
+        val fresh = GatedInputStream(jpeg)
+        controller.importSky(fresh)
+        joinScope()
+        val imported = controller.assets().single()
+        assertTrue(store.contains(imported.sha256))
+        assertEquals(1, fresh.closeCount)
+        assertEquals(0, store.tombstoneCount())
+        assertEquals(0, store.activeImportCount())
+        assertNoTempSkyFiles()
+    }
+
+    @Test
+    fun shouldRetainTombstoneWhileOldImportIsInFlight_duringConcurrentPruneInterleaving() {
+        val jpegA = importableJpegBytes(64, 64)
+        val jpegB = importableJpegBytes(80, 64)
+        val root = temporaryFolder.root
+        val store = SkyCustomAssetStore(root)
+        val quality = EditorSettings(application).previewCacheJpegQuality
+        val seededA = checkNotNull(
+            SkyImportPipeline.import(ByteArrayInputStream(jpegA), store, quality)
+        )
+        val controller = controller(
+            undo = EditorUndoController(),
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            customStore = store
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val inputA = GatedInputStream(jpegA, started, release)
+
+        controller.importSky(inputA)
+        assertTrue("late A import should start", started.await(5, TimeUnit.SECONDS))
+        assertTrue(store.delete(seededA.sha256))
+        assertEquals(1, store.activeImportCount())
+        assertEquals("tombstone must stay while old import is in flight", 1, store.tombstoneCount())
+        assertTrue(store.tombstoneSequence(seededA.sha256) > 0L)
+
+        // A new import lease/delete-free interleaving must prune only tombstones no active import
+        // still needs; the old A import's tombstone must survive.
+        val assetB = checkNotNull(store.importJpeg(jpegB, 80, 64))
+        assertTrue(store.contains(assetB.sha256))
+        assertEquals("old tombstone must not be cleared early", 1, store.tombstoneCount())
+        assertTrue(store.activeImportCount() >= 1)
+
+        release.countDown()
+        joinScope()
+
+        assertFalse("old in-flight import must not resurrect deleted A", store.contains(seededA.sha256))
+        assertTrue("new B import must stay intact", store.contains(assetB.sha256))
+        assertTrue("stale A must stay silent", feedback.messages.isEmpty())
+        assertEquals(1, inputA.closeCount)
+        assertEquals(0, store.tombstoneCount())
+        assertEquals(0, store.activeImportCount())
+        assertNoTempSkyFiles()
+    }
+
     private fun assertNoTempSkyFiles() {
         val directory = File(temporaryFolder.root, SkyCustomAssetStore.SKIES_DIR)
         val temps = directory.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
@@ -629,7 +904,9 @@ class EditorSkyControllerTest {
         sourceProvider: () -> EditorSource? = { null },
         onGraphCommitted: (EditGraph, EditParameterKey) -> Unit = { _, _ -> },
         onUiRefresh: () -> Unit = {},
-        inferenceBar: AiInferenceBarController? = null
+        inferenceBar: AiInferenceBarController? = null,
+        customStore: SkyCustomAssetStore = SkyCustomAssetStore(temporaryFolder.root),
+        beforePublish: (() -> Unit)? = null
     ): EditorSkyController = EditorSkyController(
         context = application,
         filesDir = temporaryFolder.root,
@@ -650,7 +927,9 @@ class EditorSkyControllerTest {
         onUiRefresh = onUiRefresh,
         feedback = feedback,
         segmenter = segmenter,
-        sourceProvider = sourceProvider
+        sourceProvider = sourceProvider,
+        customStore = customStore,
+        beforePublish = beforePublish
     )
 
     private fun joinScope() {
@@ -723,6 +1002,31 @@ class EditorSkyControllerTest {
         override fun show(message: CharSequence) {
             messages += message.toString()
         }
+    }
+
+    private class FailingSkyStore(filesDir: File) : SkyCustomAssetStore(filesDir) {
+        enum class Mode { NONE, STAGE_THROW, STAGE_NULL, PUBLISH_THROW, PUBLISH_NULL }
+
+        @Volatile
+        var mode: Mode = Mode.NONE
+
+        override fun stageJpeg(
+            jpeg: ByteArray,
+            width: Int,
+            height: Int,
+            startDeleteSequence: Long?
+        ): StagedSkyJpegImport? = when (mode) {
+            Mode.STAGE_THROW -> throw IOException("stage failure")
+            Mode.STAGE_NULL -> null
+            else -> super.stageJpeg(jpeg, width, height, startDeleteSequence)
+        }
+
+        override fun publishStaged(staged: StagedSkyJpegImport): cn.devcxl.photosync.editor.domain.SkyCustomAsset? =
+            when (mode) {
+                Mode.PUBLISH_THROW -> throw IOException("publish failure")
+                Mode.PUBLISH_NULL -> null
+                else -> super.publishStaged(staged)
+            }
     }
 
     private class FixedSkySegmenter(private val mask: SkyMask) : SkySegmenter {

@@ -34,7 +34,9 @@ data class SkyCustomAsset(
 internal data class StagedSkyJpegImport(
     val asset: SkyCustomAsset,
     internal val temporaryFile: File,
-    internal val targetFile: File
+    internal val targetFile: File,
+    internal val startDeleteSequence: Long,
+    internal val importLease: SkyImportLease
 )
 
 /**
@@ -50,7 +52,14 @@ internal data class StagedSkyJpegImport(
  * mutates an `EditGraph`, whose `sky.assetSha256` then simply fails to resolve and the renderer falls
  * back to the previous look.
  */
-class SkyCustomAssetStore(private val filesDir: File) {
+open class SkyCustomAssetStore(private val filesDir: File) {
+
+    private val coordinator: SkyCustomAssetStoreCoordinator =
+        SkyCustomAssetStoreCoordinator.forStorageDir(File(filesDir, SKIES_DIR))
+
+    /** Shared per-storage-directory state used by stores/controllers in this process. */
+    internal val sharedState: SkyCustomAssetStoreCoordinator
+        get() = coordinator
 
     /** The directory holding every imported sky JPEG. */
     fun directory(): File = File(filesDir, SKIES_DIR)
@@ -62,8 +71,30 @@ class SkyCustomAssetStore(private val filesDir: File) {
      *   long edge exceeds [MAX_EDGE_PX], the dimensions are invalid or the write failed.
      */
     fun importJpeg(jpeg: ByteArray, width: Int, height: Int): SkyCustomAsset? {
-        val staged = stageJpeg(jpeg, width, height) ?: return null
-        return publishStaged(staged)
+        val lease = beginImportLease()
+        return try {
+            val staged = stageJpeg(jpeg, width, height, lease.startDeleteSequence) ?: return null
+            publishStaged(staged)
+        } finally {
+            endImportLease(lease)
+        }
+    }
+
+    /**
+     * Registers an in-flight import for this storage directory and snapshots the deletion epoch.
+     *
+     * Every import must keep its lease until it can no longer publish so tombstones that protect
+     * it from resurrection cannot be reclaimed early.
+     */
+    internal fun beginImportLease(): SkyImportLease = synchronized(sharedState.lock) {
+        sharedState.beginImportLocked()
+    }
+
+    /** Releases a lease previously returned by [beginImportLease]; safe to call more than once. */
+    internal fun endImportLease(lease: SkyImportLease) {
+        synchronized(sharedState.lock) {
+            sharedState.endImportLocked(lease)
+        }
     }
 
     /**
@@ -71,10 +102,19 @@ class SkyCustomAssetStore(private val filesDir: File) {
      *
      * Callers validate their tombstone/task state under the shared store lock before staging and
      * again before [publishStaged], so a stale import can only ever discard its own temp file.
+     * Passing an earlier [startDeleteSequence] (from an import lease) keeps a deletion that raced
+     * with preparation visible here as well.
      */
-    internal fun stageJpeg(jpeg: ByteArray, width: Int, height: Int): StagedSkyJpegImport? {
+    internal open fun stageJpeg(
+        jpeg: ByteArray,
+        width: Int,
+        height: Int,
+        startDeleteSequence: Long? = null
+    ): StagedSkyJpegImport? = synchronized(sharedState.lock) {
         if (!isImportable(jpeg, width, height)) return null
-        val digest = LiquifyMeshCodec.sha256Hex(jpeg)
+        val digest = LiquifyMeshCodec.sha256Hex(jpeg).lowercase()
+        val effectiveStart = startDeleteSequence ?: sharedState.deleteSequenceLocked()
+        if (sharedState.tombstoneSequenceLocked(digest) > effectiveStart) return null
         val directory = ensureDirectory() ?: return null
         val target = File(directory, fileNameFor(digest))
         val temporary = try {
@@ -83,13 +123,14 @@ class SkyCustomAssetStore(private val filesDir: File) {
             Timber.e(io, "Custom sky temporary file could not be created")
             return null
         }
-        return try {
+        var written = false
+        try {
             FileOutputStream(temporary).use { stream ->
                 stream.write(jpeg)
                 stream.flush()
                 stream.fd.sync()
             }
-            StagedSkyJpegImport(
+            val staged = StagedSkyJpegImport(
                 asset = SkyCustomAsset(
                     sha256 = digest,
                     relativePath = relativePathFor(digest),
@@ -98,36 +139,54 @@ class SkyCustomAssetStore(private val filesDir: File) {
                     byteSize = temporary.length()
                 ),
                 temporaryFile = temporary,
-                targetFile = target
+                targetFile = target,
+                startDeleteSequence = effectiveStart,
+                importLease = sharedState.registerImportLocked(effectiveStart)
             )
+            written = true
+            staged
         } catch (io: IOException) {
-            temporary.delete()
             Timber.e(io, "Custom sky could not be written")
             null
+        } finally {
+            if (!written) {
+                if (temporary.exists() && !temporary.delete()) {
+                    Timber.w("Custom sky temporary file could not be deleted")
+                }
+            }
         }
     }
 
     /** Publishes a staged import to its content-addressed target; temp files never leak. */
-    internal fun publishStaged(staged: StagedSkyJpegImport): SkyCustomAsset? {
-        val target = staged.targetFile
-        val asset = staged.asset
-        if (target.isFile && target.length() == asset.byteSize) {
-            discardStaged(staged)
-            return storedAsset(asset.sha256, asset.width, asset.height, target)
+    internal open fun publishStaged(staged: StagedSkyJpegImport): SkyCustomAsset? =
+        synchronized(sharedState.lock) {
+            val asset = staged.asset
+            if (sharedState.tombstoneSequenceLocked(asset.sha256) > staged.startDeleteSequence) {
+                discardStaged(staged)
+                return null
+            }
+            val target = staged.targetFile
+            if (target.isFile && target.length() == asset.byteSize) {
+                discardStaged(staged)
+                return storedAsset(asset.sha256, asset.width, asset.height, target)
+            }
+            if (!staged.temporaryFile.renameTo(target)) {
+                discardStaged(staged)
+                Timber.e("Custom sky could not be moved into place")
+                return null
+            }
+            sharedState.endImportLocked(staged.importLease)
+            storedAsset(asset.sha256, asset.width, asset.height, target)
         }
-        if (!staged.temporaryFile.renameTo(target)) {
-            discardStaged(staged)
-            Timber.e("Custom sky could not be moved into place")
-            return null
-        }
-        return storedAsset(asset.sha256, asset.width, asset.height, target)
-    }
 
     /** Removes only the captured temporary file of a staged import, never a shared target path. */
     internal fun discardStaged(staged: StagedSkyJpegImport) {
-        val temporary = staged.temporaryFile
-        if (temporary.exists() && !temporary.delete()) {
-            Timber.w("Custom sky temporary file could not be deleted")
+        synchronized(sharedState.lock) {
+            sharedState.endImportLocked(staged.importLease)
+            val temporary = staged.temporaryFile
+            if (temporary.exists() && !temporary.delete()) {
+                Timber.w("Custom sky temporary file could not be deleted")
+            }
         }
     }
 
@@ -219,12 +278,42 @@ class SkyCustomAssetStore(private val filesDir: File) {
      *
      * @return True when no file remains afterwards.
      */
-    fun delete(sha256: String): Boolean {
-        val file = fileFor(sha256) ?: return false
-        if (!file.exists()) return true
-        val deleted = file.delete()
-        if (!deleted) Timber.w("Custom sky could not be deleted")
-        return deleted
+    open fun delete(sha256: String): Boolean {
+        val key = sha256.trim().lowercase()
+        val file = fileFor(key) ?: return false
+        return synchronized(sharedState.lock) {
+            val deleted = if (!file.exists()) {
+                true
+            } else {
+                file.delete().also { result ->
+                    if (!result) Timber.w("Custom sky could not be deleted")
+                }
+            }
+            if (deleted) {
+                sharedState.recordDeleteLocked(key)
+            }
+            deleted
+        }
+    }
+
+    /** Number of retained deletion tombstones for this storage directory. */
+    internal fun tombstoneCount(): Int = synchronized(sharedState.lock) {
+        sharedState.tombstoneCountLocked()
+    }
+
+    /** Number of in-flight import leases registered for this storage directory. */
+    internal fun activeImportCount(): Int = synchronized(sharedState.lock) {
+        sharedState.activeImportCountLocked()
+    }
+
+    /** Current monotonic deletion epoch for this storage directory. */
+    internal fun deleteSequenceSnapshot(): Long = synchronized(sharedState.lock) {
+        sharedState.deleteSequenceLocked()
+    }
+
+    /** Retained deletion tombstone sequence for [sha256], or `0` when reclaimed/absent. */
+    internal fun tombstoneSequence(sha256: String): Long = synchronized(sharedState.lock) {
+        sharedState.tombstoneSequenceLocked(sha256.trim().lowercase())
     }
 
     /** Extracts the digest from `skies/sky_<sha>.jpg`, or from a bare 64-character digest. */

@@ -46,8 +46,19 @@ object SkyImportPipeline {
         store: SkyCustomAssetStore,
         jpegQuality: Int = DEFAULT_JPEG_QUALITY
     ): SkyCustomAsset? {
-        val prepared = prepare(input, jpegQuality) ?: return null
-        return store.importJpeg(prepared.jpeg, prepared.width, prepared.height)
+        val lease = store.beginImportLease()
+        return try {
+            val prepared = prepare(input, jpegQuality) ?: return null
+            val staged = store.stageJpeg(
+                prepared.jpeg,
+                prepared.width,
+                prepared.height,
+                lease.startDeleteSequence
+            ) ?: return null
+            store.publishStaged(staged)
+        } finally {
+            store.endImportLease(lease)
+        }
     }
 
     /**

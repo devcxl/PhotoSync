@@ -26,6 +26,7 @@ import cn.devcxl.photosync.editor.domain.PresetSubjectGate
 import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
+import cn.devcxl.photosync.editor.domain.SkyImportLease
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.StagedSkyJpegImport
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
@@ -71,12 +72,13 @@ internal class EditorSkyController(
     private val onUiRefresh: () -> Unit,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val segmenter: SkySegmenter = ClassicSkySegmenter(),
-    private val sourceProvider: () -> EditorSource? = { previewSession.source }
+    private val sourceProvider: () -> EditorSource? = { previewSession.source },
+    private val customStore: SkyCustomAssetStore = SkyCustomAssetStore(filesDir),
+    private val beforePublish: (() -> Unit)? = null
 ) {
 
     private val assetStore = AiAssetStore(filesDir)
-    private val customStore = SkyCustomAssetStore(filesDir)
-    private val assetLock = Any()
+    private val assetLock: Any = customStore.sharedState.lock
     @Volatile
     private var job: Job? = null
     @Volatile
@@ -85,8 +87,6 @@ internal class EditorSkyController(
     private var activeImportGeneration: Long? = null
     @Volatile
     private var operationGeneration: Long = 0L
-    private var deleteSequence: Long = 0L
-    private val assetTombstones = mutableMapOf<String, Long>()
     @Volatile
     private var activeSkyBarToken: Long? = null
     private var customAssets: List<SkyCustomAsset> = emptyList()
@@ -213,24 +213,32 @@ internal class EditorSkyController(
     fun importSky(input: InputStream) {
         cancelActiveSegmentation(dismissProgress = true)
         val generation: Long
-        val startDeleteSequence: Long
+        val lease: SkyImportLease
         synchronized(assetLock) {
             generation = ++operationGeneration
             activeImportGeneration = generation
-            startDeleteSequence = deleteSequence
+            lease = customStore.beginImportLease()
         }
         val launched = try {
             EditorImportStreams.launchConsuming(scope, input) { stream ->
-                importSkyOwned(stream, generation, startDeleteSequence)
+                try {
+                    importSkyOwned(stream, generation, lease.startDeleteSequence)
+                } finally {
+                    customStore.endImportLease(lease)
+                }
             }
         } catch (error: Throwable) {
+            customStore.endImportLease(lease)
             clearActiveImport(generation)
             throw error
         }
         synchronized(assetLock) {
             if (activeImportGeneration == generation) job = launched
         }
-        launched.invokeOnCompletion { clearActiveImport(generation) }
+        launched.invokeOnCompletion {
+            customStore.endImportLease(lease)
+            clearActiveImport(generation)
+        }
     }
 
     private suspend fun importSkyOwned(
@@ -261,9 +269,10 @@ internal class EditorSkyController(
                 return
             }
             if (prepared == null) {
+                val shouldReport = isImportCurrent(generation)
                 dismissSkyProgress(barToken)
+                if (shouldReport) feedback.show(R.string.editor_sky_import_failed)
                 clearActiveImport(generation)
-                feedback.show(R.string.editor_sky_import_failed)
                 return
             }
             val sha = LiquifyMeshCodec.sha256Hex(prepared.jpeg).lowercase()
@@ -280,7 +289,8 @@ internal class EditorSkyController(
                             val created = customStore.stageJpeg(
                                 prepared.jpeg,
                                 prepared.width,
-                                prepared.height
+                                prepared.height,
+                                startDeleteSequence
                             )
                             stagedInIo = created
                             created
@@ -296,29 +306,40 @@ internal class EditorSkyController(
                 null
             }
             if (stagedResult == null) {
+                val shouldReport =
+                    !rejectedBeforeStage && isImportAllowed(generation, sha, startDeleteSequence)
                 dismissSkyProgress(barToken)
+                if (shouldReport) feedback.show(R.string.editor_sky_import_failed)
                 clearActiveImport(generation)
-                if (!rejectedBeforeStage && isImportAllowed(generation, sha, startDeleteSequence)) {
-                    feedback.show(R.string.editor_sky_import_failed)
-                }
                 return
             }
             staged = stagedResult
-            var rejectedPublish = false
-            val published = synchronized(assetLock) {
-                if (!isImportAllowedLocked(generation, sha, startDeleteSequence)) {
-                    rejectedPublish = true
-                    null
-                } else {
-                    customStore.publishStaged(stagedResult)
+            if (beforePublish != null) {
+                withContext(Dispatchers.IO) {
+                    currentCoroutineContext().ensureActive()
+                    beforePublish.invoke()
                 }
             }
-            if (published == null) {
-                dismissSkyProgress(barToken)
-                clearActiveImport(generation)
-                if (!rejectedPublish && isImportAllowed(generation, sha, startDeleteSequence)) {
-                    feedback.show(R.string.editor_sky_import_failed)
+            var rejectedPublish = false
+            val published = try {
+                synchronized(assetLock) {
+                    if (!isImportAllowedLocked(generation, sha, startDeleteSequence)) {
+                        rejectedPublish = true
+                        null
+                    } else {
+                        customStore.publishStaged(stagedResult)
+                    }
                 }
+            } catch (error: Throwable) {
+                Timber.e(error, "The selected sky could not be published")
+                null
+            }
+            if (published == null) {
+                val shouldReport =
+                    !rejectedPublish && isImportAllowed(generation, sha, startDeleteSequence)
+                dismissSkyProgress(barToken)
+                if (shouldReport) feedback.show(R.string.editor_sky_import_failed)
+                clearActiveImport(generation)
                 return
             }
             val commitAllowed = synchronized(assetLock) {
@@ -421,7 +442,7 @@ internal class EditorSkyController(
         if (generation != operationGeneration || activeImportGeneration != generation) {
             return false
         }
-        val deletedAt = assetTombstones[sha256.trim().lowercase()] ?: 0L
+        val deletedAt = customStore.sharedState.tombstoneSequenceLocked(sha256)
         return deletedAt <= startDeleteSequence
     }
 
@@ -539,8 +560,6 @@ internal class EditorSkyController(
         val deleted = synchronized(assetLock) {
             val result = customStore.delete(key)
             if (result) {
-                deleteSequence++
-                assetTombstones[key] = deleteSequence
                 val activeSky = activeSegmentationSky
                 if (activeSky != null &&
                     activeSky.assetType == SkyAssetType.CUSTOM &&
