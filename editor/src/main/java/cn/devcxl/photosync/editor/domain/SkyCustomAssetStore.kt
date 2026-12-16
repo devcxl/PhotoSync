@@ -25,6 +25,19 @@ data class SkyCustomAsset(
 )
 
 /**
+ * One JPEG import staged in a unique temporary file before it is published to the content-addressed
+ * target path.
+ *
+ * Stale imports discard only [temporaryFile] and never remove a shared cached target another import
+ * or selection may own.
+ */
+internal data class StagedSkyJpegImport(
+    val asset: SkyCustomAsset,
+    internal val temporaryFile: File,
+    internal val targetFile: File
+)
+
+/**
  * Content-addressed store for user-selected sky photographs (`SAF` import).
  *
  * Layout: `filesDir/skies/sky_<sha256>.jpg`. The importer hands over an already re-encoded JPEG and
@@ -49,14 +62,73 @@ class SkyCustomAssetStore(private val filesDir: File) {
      *   long edge exceeds [MAX_EDGE_PX], the dimensions are invalid or the write failed.
      */
     fun importJpeg(jpeg: ByteArray, width: Int, height: Int): SkyCustomAsset? {
+        val staged = stageJpeg(jpeg, width, height) ?: return null
+        return publishStaged(staged)
+    }
+
+    /**
+     * Writes [jpeg] to a unique temporary file without publishing the content-addressed target.
+     *
+     * Callers validate their tombstone/task state under the shared store lock before staging and
+     * again before [publishStaged], so a stale import can only ever discard its own temp file.
+     */
+    internal fun stageJpeg(jpeg: ByteArray, width: Int, height: Int): StagedSkyJpegImport? {
         if (!isImportable(jpeg, width, height)) return null
         val digest = LiquifyMeshCodec.sha256Hex(jpeg)
         val directory = ensureDirectory() ?: return null
         val target = File(directory, fileNameFor(digest))
-        if (target.isFile && target.length() == jpeg.size.toLong()) {
-            return storedAsset(digest, width, height, target)
+        val temporary = try {
+            File.createTempFile("${target.name}.", TEMP_SUFFIX, directory)
+        } catch (io: IOException) {
+            Timber.e(io, "Custom sky temporary file could not be created")
+            return null
         }
-        return writeAtomically(jpeg, digest, width, height, directory, target)
+        return try {
+            FileOutputStream(temporary).use { stream ->
+                stream.write(jpeg)
+                stream.flush()
+                stream.fd.sync()
+            }
+            StagedSkyJpegImport(
+                asset = SkyCustomAsset(
+                    sha256 = digest,
+                    relativePath = relativePathFor(digest),
+                    width = width,
+                    height = height,
+                    byteSize = temporary.length()
+                ),
+                temporaryFile = temporary,
+                targetFile = target
+            )
+        } catch (io: IOException) {
+            temporary.delete()
+            Timber.e(io, "Custom sky could not be written")
+            null
+        }
+    }
+
+    /** Publishes a staged import to its content-addressed target; temp files never leak. */
+    internal fun publishStaged(staged: StagedSkyJpegImport): SkyCustomAsset? {
+        val target = staged.targetFile
+        val asset = staged.asset
+        if (target.isFile && target.length() == asset.byteSize) {
+            discardStaged(staged)
+            return storedAsset(asset.sha256, asset.width, asset.height, target)
+        }
+        if (!staged.temporaryFile.renameTo(target)) {
+            discardStaged(staged)
+            Timber.e("Custom sky could not be moved into place")
+            return null
+        }
+        return storedAsset(asset.sha256, asset.width, asset.height, target)
+    }
+
+    /** Removes only the captured temporary file of a staged import, never a shared target path. */
+    internal fun discardStaged(staged: StagedSkyJpegImport) {
+        val temporary = staged.temporaryFile
+        if (temporary.exists() && !temporary.delete()) {
+            Timber.w("Custom sky temporary file could not be deleted")
+        }
     }
 
     private fun isImportable(jpeg: ByteArray, width: Int, height: Int): Boolean {
@@ -82,40 +154,6 @@ class SkyCustomAssetStore(private val filesDir: File) {
             return null
         }
         return directory
-    }
-
-    private fun writeAtomically(
-        jpeg: ByteArray,
-        digest: String,
-        width: Int,
-        height: Int,
-        directory: File,
-        target: File
-    ): SkyCustomAsset? {
-        val temporary = try {
-            File.createTempFile("${target.name}.", TEMP_SUFFIX, directory)
-        } catch (io: IOException) {
-            Timber.e(io, "Custom sky temporary file could not be created")
-            return null
-        }
-        return try {
-            FileOutputStream(temporary).use { stream ->
-                stream.write(jpeg)
-                stream.flush()
-                stream.fd.sync()
-            }
-            if (!temporary.renameTo(target)) {
-                temporary.delete()
-                Timber.e("Custom sky could not be moved into place")
-                null
-            } else {
-                storedAsset(digest, width, height, target)
-            }
-        } catch (io: IOException) {
-            temporary.delete()
-            Timber.e(io, "Custom sky could not be written")
-            null
-        }
     }
 
     private fun storedAsset(digest: String, width: Int, height: Int, file: File): SkyCustomAsset =

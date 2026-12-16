@@ -21,11 +21,13 @@ import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.LiquifyMeshCodec
 import cn.devcxl.photosync.editor.domain.PresetSubjectGate
 import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
 import cn.devcxl.photosync.editor.domain.SkyOps
+import cn.devcxl.photosync.editor.domain.StagedSkyJpegImport
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.render.SkySourceProxy
@@ -74,12 +76,18 @@ internal class EditorSkyController(
 
     private val assetStore = AiAssetStore(filesDir)
     private val customStore = SkyCustomAssetStore(filesDir)
+    private val assetLock = Any()
+    @Volatile
     private var job: Job? = null
+    @Volatile
     private var activeSegmentationSky: SkyOps? = null
+    @Volatile
     private var activeImportGeneration: Long? = null
+    @Volatile
     private var operationGeneration: Long = 0L
-    private val importDeletedShas = mutableMapOf<Long, MutableSet<String>>()
-    private val lastCompletedImportGenerationBySha = mutableMapOf<String, Long>()
+    private var deleteSequence: Long = 0L
+    private val assetTombstones = mutableMapOf<String, Long>()
+    @Volatile
     private var activeSkyBarToken: Long? = null
     private var customAssets: List<SkyCustomAsset> = emptyList()
     private var hasSky: Boolean = true
@@ -97,12 +105,17 @@ internal class EditorSkyController(
 
     /** Stops the running segmentation or import; the graph is left as it was. */
     fun cancel() {
-        val barToken = activeSkyBarToken
-        job?.cancel()
-        job = null
-        activeSegmentationSky = null
-        activeImportGeneration = null
-        operationGeneration++
+        val previousJob: Job?
+        val barToken: Long?
+        synchronized(assetLock) {
+            previousJob = job
+            barToken = activeSkyBarToken
+            job = null
+            activeSegmentationSky = null
+            activeImportGeneration = null
+            operationGeneration++
+        }
+        previousJob?.cancel()
         dismissSkyProgress(barToken)
     }
 
@@ -158,16 +171,23 @@ internal class EditorSkyController(
     fun restore(graph: EditGraph) {
         val maskRef = graph.sky.maskRef
         if (maskRef.isBlank()) return
-        val barToken = activeSkyBarToken
-        job?.cancel()
-        job = null
-        activeSegmentationSky = null
-        activeImportGeneration = null
-        val generation = ++operationGeneration
+        val previousJob: Job?
+        val barToken: Long?
+        val generation: Long
+        synchronized(assetLock) {
+            previousJob = job
+            barToken = activeSkyBarToken
+            job = null
+            activeSegmentationSky = null
+            activeImportGeneration = null
+            generation = ++operationGeneration
+        }
+        previousJob?.cancel()
         dismissSkyProgress(barToken)
         job = scope.launch {
             val mask = withContext(Dispatchers.IO) { readMask(maskRef) } ?: return@launch
-            if (generation != operationGeneration) return@launch
+            val stillCurrent = synchronized(assetLock) { generation == operationGeneration }
+            if (!stillCurrent) return@launch
             lastMaskRef = maskRef
             hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
             onUiRefresh()
@@ -192,76 +212,164 @@ internal class EditorSkyController(
     /** Imports a user-selected JPEG and selects it on success. */
     fun importSky(input: InputStream) {
         cancelActiveSegmentation(dismissProgress = true)
-        val generation = ++operationGeneration
-        activeImportGeneration = generation
-        job = scope.launch {
-            if (!isCurrentImport(generation)) {
-                handleStaleImport(generation, null)
-                return@launch
+        val generation: Long
+        val startDeleteSequence: Long
+        synchronized(assetLock) {
+            generation = ++operationGeneration
+            activeImportGeneration = generation
+            startDeleteSequence = deleteSequence
+        }
+        val launched = try {
+            EditorImportStreams.launchConsuming(scope, input) { stream ->
+                importSkyOwned(stream, generation, startDeleteSequence)
             }
-            val barToken = showSkyProgress(context.getString(R.string.editor_sky_importing))
-            var produced: SkyCustomAsset? = null
-            try {
-                try {
-                    withContext(Dispatchers.IO) {
-                        produced = SkyImportPipeline.import(
-                            input,
-                            customStore,
-                            EditorSettings(context).previewCacheJpegQuality
-                        )
-                    }
-                } catch (cancel: CancellationException) {
-                    handleStaleImport(generation, produced)
-                    throw cancel
+        } catch (error: Throwable) {
+            clearActiveImport(generation)
+            throw error
+        }
+        synchronized(assetLock) {
+            if (activeImportGeneration == generation) job = launched
+        }
+        launched.invokeOnCompletion { clearActiveImport(generation) }
+    }
+
+    private suspend fun importSkyOwned(
+        input: InputStream,
+        generation: Long,
+        startDeleteSequence: Long
+    ) {
+        if (!isImportCurrent(generation)) return
+        val barToken = showSkyProgress(context.getString(R.string.editor_sky_importing))
+        var staged: StagedSkyJpegImport? = null
+        try {
+            val prepared = try {
+                withContext(Dispatchers.IO) {
+                    currentCoroutineContext().ensureActive()
+                    SkyImportPipeline.prepare(
+                        input,
+                        EditorSettings(context).previewCacheJpegQuality
+                    )
                 }
-                val imported = produced
-                if (!isCurrentImport(generation)) {
-                    handleStaleImport(generation, imported)
-                    return@launch
-                }
-                if (imported == null) {
-                    dismissSkyProgress(barToken)
-                    clearActiveImport(generation)
-                    feedback.show(R.string.editor_sky_import_failed)
-                    return@launch
-                }
-                if (!customStore.contains(imported.sha256)) {
-                    dismissSkyProgress(barToken)
-                    clearActiveImport(generation)
-                    return@launch
-                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                Timber.e(error, "The selected sky could not be decoded")
+                null
+            }
+            if (!isImportCurrent(generation)) {
+                dismissSkyProgress(barToken)
+                return
+            }
+            if (prepared == null) {
                 dismissSkyProgress(barToken)
                 clearActiveImport(generation)
-                job = null
-                lastCompletedImportGenerationBySha[imported.sha256.lowercase()] = generation
-                refreshAssets()
-                feedback.show(R.string.editor_sky_imported)
-                val graph = undoController.currentGraph
-                val sky = graph.sky.copy(
-                    assetType = SkyAssetType.CUSTOM,
-                    assetIdOrRelPath = imported.relativePath,
-                    assetSha256 = imported.sha256
-                )
-                select(sky)
-            } finally {
-                if (activeImportGeneration == generation) activeImportGeneration = null
-                importDeletedShas.remove(generation)
+                feedback.show(R.string.editor_sky_import_failed)
+                return
+            }
+            val sha = LiquifyMeshCodec.sha256Hex(prepared.jpeg).lowercase()
+            var rejectedBeforeStage = false
+            var stagedInIo: StagedSkyJpegImport? = null
+            val stagedResult = try {
+                withContext(Dispatchers.IO) {
+                    currentCoroutineContext().ensureActive()
+                    synchronized(assetLock) {
+                        if (!isImportAllowedLocked(generation, sha, startDeleteSequence)) {
+                            rejectedBeforeStage = true
+                            null
+                        } else {
+                            val created = customStore.stageJpeg(
+                                prepared.jpeg,
+                                prepared.width,
+                                prepared.height
+                            )
+                            stagedInIo = created
+                            created
+                        }
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                stagedInIo?.let { customStore.discardStaged(it) }
+                throw cancel
+            } catch (error: Throwable) {
+                stagedInIo?.let { customStore.discardStaged(it) }
+                Timber.e(error, "The selected sky could not be staged")
+                null
+            }
+            if (stagedResult == null) {
+                dismissSkyProgress(barToken)
+                clearActiveImport(generation)
+                if (!rejectedBeforeStage && isImportAllowed(generation, sha, startDeleteSequence)) {
+                    feedback.show(R.string.editor_sky_import_failed)
+                }
+                return
+            }
+            staged = stagedResult
+            var rejectedPublish = false
+            val published = synchronized(assetLock) {
+                if (!isImportAllowedLocked(generation, sha, startDeleteSequence)) {
+                    rejectedPublish = true
+                    null
+                } else {
+                    customStore.publishStaged(stagedResult)
+                }
+            }
+            if (published == null) {
+                dismissSkyProgress(barToken)
+                clearActiveImport(generation)
+                if (!rejectedPublish && isImportAllowed(generation, sha, startDeleteSequence)) {
+                    feedback.show(R.string.editor_sky_import_failed)
+                }
+                return
+            }
+            val commitAllowed = synchronized(assetLock) {
+                isImportAllowedLocked(generation, published.sha256, startDeleteSequence) &&
+                    customStore.contains(published.sha256)
+            }
+            if (!commitAllowed) {
+                dismissSkyProgress(barToken)
+                clearActiveImport(generation)
+                return
+            }
+            dismissSkyProgress(barToken)
+            clearActiveImport(generation)
+            refreshAssets()
+            feedback.show(R.string.editor_sky_imported)
+            val graph = undoController.currentGraph
+            val sky = graph.sky.copy(
+                assetType = SkyAssetType.CUSTOM,
+                assetIdOrRelPath = published.relativePath,
+                assetSha256 = published.sha256
+            )
+            select(sky)
+        } finally {
+            staged?.let { customStore.discardStaged(it) }
+            if (isImportCurrent(generation)) {
+                clearActiveImport(generation)
+                dismissSkyProgress(barToken)
             }
         }
     }
 
     private fun ensureMaskAndApply(sky: SkyOps) {
         cancelActiveSegmentation(dismissProgress = false)
-        val generation = ++operationGeneration
-        activeSegmentationSky = sky
-        job = scope.launch {
+        val generation: Long
+        synchronized(assetLock) {
+            generation = ++operationGeneration
+            activeSegmentationSky = sky
+        }
+        val launched = scope.launch {
             try {
                 applySkyWhenMaskAvailable(sky, generation)
             } finally {
-                if (operationGeneration == generation) {
-                    activeSegmentationSky = null
+                synchronized(assetLock) {
+                    if (operationGeneration == generation) {
+                        activeSegmentationSky = null
+                    }
                 }
             }
+        }
+        synchronized(assetLock) {
+            if (generation == operationGeneration) job = launched
         }
     }
 
@@ -270,57 +378,51 @@ internal class EditorSkyController(
      * result from the cancelled task can never overwrite a newer selection or delete action.
      */
     private fun cancelActiveSegmentation(dismissProgress: Boolean) {
-        val barToken = activeSkyBarToken
-        val hadActiveJob = job?.isActive == true
-        job?.cancel()
-        job = null
-        activeSegmentationSky = null
-        activeImportGeneration = null
-        operationGeneration++
-        if (dismissProgress && hadActiveJob) dismissSkyProgress(barToken)
-    }
-
-    /**
-     * Invalidates an in-flight import after deleting [sha256] without cancelling its IO block, so
-     * the stale callback can discard any newly re-created file via [handleStaleImport].
-     */
-    private fun invalidateActiveImport(sha256: String, dismissProgress: Boolean) {
-        val generation = activeImportGeneration ?: return
-        importDeletedShas.getOrPut(generation) { mutableSetOf() }.add(sha256)
-        activeImportGeneration = null
-        operationGeneration++
-        if (dismissProgress) dismissSkyProgress(activeSkyBarToken)
+        val previousJob: Job?
+        val barToken: Long?
+        synchronized(assetLock) {
+            previousJob = job
+            barToken = activeSkyBarToken
+            job = null
+            activeSegmentationSky = null
+            activeImportGeneration = null
+            operationGeneration++
+        }
+        previousJob?.cancel()
+        if (dismissProgress) dismissSkyProgress(barToken)
     }
 
     private fun clearActiveImport(generation: Long) {
-        if (activeImportGeneration == generation) activeImportGeneration = null
+        synchronized(assetLock) {
+            if (activeImportGeneration == generation) {
+                activeImportGeneration = null
+                job = null
+            }
+        }
     }
 
-    private fun isCurrentImport(generation: Long): Boolean =
+    private fun isImportCurrent(generation: Long): Boolean = synchronized(assetLock) {
         generation == operationGeneration && activeImportGeneration == generation
+    }
 
-    private fun handleStaleImport(generation: Long, imported: SkyCustomAsset?) {
-        val deleted = importDeletedShas.remove(generation) ?: return
-        if (imported == null) return
-        val sha = imported.sha256
-        if (deleted.none { it.equals(sha, ignoreCase = true) }) return
-        val activeImport = activeImportGeneration
-        if (activeImport != null && activeImport != generation) return
-        if ((lastCompletedImportGenerationBySha[sha.lowercase()] ?: -1L) > generation) return
-        val graphSky = undoController.currentGraph.sky
-        if (graphSky.assetType == SkyAssetType.CUSTOM &&
-            graphSky.assetSha256.equals(sha, ignoreCase = true)
-        ) {
-            return
+    private fun isImportAllowed(
+        generation: Long,
+        sha256: String,
+        startDeleteSequence: Long
+    ): Boolean = synchronized(assetLock) {
+        isImportAllowedLocked(generation, sha256, startDeleteSequence)
+    }
+
+    private fun isImportAllowedLocked(
+        generation: Long,
+        sha256: String,
+        startDeleteSequence: Long
+    ): Boolean {
+        if (generation != operationGeneration || activeImportGeneration != generation) {
+            return false
         }
-        val activeSegmentation = activeSegmentationSky
-        if (activeSegmentation != null &&
-            activeSegmentation.assetType == SkyAssetType.CUSTOM &&
-            activeSegmentation.assetSha256.equals(sha, ignoreCase = true)
-        ) {
-            return
-        }
-        if (customStore.contains(sha)) customStore.delete(sha)
+        val deletedAt = assetTombstones[sha256.trim().lowercase()] ?: 0L
+        return deletedAt <= startDeleteSequence
     }
 
     private fun showSkyProgress(label: CharSequence): Long {
@@ -344,7 +446,7 @@ internal class EditorSkyController(
      * @return True when the sky was committed; false for a too-small or failed mask.
      */
     internal suspend fun applySkyWhenMaskAvailable(sky: SkyOps): Boolean {
-        val generation = ++operationGeneration
+        val generation = synchronized(assetLock) { ++operationGeneration }
         return applySkyWhenMaskAvailable(sky, generation)
     }
 
@@ -354,7 +456,10 @@ internal class EditorSkyController(
         currentCoroutineContext().ensureActive()
         if (!isCurrentSegmentation(sky, generation)) {
             // Delete/selection already moved on; never touch the graph, UI state or a newer bar.
-            if (generation == operationGeneration) dismissSkyProgress(barToken)
+            val generationStillCurrent = synchronized(assetLock) {
+                generation == operationGeneration
+            }
+            if (generationStillCurrent) dismissSkyProgress(barToken)
             return false
         }
         dismissSkyProgress(barToken)
@@ -383,13 +488,14 @@ internal class EditorSkyController(
         return true
     }
 
-    private fun isCurrentSegmentation(sky: SkyOps, generation: Long): Boolean {
-        if (generation != operationGeneration) return false
-        return when (sky.assetType) {
-            SkyAssetType.CUSTOM -> customStore.contains(sky.assetSha256)
-            else -> true
+    private fun isCurrentSegmentation(sky: SkyOps, generation: Long): Boolean =
+        synchronized(assetLock) {
+            if (generation != operationGeneration) return@synchronized false
+            when (sky.assetType) {
+                SkyAssetType.CUSTOM -> customStore.contains(sky.assetSha256)
+                else -> true
+            }
         }
-    }
 
     private fun segment(): SkyMask? {
         val source = sourceProvider() ?: return null
@@ -426,23 +532,43 @@ internal class EditorSkyController(
      * [requestDeleteCustom] path.
      */
     internal fun deleteCustom(sha256: String) {
-        val deleted = customStore.delete(sha256)
+        val key = sha256.trim().lowercase()
+        var cancelJob: Job? = null
+        var cancelBarToken: Long? = null
+        var cancelSegmentation = false
+        val deleted = synchronized(assetLock) {
+            val result = customStore.delete(key)
+            if (result) {
+                deleteSequence++
+                assetTombstones[key] = deleteSequence
+                val activeSky = activeSegmentationSky
+                if (activeSky != null &&
+                    activeSky.assetType == SkyAssetType.CUSTOM &&
+                    activeSky.assetSha256.equals(key, ignoreCase = true)
+                ) {
+                    cancelSegmentation = true
+                    cancelJob = job
+                    cancelBarToken = activeSkyBarToken
+                    job = null
+                    activeSegmentationSky = null
+                    activeImportGeneration = null
+                    operationGeneration++
+                }
+            }
+            result
+        }
         if (!deleted) {
             feedback.show(R.string.editor_sky_import_failed)
             return
         }
-        val activeSky = activeSegmentationSky
-        if (activeSky != null &&
-            activeSky.assetType == SkyAssetType.CUSTOM &&
-            activeSky.assetSha256.equals(sha256, ignoreCase = true)
-        ) {
-            cancelActiveSegmentation(dismissProgress = true)
+        if (cancelSegmentation) {
+            cancelJob?.cancel()
+            dismissSkyProgress(cancelBarToken)
         }
-        invalidateActiveImport(sha256, dismissProgress = true)
         refreshAssets()
         val graph = undoController.currentGraph
         if (graph.sky.assetType == SkyAssetType.CUSTOM &&
-            graph.sky.assetSha256.equals(sha256, ignoreCase = true)
+            graph.sky.assetSha256.equals(key, ignoreCase = true)
         ) {
             commit(SkyOps())
         }

@@ -181,11 +181,11 @@ internal class EditorInpaintController(
 
     /** Persists a user-selected `.onnx` file and continues the pending removal. */
     fun importModel(input: InputStream) {
-        launchWork {
+        launchOwnedWork(input) { stream ->
             inferenceBar.show(context.getString(R.string.editor_inpaint_model_importing))
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
-                input = input
+                input = stream
             )
             inferenceBar.dismiss()
             result.fold(
@@ -486,6 +486,11 @@ internal class EditorInpaintController(
     private fun launchWork(block: suspend CoroutineScope.() -> Unit) {
         installJob?.cancel()
         installJob = scope.launch { block() }
+    }
+
+    private fun launchOwnedWork(input: InputStream, block: suspend (InputStream) -> Unit) {
+        installJob?.cancel()
+        installJob = EditorImportStreams.launchConsuming(scope, input, block)
     }
 
     private fun failure(message: String): Result<Unit> =

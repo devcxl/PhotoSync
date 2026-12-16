@@ -135,9 +135,10 @@ internal class RawDenoiseModelInstaller(
 
     /** Imports a SAF-selected `.onnx` file and invokes the remembered readiness callback. */
     fun import(input: InputStream) {
-        job = scope.launch {
+        job?.cancel()
+        job = EditorImportStreams.launchConsuming(scope, input) { stream ->
             inferenceBar.show(context.getString(R.string.editor_subject_model_importing))
-            val result = downloads.importLocal(spec, input)
+            val result = downloads.importLocal(spec, stream)
             inferenceBar.dismiss()
             if (result.isSuccess) {
                 finishInstall()

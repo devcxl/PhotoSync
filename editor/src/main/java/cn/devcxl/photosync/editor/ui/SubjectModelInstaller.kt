@@ -121,12 +121,13 @@ internal class SubjectModelInstaller(
 
     /** Imports a user-selected `.onnx` and hands the verified file to [onReady]. */
     fun import(input: InputStream, onReady: suspend (File) -> Unit, onFailed: () -> Unit) {
-        launchWork {
+        job?.cancel()
+        job = EditorImportStreams.launchConsuming(scope, input) { stream ->
             inferenceBar.show(context.getString(R.string.editor_subject_model_importing))
             inferenceBar.updateProgress(IMPORT_PROGRESS)
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(spec),
-                input = input
+                input = stream
             )
             inferenceBar.dismiss()
             if (result.isSuccess) {
