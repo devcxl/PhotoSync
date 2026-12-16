@@ -341,7 +341,7 @@ class EditorActivity : AppCompatActivity(),
                 renderCoordinator.updateHistoryButtons()
             },
             onRepaintRequested = { redrawGate.request() },
-            launchImport = modelImport::launch,
+            launchImport = { importer, onCancelled -> modelImport.launch(importer, onCancelled) },
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
             onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() },

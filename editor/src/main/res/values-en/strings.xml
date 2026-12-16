@@ -226,10 +226,12 @@
     <string name="editor_preset_save_title">Save as Preset</string>
     <string name="editor_preset_save_hint">Enter preset name</string>
     <string name="editor_preset_rename_title">Rename Preset</string>
-    <string name="editor_preset_menu_rename">Rename</string>
-    <string name="editor_preset_menu_delete">Delete</string>
-    <string name="editor_preset_menu_set_live">Set as Live Tether Preset</string>
-    <string name="editor_preset_menu_clear_live">Clear Live Tether Preset</string>
+    <string name="editor_preset_action_rename">Rename</string>
+    <string name="editor_preset_action_delete">Delete</string>
+    <string name="editor_preset_action_set_live">Set as Live Tether Preset</string>
+    <string name="editor_preset_action_clear_live">Clear Live Tether Preset</string>
+    <string name="editor_preset_action_title">Preset \"%1$s\"</string>
+    <string name="editor_preset_chip_description">Preset %1$s; long press for actions</string>
     <string name="editor_preset_delete_title">Delete preset \"%1$s\"?</string>
     <string name="editor_preset_delete_confirm">Delete</string>
     <string name="editor_hint_confirm">OK</string>
@@ -262,6 +264,9 @@
     <string name="editor_raw_denoise_iso_auto">Auto</string>
     <string name="editor_raw_denoise_iso_auto_fmt">Auto (ISO %1$d)</string>
     <string name="editor_raw_denoise_iso_manual">Manual</string>
+    <string name="editor_raw_denoise_iso_row_collapsed">Manual ISO %1$d ▾</string>
+    <string name="editor_raw_denoise_iso_row_expanded">Manual ISO %1$d ▴</string>
+    <string name="editor_raw_denoise_iso_row_description">Current manual ISO %1$d; tap to show or hide ISO options</string>
     <string name="editor_raw_denoise_model_status">Model: %1$s · %2$.1f MB · %3$s</string>
     <string name="editor_raw_denoise_model_installed">installed</string>
     <string name="editor_raw_denoise_model_missing">not installed</string>

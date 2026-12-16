@@ -72,6 +72,8 @@ internal object AiModelTransferHelper {
         onProgress: (Float) -> Unit,
         cancellation: AiModelDownloadCancellation? = null
     ): WriteOutcome {
+        currentCoroutineContext().ensureActive()
+        if (cancellation?.isCancelled == true) return WriteOutcome.CANCELLED
         FileOutputStream(partFile, alreadyWritten > 0L).use { output ->
             val buffer = ByteArray(BUFFER_BYTES)
             var written = alreadyWritten
@@ -83,11 +85,19 @@ internal object AiModelTransferHelper {
                 }
                 val read = body.read(buffer)
                 if (read <= 0) {
+                    currentCoroutineContext().ensureActive()
                     if (cancellation?.isCancelled == true) {
                         output.flush()
                         return WriteOutcome.CANCELLED
                     }
                     break
+                }
+                // A blocking mirror read may return after the task was cancelled; never let the
+                // late bytes mutate the shared partial file or count as progress.
+                currentCoroutineContext().ensureActive()
+                if (cancellation?.isCancelled == true) {
+                    output.flush()
+                    return WriteOutcome.CANCELLED
                 }
                 val allowed = minOf(read.toLong(), spec.byteSize - written).toInt()
                 output.write(buffer, 0, allowed)

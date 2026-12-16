@@ -25,7 +25,7 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
  * reuses the composite, while a new mask or a repaint after an erase reloads it. Loading runs off
  * the main thread and never blocks a slider drag.
  */
-internal class SubjectCompositeRefresher(
+internal open class SubjectCompositeRefresher(
     private val filesDir: File,
     private val sourceProvider: () -> EditorSource?,
     private val scope: CoroutineScope,
@@ -47,7 +47,7 @@ internal class SubjectCompositeRefresher(
      *
      * @return `null` when the mask is missing or the source pixels are not staged yet.
      */
-    suspend fun load(graph: EditGraph): SubjectComposite? {
+    open suspend fun load(graph: EditGraph): SubjectComposite? {
         val maskRef = graph.subject.maskRef
         if (maskRef == cachedMaskRef && cachedComposite != null) return cachedComposite
         return withContext(Dispatchers.IO) {

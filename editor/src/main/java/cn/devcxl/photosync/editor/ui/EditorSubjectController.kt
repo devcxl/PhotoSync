@@ -114,7 +114,6 @@ internal class EditorSubjectController(
     /** Stops the in-flight download/inference; the graph is left as it was. */
     fun cancel() {
         workflow.cancel()
-        if (inferenceBar.isVisible) inferenceBar.dismiss()
     }
 
     /** Releases the tool-owned jobs; the shared ORT manager stays alive. */
@@ -129,6 +128,7 @@ internal class EditorSubjectController(
      * @param mode Requested background mode.
      */
     fun requestMode(mode: SubjectBackgroundMode, anchor: View? = null) {
+        workflow.cancelPendingForModeChange()
         val graph = undoController.currentGraph
         val updated = graph.copy(subject = graph.subject.copy(bgMode = mode))
         when {
@@ -147,6 +147,7 @@ internal class EditorSubjectController(
 
     /** Handles a swatch tap; a swatch always selects the solid mode. */
     fun requestColor(argb: Int, anchor: View? = null) {
+        workflow.cancelPendingForModeChange()
         val graph = undoController.currentGraph
         if (graph.subject.maskRef.isNotBlank()) {
             workflow.applyExistingMask(graph, SubjectBackgroundMode.SOLID, argb, anchor)
@@ -176,6 +177,9 @@ internal class EditorSubjectController(
 
     /** Persists a user-selected `.onnx` file and continues the pending mask generation. */
     fun importModel(input: InputStream) = workflow.importModel(input)
+
+    /** Clears pending subject target state when the SAF picker is cancelled or cannot open. */
+    fun importModelCancelled() = workflow.importModelCancelled()
 
     /**
      * Re-reads the subject composite after the pixels under it changed, for example a completed

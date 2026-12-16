@@ -28,6 +28,13 @@ object SkyImportPipeline {
     /** Historical import quality; callers may pass the preview-cache quality setting instead. */
     const val DEFAULT_JPEG_QUALITY = 92
 
+    /** Re-encoded JPEG bytes ready to be staged/published without touching the stream again. */
+    internal data class PreparedSkyImport(
+        val jpeg: ByteArray,
+        val width: Int,
+        val height: Int
+    )
+
     /**
      * Imports [input] into [store], or returns `null` for an unreadable/non-JPEG image.
      *
@@ -39,6 +46,29 @@ object SkyImportPipeline {
         store: SkyCustomAssetStore,
         jpegQuality: Int = DEFAULT_JPEG_QUALITY
     ): SkyCustomAsset? {
+        val lease = store.beginImportLease()
+        return try {
+            val prepared = prepare(input, jpegQuality) ?: return null
+            val staged = store.stageJpeg(
+                prepared.jpeg,
+                prepared.width,
+                prepared.height,
+                lease.startDeleteSequence
+            ) ?: return null
+            store.publishStaged(staged)
+        } finally {
+            store.endImportLease(lease)
+        }
+    }
+
+    /**
+     * Reads and re-encodes [input] without writing the store, so callers can validate deletion
+     * tombstones/task state and stage a temporary file before publishing atomically.
+     */
+    internal fun prepare(
+        input: InputStream,
+        jpegQuality: Int = DEFAULT_JPEG_QUALITY
+    ): PreparedSkyImport? {
         val payload = try {
             readBounded(input, MAX_IMPORT_BYTES) ?: return null
         } catch (io: IOException) {
@@ -63,7 +93,7 @@ object SkyImportPipeline {
                     )
                     stream.toByteArray()
                 }
-                store.importJpeg(jpeg, scaled.width, scaled.height)
+                PreparedSkyImport(jpeg = jpeg, width = scaled.width, height = scaled.height)
             } finally {
                 if (scaled !== decoded && !scaled.isRecycled) scaled.recycle()
             }

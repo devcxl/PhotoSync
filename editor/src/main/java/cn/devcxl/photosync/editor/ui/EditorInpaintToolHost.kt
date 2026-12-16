@@ -47,7 +47,7 @@ internal class EditorInpaintToolHost(
     onGraphChanged: () -> Unit,
     onRepaintRequested: () -> Unit,
     onSubjectCompositeStale: () -> Unit,
-    launchImport: ((InputStream) -> Unit) -> Unit,
+    launchImport: ((InputStream) -> Unit, () -> Unit) -> Unit,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val modalRequester: EditorModalRequester? = null
 ) {
@@ -83,7 +83,9 @@ internal class EditorInpaintToolHost(
             onCanvasTransform = onCanvasTransform,
             onGraphCommitted = { _, _ -> onGraphChanged() },
             onPatchesApplied = onSubjectCompositeStale,
-            onImportRequested = { launchImport { stream -> inpaint.importModel(stream) } },
+            onImportRequested = {
+                launchImport({ stream -> inpaint.importModel(stream) }, {})
+            },
             onConfirmRequested = { brush.confirmInpaint() },
             feedback = feedback,
             modalRequester = modalRequester,

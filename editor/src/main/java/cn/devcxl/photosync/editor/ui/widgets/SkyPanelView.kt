@@ -12,6 +12,7 @@ import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
 
 /**
  * Tier-1 panel of `AI -> 天空`: the original sky, the four zero-byte procedural presets, the user's
@@ -19,7 +20,8 @@ import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
  *
  * The view is a pure presentation binder: it never writes the `EditGraph`. [Listener] hands a chosen
  * asset or adjusted [SkyOps] to the controller, which owns the mask computation, the asset store and
- * the single `AI_SKY` undo transaction.
+ * the single `AI_SKY` undo transaction. Deleting an imported sky uses an inline confirm row inside
+ * the drawer without opening a modal dialog.
  */
 internal class SkyPanelView @JvmOverloads constructor(
     context: Context,
@@ -40,22 +42,35 @@ internal class SkyPanelView @JvmOverloads constructor(
         /** The user asked to import a sky photograph through SAF. */
         fun onImportRequested()
 
-        /** The user long-pressed [sha256]; the controller owns the confirmation. */
-        fun onCustomDeleteRequested(sha256: String)
+        /**
+         * The user confirmed deletion of custom sky [sha256] from the inline confirmation row.
+         *
+         * @return True when the request was accepted; false when editing is locked.
+         */
+        fun onCustomDeleteConfirmed(sha256: String): Boolean
     }
 
     var listener: Listener? = null
 
     private val dials = mutableListOf<DialBinding>()
     private var selectedSky: SkyOps = SkyOps()
+    private var customAssets: List<SkyCustomAsset> = emptyList()
+    private var pendingDeleteSha256: String? = null
+    private var pendingDeleteSelectionSignature: String? = null
+    private var deleteTriggerChip: View? = null
 
     /** Signature of the currently selected sky asset for session memory. */
-    fun selectionSignature(): String =
-        "${selectedSky.assetType.wireName}|${selectedSky.assetIdOrRelPath}|${selectedSky.assetSha256}"
+    fun selectionSignature(): String = signatureOf(selectedSky)
     private var chipSignature: String? = null
     private lateinit var chipRow: LinearLayout
     private lateinit var dialContainer: LinearLayout
     private lateinit var noSkyHint: TextView
+    private lateinit var deleteConfirmRow: LinearLayout
+    private lateinit var deleteConfirmTitle: TextView
+    private lateinit var deleteConfirmTarget: TextView
+    private lateinit var deleteConfirmMessage: TextView
+    private lateinit var deleteCancel: TextView
+    private lateinit var deleteConfirm: TextView
 
     init {
         orientation = VERTICAL
@@ -67,6 +82,27 @@ internal class SkyPanelView @JvmOverloads constructor(
         chipRow = findViewById(R.id.skyChipRow)
         dialContainer = findViewById(R.id.skyDialContainer)
         noSkyHint = findViewById(R.id.skyNoSkyHint)
+        deleteConfirmRow = findViewById(R.id.skyDeleteConfirmRow)
+        deleteConfirmTitle = findViewById(R.id.skyDeleteConfirmTitle)
+        deleteConfirmTarget = findViewById(R.id.skyDeleteConfirmTarget)
+        deleteConfirmMessage = findViewById(R.id.skyDeleteConfirmMessage)
+        deleteCancel = findViewById(R.id.skyDeleteCancel)
+        deleteConfirm = findViewById(R.id.skyDeleteConfirm)
+        deleteCancel.setOnClickListener { view ->
+            if (!view.isEnabled) return@setOnClickListener
+            clearDeleteConfirmation(focusTrigger = true)
+        }
+        deleteConfirm.setOnClickListener { view ->
+            if (!view.isEnabled) return@setOnClickListener
+            val sha = pendingDeleteSha256 ?: return@setOnClickListener
+            if (!targetAssetExists(sha)) {
+                clearDeleteConfirmation(focusTrigger = false)
+                return@setOnClickListener
+            }
+            if (listener?.onCustomDeleteConfirmed(sha) == true) {
+                clearDeleteConfirmation(focusTrigger = false)
+            }
+        }
         buildDials()
     }
 
@@ -77,14 +113,41 @@ internal class SkyPanelView @JvmOverloads constructor(
      *   still explore presets on a frame the classic segmenter could not read.
      */
     fun bind(sky: SkyOps, customAssets: List<SkyCustomAsset>, hasSky: Boolean) {
+        val currentSelectionSignature = signatureOf(sky)
+        val assetsChanged = this.customAssets != customAssets
+        val previousPending = pendingDeleteSha256
+        val previousPendingSelection = pendingDeleteSelectionSignature
         selectedSky = sky
+        this.customAssets = customAssets
+        if (previousPending != null &&
+            (previousPendingSelection != currentSelectionSignature ||
+                assetsChanged ||
+                customAssets.none { it.sha256.equals(previousPending, ignoreCase = true) })
+        ) {
+            clearDeleteConfirmation(focusTrigger = false)
+        }
         val signature = chipSignatureOf(sky, customAssets)
         if (signature != chipSignature) {
             chipSignature = signature
             rebuildChips(sky, customAssets)
         }
+        updateDeleteConfirmUi(clearIfMissing = true)
         dials.forEach { dial -> dial.refresh(sky) }
         noSkyHint.visibility = if (hasSky) View.GONE else View.VISIBLE
+    }
+
+    /** SHA-256 waiting for inline delete confirmation, or `null` when closed. */
+    fun currentDeleteConfirmation(): String? = pendingDeleteSha256
+
+    /**
+     * Restores an open inline delete confirmation only when the saved sky selection signature
+     * matches the selection currently shown on the panel.
+     */
+    fun restoreDeleteConfirmation(sha256: String?, selectionSignature: String?) {
+        pendingDeleteSha256 = sha256
+        pendingDeleteSelectionSignature = if (sha256 == null) null else selectionSignature
+        deleteTriggerChip = null
+        updateDeleteConfirmUi(clearIfMissing = false)
     }
 
     private fun chipSignatureOf(sky: SkyOps, customAssets: List<SkyCustomAsset>): String =
@@ -121,8 +184,9 @@ internal class SkyPanelView @JvmOverloads constructor(
                 R.string.editor_sky_custom_description,
                 index + 1
             )
-            chip.setOnLongClickListener {
-                listener?.onCustomDeleteRequested(asset.sha256)
+            chip.setOnLongClickListener { view ->
+                if (!view.isEnabled) return@setOnLongClickListener true
+                showDeleteConfirmation(asset, view)
                 true
             }
         }
@@ -130,6 +194,54 @@ internal class SkyPanelView @JvmOverloads constructor(
             listener?.onImportRequested()
         }
     }
+
+    private fun showDeleteConfirmation(asset: SkyCustomAsset, trigger: View) {
+        val index = customAssets.indexOfFirst { it.sha256.equals(asset.sha256, ignoreCase = true) }
+        if (index < 0) return
+        pendingDeleteSha256 = customAssets[index].sha256
+        pendingDeleteSelectionSignature = selectionSignature()
+        deleteTriggerChip = trigger
+        updateDeleteConfirmUi(clearIfMissing = true)
+        deleteCancel.post { EditorModalFocusAnchors.focusAnchor(deleteCancel) }
+    }
+
+    private fun clearDeleteConfirmation(focusTrigger: Boolean) {
+        val trigger = deleteTriggerChip
+        pendingDeleteSha256 = null
+        pendingDeleteSelectionSignature = null
+        deleteTriggerChip = null
+        updateDeleteConfirmUi(clearIfMissing = true)
+        if (focusTrigger && trigger != null) {
+            deleteConfirmRow.post { EditorModalFocusAnchors.focusAnchor(trigger) }
+        }
+    }
+
+    private fun updateDeleteConfirmUi(clearIfMissing: Boolean) {
+        val sha = pendingDeleteSha256
+        if (sha == null) {
+            deleteConfirmRow.visibility = View.GONE
+            deleteConfirmTarget.text = ""
+            return
+        }
+        val index = customAssets.indexOfFirst { it.sha256.equals(sha, ignoreCase = true) }
+        if (index < 0) {
+            if (clearIfMissing) {
+                pendingDeleteSha256 = null
+                pendingDeleteSelectionSignature = null
+                deleteTriggerChip = null
+                deleteConfirmTarget.text = ""
+            }
+            deleteConfirmRow.visibility = View.GONE
+            return
+        }
+        deleteConfirmRow.visibility = View.VISIBLE
+        deleteConfirmTitle.text = context.getString(R.string.editor_sky_delete_title)
+        deleteConfirmTarget.text = context.getString(R.string.editor_sky_delete_target, index + 1)
+        deleteConfirmMessage.text = context.getString(R.string.editor_sky_delete_message)
+    }
+
+    private fun targetAssetExists(sha256: String): Boolean =
+        customAssets.any { it.sha256.equals(sha256, ignoreCase = true) }
 
     private fun addChip(label: String, selected: Boolean, onClick: () -> Unit): TextView {
         val density = resources.displayMetrics.density
@@ -142,7 +254,12 @@ internal class SkyPanelView @JvmOverloads constructor(
         )
         PanelChipFactory.applySelection(context, chip, selected)
         chip.alpha = if (selected) 1.0f else 0.75f
-        chip.setOnClickListener { onClick() }
+        chip.setOnClickListener { view ->
+            if (!view.isEnabled) return@setOnClickListener
+            // Selecting/importing another chip supersedes any unconfirmed delete target.
+            clearDeleteConfirmation(focusTrigger = false)
+            onClick()
+        }
         chipRow.addView(chip)
         return chip
     }
@@ -242,5 +359,11 @@ internal class SkyPanelView @JvmOverloads constructor(
         val read: (SkyOps) -> Float
     ) {
         fun refresh(sky: SkyOps) = row.setFloatValue(read(sky))
+    }
+
+    internal companion object {
+        /** Stable selection identity used to bind session memory and delete confirmations. */
+        fun signatureOf(sky: SkyOps): String =
+            "${sky.assetType.wireName}|${sky.assetIdOrRelPath}|${sky.assetSha256}"
     }
 }

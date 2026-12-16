@@ -233,10 +233,12 @@
     <string name="editor_preset_save_title">保存为预设</string>
     <string name="editor_preset_save_hint">输入预设名称</string>
     <string name="editor_preset_rename_title">重命名预设</string>
-    <string name="editor_preset_menu_rename">重命名</string>
-    <string name="editor_preset_menu_delete">删除</string>
-    <string name="editor_preset_menu_set_live">设为联机预设</string>
-    <string name="editor_preset_menu_clear_live">取消联机预设</string>
+    <string name="editor_preset_action_rename">重命名</string>
+    <string name="editor_preset_action_delete">删除</string>
+    <string name="editor_preset_action_set_live">设为联机预设</string>
+    <string name="editor_preset_action_clear_live">取消联机预设</string>
+    <string name="editor_preset_action_title">预设「%1$s」</string>
+    <string name="editor_preset_chip_description">预设 %1$s，长按打开操作</string>
     <string name="editor_preset_delete_title">删除预设「%1$s」？</string>
     <string name="editor_preset_delete_confirm">删除</string>
     <string name="editor_hint_confirm">确定</string>
@@ -270,6 +272,9 @@
     <string name="editor_raw_denoise_iso_auto">自动</string>
     <string name="editor_raw_denoise_iso_auto_fmt">自动（ISO %1$d）</string>
     <string name="editor_raw_denoise_iso_manual">手动</string>
+    <string name="editor_raw_denoise_iso_row_collapsed">手动 ISO %1$d ▾</string>
+    <string name="editor_raw_denoise_iso_row_expanded">手动 ISO %1$d ▴</string>
+    <string name="editor_raw_denoise_iso_row_description">当前手动 ISO %1$d，点击展开或收起 ISO 选项</string>
     <string name="editor_raw_denoise_model_status">模型：%1$s · %2$.1f MB · %3$s</string>
     <string name="editor_raw_denoise_model_installed">已安装</string>
     <string name="editor_raw_denoise_model_missing">未安装</string>

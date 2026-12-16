@@ -18,7 +18,6 @@ import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.GeometryMath
 import cn.devcxl.photosync.editor.domain.LiquifySession
 import cn.devcxl.photosync.editor.domain.PortraitAnalysis
-import cn.devcxl.photosync.editor.domain.PresetSubjectGate
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
@@ -55,7 +54,7 @@ internal class EditorAiToolHost(
     onCanvasTransform: (CanvasTransform) -> Unit,
     private val onGraphChanged: () -> Unit,
     onRepaintRequested: () -> Unit,
-    launchImport: ((InputStream) -> Unit) -> Unit,
+    launchImport: ((InputStream) -> Unit, () -> Unit) -> Unit,
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
     private val onRawDenoiseCancel: () -> Unit = {},
@@ -98,7 +97,7 @@ internal class EditorAiToolHost(
             filesDir = filesDir,
             scope = scope,
             inferenceBar = inferenceBar,
-            onImportRequested = { launchImport(::importRawDenoiseModel) },
+            onImportRequested = { launchImport(::importRawDenoiseModel) { } },
             feedback = feedback,
             modalRequester = modalRequester,
             modalTrigger = { binding.rawDenoisePanel.rawDenoiseSwitch }
@@ -113,7 +112,9 @@ internal class EditorAiToolHost(
             scope = scope,
             sourceProvider = { previewSession.source },
             onGraphCommitted = { _, _ -> onGraphChanged() },
-            onImportRequested = { launchImport(subjectController::importModel) },
+            onImportRequested = {
+                launchImport(subjectController::importModel, subjectController::importModelCancelled)
+            },
             onRepaintRequested = onRepaintRequested,
             feedback = feedback,
             modalRequester = modalRequester,
@@ -221,10 +222,10 @@ internal class EditorAiToolHost(
      * Computes the photo's own `SubjectMask` when an applied preset carries subject parameters.
      *
      * Presets never copy the source photo's mask, so the first application on a mask-less photo
-     * triggers the standard-tier segmentation here; a neutral preset or an existing mask is a no-op.
+     * triggers the standard-tier segmentation here. Even when no mask is needed, applying a preset
+     * still clears any pending subject slider generation so it cannot commit over the preset.
      */
     fun ensureSubjectMaskForPreset(graph: EditGraph) {
-        if (!PresetSubjectGate.needsMask(graph)) return
         subjectController.ensureMaskForPreset()
     }
 
