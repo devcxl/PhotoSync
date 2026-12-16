@@ -85,9 +85,9 @@ internal class RawDenoisePanelBinder(
     init {
         buildIsoOptions()
         binding.rawDenoiseIsoSelectorRow.setOnClickListener {
-            if (isEditLocked() || !host.isLinearRawSource()) return@setOnClickListener
+            if (!canEditRawGraph()) return@setOnClickListener
             val raw = undoController.currentGraph.rawDenoise
-            if (!raw.enabled || raw.isoOverride == null) return@setOnClickListener
+            if (raw.isoOverride == null) return@setOnClickListener
             isoSelectorExpanded = !isoSelectorExpanded
             renderIsoSelector(raw)
         }
@@ -100,7 +100,13 @@ internal class RawDenoisePanelBinder(
                         RawDenoiseOps.MAX_STRENGTH
                     )
                     binding.rawDenoiseStrengthValue.text = percentText(strength)
-                    if (!fromUser || isEditLocked()) return
+                    if (!fromUser) return
+                    if (!canEditRawGraph()) {
+                        val current = undoController.currentGraph.rawDenoise.strength
+                        binding.rawDenoiseStrengthSeekBar.progress = current / STRENGTH_STEP
+                        binding.rawDenoiseStrengthValue.text = percentText(current)
+                        return
+                    }
                     val updated = undoController.onParameterDrag(
                         undoController.currentGraph.copy(
                             rawDenoise = undoController.currentGraph.rawDenoise.copy(strength = strength)
@@ -113,25 +119,29 @@ internal class RawDenoisePanelBinder(
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
 
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    if (isEditLocked()) return
+                    if (!canEditRawGraph()) return
                     undoController.onParameterRelease()
                     host.onRawDenoiseCommitted(undoController.currentGraph, EditParameterKey.AI_RAW_DENOISE)
                 }
             }
         )
         binding.rawDenoiseIsoAutoChip.setOnClickListener {
-            if (isEditLocked()) return@setOnClickListener
+            if (!canEditRawGraph()) return@setOnClickListener
             val raw = undoController.currentGraph.rawDenoise
             if (raw.isoOverride == null) return@setOnClickListener
-            isoSelectorExpanded = false
-            commit { graph -> graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = null)) }
-            refresh(undoController.currentGraph)
+            if (commit({ graph ->
+                    graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = null))
+                })
+            ) {
+                isoSelectorExpanded = false
+                refresh(undoController.currentGraph)
+            }
         }
         binding.rawDenoiseIsoManualChip.setOnClickListener {
-            if (isEditLocked()) return@setOnClickListener
+            if (!canEditRawGraph()) return@setOnClickListener
             val raw = undoController.currentGraph.rawDenoise
-            isoSelectorExpanded = true
             if (raw.isoOverride != null) {
+                isoSelectorExpanded = true
                 renderIsoSelector(raw)
                 return@setOnClickListener
             }
@@ -144,14 +154,15 @@ internal class RawDenoisePanelBinder(
         if (released) return
         val linear = host.isLinearRawSource()
         val enabled = graph.rawDenoise.enabled
+        val locked = isEditLocked()
         val ops = graph.rawDenoise
         binding.rawDenoiseSwitch.isChecked = enabled
-        binding.rawDenoiseSwitch.isEnabled = linear
-        binding.rawDenoiseStrengthSeekBar.isEnabled = linear && enabled
+        binding.rawDenoiseSwitch.isEnabled = linear && !locked
+        binding.rawDenoiseStrengthSeekBar.isEnabled = linear && enabled && !locked
         binding.rawDenoiseStrengthSeekBar.progress = ops.strength / STRENGTH_STEP
         binding.rawDenoiseStrengthValue.text = percentText(ops.strength)
-        binding.rawDenoiseIsoAutoChip.isEnabled = linear && enabled
-        binding.rawDenoiseIsoManualChip.isEnabled = linear && enabled
+        binding.rawDenoiseIsoAutoChip.isEnabled = linear && enabled && !locked
+        binding.rawDenoiseIsoManualChip.isEnabled = linear && enabled && !locked
         val manual = ops.isoOverride != null
         if (lastManual != manual) isoSelectorExpanded = manual
         lastManual = manual
@@ -201,7 +212,7 @@ internal class RawDenoisePanelBinder(
     }
 
     private fun onIsoOptionSelected(iso: Int) {
-        if (isEditLocked() || !host.isLinearRawSource()) return
+        if (!canEditRawGraph()) return
         val current = undoController.currentGraph.rawDenoise
         if (current.isoOverride == null) return
         if (current.isoOverride == iso) {
@@ -209,16 +220,18 @@ internal class RawDenoisePanelBinder(
             renderIsoSelector(current)
             return
         }
-        isoSelectorExpanded = false
-        commit { graph ->
-            graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso))
+        if (commit({ graph ->
+                graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso))
+            })
+        ) {
+            isoSelectorExpanded = false
+            refresh(undoController.currentGraph)
         }
-        refresh(undoController.currentGraph)
     }
 
     private fun renderIsoSelector(ops: RawDenoiseOps) {
         val linear = host.isLinearRawSource()
-        val canEdit = linear && ops.enabled
+        val canEdit = linear && ops.enabled && !isEditLocked()
         val manual = ops.isoOverride != null
         val current = ops.isoOverride
         val selector = binding.rawDenoiseIsoSelectorRow
@@ -255,18 +268,17 @@ internal class RawDenoisePanelBinder(
     }
 
     private fun onSwitchToggled() {
-        if (isEditLocked()) {
+        if (isEditLocked() || !host.isLinearRawSource()) {
             binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
             return
         }
-        val graph = undoController.currentGraph
-        if (!host.isLinearRawSource()) {
-            binding.rawDenoiseSwitch.isChecked = graph.rawDenoise.enabled
-            return
-        }
         if (!binding.rawDenoiseSwitch.isChecked) {
-            isoSelectorExpanded = false
-            commit { it.copy(rawDenoise = RawDenoiseOps()) }
+            if (commit({ it.copy(rawDenoise = RawDenoiseOps()) }, requireEnabled = false)) {
+                isoSelectorExpanded = false
+                refresh(undoController.currentGraph)
+            } else {
+                binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
+            }
             return
         }
         if (!host.isRawDenoiseModelInstalled()) {
@@ -278,39 +290,66 @@ internal class RawDenoisePanelBinder(
     }
 
     private fun enableWithDefaultStrength() {
-        if (released || !host.isLinearRawSource()) return
+        if (released) return
         val graph = undoController.currentGraph
         if (graph.rawDenoise.enabled) return
-        commit { current ->
-            current.copy(
-                rawDenoise = RawDenoiseOps(
-                    enabled = true,
-                    strength = defaultStrength().coerceIn(
-                        RawDenoiseOps.MIN_STRENGTH,
-                        RawDenoiseOps.MAX_STRENGTH
+        val committed = commit(
+            transform = { current ->
+                current.copy(
+                    rawDenoise = RawDenoiseOps(
+                        enabled = true,
+                        strength = defaultStrength().coerceIn(
+                            RawDenoiseOps.MIN_STRENGTH,
+                            RawDenoiseOps.MAX_STRENGTH
+                        )
                     )
                 )
-            )
+            },
+            requireEnabled = false
+        )
+        if (committed) refresh(undoController.currentGraph) else {
+            binding.rawDenoiseSwitch.isChecked = undoController.currentGraph.rawDenoise.enabled
         }
     }
 
     private fun enableManualIso() {
+        if (!canEditRawGraph()) return
         val current = undoController.currentGraph.rawDenoise
         if (current.isoOverride != null) return
         val iso = COMMON_ISO_VALUES.firstOrNull { it >= 1600 } ?: COMMON_ISO_VALUES.last()
-        isoSelectorExpanded = true
-        commit { graph -> graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso)) }
-        refresh(undoController.currentGraph)
+        if (commit({ graph ->
+                graph.copy(rawDenoise = graph.rawDenoise.copy(isoOverride = iso))
+            })
+        ) {
+            isoSelectorExpanded = true
+            refresh(undoController.currentGraph)
+        }
     }
 
-    private fun commit(transform: (EditGraph) -> EditGraph) {
-        if (isEditLocked()) return
+    /**
+     * Unified gate for every RAW graph mutation: RAW source, enabled group and export edit lock
+     * must all allow the write. Failing any check rejects the action before touching graph, undo or
+     * UI selection state.
+     */
+    private fun canEditRawGraph(requireEnabled: Boolean = true): Boolean {
+        if (isEditLocked() || !host.isLinearRawSource()) return false
+        return !requireEnabled || undoController.currentGraph.rawDenoise.enabled
+    }
+
+    private fun commit(
+        transform: (EditGraph) -> EditGraph,
+        requireEnabled: Boolean = true
+    ): Boolean {
+        if (!canEditRawGraph(requireEnabled)) return false
+        val before = undoController.currentGraph
         val updated = undoController.onParameterDrag(
-            transform(undoController.currentGraph),
+            transform(before),
             EditParameterKey.AI_RAW_DENOISE
         )
+        if (updated == before) return false
         undoController.onParameterRelease()
         host.onRawDenoiseCommitted(updated, EditParameterKey.AI_RAW_DENOISE)
+        return true
     }
 
     private fun percentText(strength: Int): String =

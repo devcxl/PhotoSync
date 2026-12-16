@@ -19,6 +19,7 @@
     <string name="editor_sky_import_failed">Sky import failed; choose a JPEG image</string>
     <string name="editor_sky_imported">Sky imported</string>
     <string name="editor_sky_delete_title">Delete custom sky</string>
+    <string name="editor_sky_delete_target">Target: My sky %1$d</string>
     <string name="editor_sky_delete_message">Photos that reference it will fall back to their original sky.</string>
     <string name="editor_sky_delete_confirm">Delete</string>
     <string name="editor_sky_cancel">Cancel</string>

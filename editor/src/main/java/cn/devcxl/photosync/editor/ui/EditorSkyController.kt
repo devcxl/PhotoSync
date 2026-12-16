@@ -69,6 +69,8 @@ internal class EditorSkyController(
     private val assetStore = AiAssetStore(filesDir)
     private val customStore = SkyCustomAssetStore(filesDir)
     private var job: Job? = null
+    private var activeSegmentationSky: SkyOps? = null
+    private var operationGeneration: Long = 0L
     private var customAssets: List<SkyCustomAsset> = emptyList()
     private var hasSky: Boolean = true
     private var lastMaskRef: String = ""
@@ -87,18 +89,22 @@ internal class EditorSkyController(
     fun cancel() {
         job?.cancel()
         job = null
+        activeSegmentationSky = null
+        operationGeneration++
         if (inferenceBar.isVisible) inferenceBar.dismiss()
     }
 
     /** Handles a sky chip tap. */
     fun select(sky: SkyOps) {
         if (sky.assetType == SkyAssetType.NONE) {
+            cancelActiveSegmentation(dismissProgress = true)
             commit(SkyOps())
             return
         }
         val graph = undoController.currentGraph
         val existingMask = graph.sky.maskRef.ifBlank { lastMaskRef }
         if (existingMask.isNotBlank()) {
+            cancelActiveSegmentation(dismissProgress = true)
             commit(sky.copy(maskRef = existingMask))
             return
         }
@@ -135,8 +141,11 @@ internal class EditorSkyController(
         val maskRef = graph.sky.maskRef
         if (maskRef.isBlank()) return
         job?.cancel()
+        activeSegmentationSky = null
+        val generation = ++operationGeneration
         job = scope.launch {
             val mask = withContext(Dispatchers.IO) { readMask(maskRef) } ?: return@launch
+            if (generation != operationGeneration) return@launch
             lastMaskRef = maskRef
             hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
             onUiRefresh()
@@ -161,6 +170,8 @@ internal class EditorSkyController(
     /** Imports a user-selected JPEG and selects it on success. */
     fun importSky(input: InputStream) {
         job?.cancel()
+        activeSegmentationSky = null
+        val generation = ++operationGeneration
         job = scope.launch {
             inferenceBar.show(context.getString(R.string.editor_sky_importing))
             val imported = withContext(Dispatchers.IO) {
@@ -170,6 +181,7 @@ internal class EditorSkyController(
                     EditorSettings(context).previewCacheJpegQuality
                 )
             }
+            if (generation != operationGeneration) return@launch
             inferenceBar.dismiss()
             if (imported == null) {
                 feedback.show(R.string.editor_sky_import_failed)
@@ -188,8 +200,35 @@ internal class EditorSkyController(
     }
 
     private fun ensureMaskAndApply(sky: SkyOps) {
+        cancelActiveSegmentation(dismissProgress = false)
+        val generation = ++operationGeneration
+        activeSegmentationSky = sky
+        job = scope.launch {
+            try {
+                applySkyWhenMaskAvailable(sky, generation)
+            } finally {
+                if (operationGeneration == generation) {
+                    activeSegmentationSky = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Cancels the segmentation currently tied to a specific uncommitted sky target.
+     *
+     * Advancing [operationGeneration] makes any late result from the cancelled task stale even if
+     * the segmenter had already returned when cancellation arrived.
+     */
+    private fun cancelActiveSegmentation(dismissProgress: Boolean) {
+        val hadActiveJob = job?.isActive == true
         job?.cancel()
-        job = scope.launch { applySkyWhenMaskAvailable(sky) }
+        job = null
+        activeSegmentationSky = null
+        operationGeneration++
+        if (dismissProgress && hadActiveJob && inferenceBar.isVisible) {
+            inferenceBar.dismiss()
+        }
     }
 
     /**
@@ -201,16 +240,27 @@ internal class EditorSkyController(
      * @return True when the sky was committed; false for a too-small or failed mask.
      */
     internal suspend fun applySkyWhenMaskAvailable(sky: SkyOps): Boolean {
+        val generation = ++operationGeneration
+        return applySkyWhenMaskAvailable(sky, generation)
+    }
+
+    private suspend fun applySkyWhenMaskAvailable(sky: SkyOps, generation: Long): Boolean {
         inferenceBar.show(context.getString(R.string.editor_sky_segmentation_label))
         val mask = withContext(Dispatchers.Default) { segment() }
         currentCoroutineContext().ensureActive()
+        if (!isCurrentSegmentation(sky, generation)) {
+            // Delete/selection already moved on; never touch the graph, UI state or a newer bar.
+            if (generation == operationGeneration) inferenceBar.dismiss()
+            return false
+        }
         inferenceBar.dismiss()
         if (mask == null) {
             feedback.show(R.string.editor_sky_apply_failed)
             return false
         }
-        hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
-        if (!hasSky) {
+        val usableSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
+        if (!usableSky) {
+            hasSky = false
             // The gentle hint is the whole action: a < 3 % sky must not paint over the frame, and a
             // leftover un-masked group must not survive as a half-applied edit.
             if (undoController.currentGraph.sky != SkyOps()) commit(SkyOps())
@@ -219,12 +269,22 @@ internal class EditorSkyController(
             return false
         }
         val payload = SkyMaskCodec.encode(mask) ?: return false
+        if (!isCurrentSegmentation(sky, generation)) return false
         val reference = assetStore.write(photoId, AiAssetKind.SKY_MASK, payload) ?: return false
+        if (!isCurrentSegmentation(sky, generation)) return false
+        hasSky = true
         lastMaskRef = reference.relativePath
-        val graph = undoController.currentGraph
         commit(sky.copy(maskRef = reference.relativePath))
         onUiRefresh()
         return true
+    }
+
+    private fun isCurrentSegmentation(sky: SkyOps, generation: Long): Boolean {
+        if (generation != operationGeneration) return false
+        return when (sky.assetType) {
+            SkyAssetType.CUSTOM -> customStore.contains(sky.assetSha256)
+            else -> true
+        }
     }
 
     private fun segment(): SkyMask? {
@@ -266,6 +326,13 @@ internal class EditorSkyController(
         if (!deleted) {
             feedback.show(R.string.editor_sky_import_failed)
             return
+        }
+        val activeSky = activeSegmentationSky
+        if (activeSky != null &&
+            activeSky.assetType == SkyAssetType.CUSTOM &&
+            activeSky.assetSha256.equals(sha256, ignoreCase = true)
+        ) {
+            cancelActiveSegmentation(dismissProgress = true)
         }
         refreshAssets()
         val graph = undoController.currentGraph

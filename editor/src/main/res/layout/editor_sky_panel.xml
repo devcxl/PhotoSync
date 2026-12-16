@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <cn.devcxl.photosync.editor.ui.widgets.SkyPanelView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
@@ -44,6 +45,15 @@
             android:textColor="@color/editor_text_primary"
             android:textSize="11sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/skyDeleteConfirmTarget"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11sp"
+            tools:text="目标：自拍 1" />
 
         <TextView
             android:id="@+id/skyDeleteConfirmMessage"

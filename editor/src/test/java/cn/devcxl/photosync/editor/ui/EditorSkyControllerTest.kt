@@ -1,5 +1,8 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -8,11 +11,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +32,7 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 
 import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.ProceduralSkyPreset
 import cn.devcxl.photosync.editor.domain.SkyAssetType
@@ -142,10 +149,106 @@ class EditorSkyControllerTest {
         assertEquals(SkyOps(), undo.currentGraph.sky)
     }
 
+    @Test
+    fun shouldDiscardLateSegmentationResult_whenDeletingCustomSkyMidSegmentation() {
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val asset = checkNotNull(store.importJpeg(jpegOf(64, 64), 64, 64))
+        val customSky = SkyOps(
+            assetType = SkyAssetType.CUSTOM,
+            assetIdOrRelPath = asset.relativePath,
+            assetSha256 = asset.sha256
+        )
+        val undo = EditorUndoController(EditGraph(sky = customSky))
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val committed = mutableListOf<EditGraph>()
+        var uiRefreshes = 0
+        val controller = controller(
+            undo = undo,
+            segmenter = GatedSkySegmenter(maskOf(0.5f), started, release),
+            sourceProvider = { tinySource() },
+            onGraphCommitted = { graph, _ -> committed += graph },
+            onUiRefresh = { uiRefreshes++ }
+        )
+
+        controller.select(customSky)
+        assertTrue("segmentation should start", started.await(5, TimeUnit.SECONDS))
+        controller.requestDeleteCustom(asset.sha256)
+
+        assertFalse(store.contains(asset.sha256))
+        assertEquals(SkyOps(), undo.currentGraph.sky)
+        assertEquals(1, committed.size)
+        assertEquals(1, uiRefreshes)
+
+        release.countDown()
+        joinScope()
+
+        assertFalse("deleted asset must not be recreated", store.contains(asset.sha256))
+        assertEquals("late result must not restore the deleted sky", SkyOps(), undo.currentGraph.sky)
+        assertEquals("late result must not add a graph commit", 1, committed.size)
+        assertEquals("late result must not refresh UI state", 1, uiRefreshes)
+        assertTrue("late result must not show stale feedback", feedback.messages.isEmpty())
+
+        // A fresh selection after the deletion still segments and commits normally.
+        controller.select(proceduralSky())
+        joinScope()
+        assertEquals(SkyAssetType.PROCEDURAL, undo.currentGraph.sky.assetType)
+        assertEquals(2, committed.size)
+    }
+
+    @Test
+    fun shouldKeepNewSkySegmentationRunning_whenDeletingDifferentCustomSky() {
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val assetA = checkNotNull(store.importJpeg(jpegOf(64, 64), 64, 64))
+        val assetB = checkNotNull(store.importJpeg(jpegOf(80, 64), 80, 64))
+        val undo = EditorUndoController(
+            EditGraph(
+                sky = SkyOps(
+                    assetType = SkyAssetType.CUSTOM,
+                    assetIdOrRelPath = assetA.relativePath,
+                    assetSha256 = assetA.sha256
+                )
+            )
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val committed = mutableListOf<EditGraph>()
+        val controller = controller(
+            undo = undo,
+            segmenter = GatedSkySegmenter(maskOf(0.6f), started, release),
+            sourceProvider = { tinySource() },
+            onGraphCommitted = { graph, _ -> committed += graph }
+        )
+
+        controller.select(
+            SkyOps(
+                assetType = SkyAssetType.CUSTOM,
+                assetIdOrRelPath = assetB.relativePath,
+                assetSha256 = assetB.sha256
+            )
+        )
+        assertTrue("new sky segmentation should start", started.await(5, TimeUnit.SECONDS))
+        controller.requestDeleteCustom(assetA.sha256)
+
+        assertFalse(store.contains(assetA.sha256))
+        assertTrue(store.contains(assetB.sha256))
+        assertEquals(SkyOps(), undo.currentGraph.sky)
+
+        release.countDown()
+        joinScope()
+
+        assertEquals(SkyAssetType.CUSTOM, undo.currentGraph.sky.assetType)
+        assertEquals(assetB.sha256, undo.currentGraph.sky.assetSha256)
+        assertTrue(undo.currentGraph.sky.maskRef.isNotBlank())
+        assertEquals(2, committed.size)
+    }
+
     private fun controller(
         undo: EditorUndoController,
         segmenter: SkySegmenter,
-        sourceProvider: () -> EditorSource? = { null }
+        sourceProvider: () -> EditorSource? = { null },
+        onGraphCommitted: (EditGraph, EditParameterKey) -> Unit = { _, _ -> },
+        onUiRefresh: () -> Unit = {}
     ): EditorSkyController = EditorSkyController(
         context = application,
         filesDir = temporaryFolder.root,
@@ -162,12 +265,20 @@ class EditorSkyControllerTest {
         ),
         scope = scope,
         onGraphEdited = { _, _ -> },
-        onGraphCommitted = { _, _ -> },
-        onUiRefresh = {},
+        onGraphCommitted = onGraphCommitted,
+        onUiRefresh = onUiRefresh,
         feedback = feedback,
         segmenter = segmenter,
         sourceProvider = sourceProvider
     )
+
+    private fun joinScope() {
+        runBlocking {
+            withTimeout(5_000) {
+                scope.coroutineContext.job.children.toList().forEach { it.join() }
+            }
+        }
+    }
 
     private fun proceduralSky(): SkyOps = SkyOps(
         assetType = SkyAssetType.PROCEDURAL,
@@ -218,5 +329,19 @@ class EditorSkyControllerTest {
     private class FixedSkySegmenter(private val mask: SkyMask) : SkySegmenter {
         override fun segment(image: SubjectImage): Result<SkySegmentation> =
             Result.success(SkySegmentation(mask, mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE))
+    }
+
+    private class GatedSkySegmenter(
+        private val mask: SkyMask,
+        private val started: CountDownLatch,
+        private val release: CountDownLatch
+    ) : SkySegmenter {
+        override fun segment(image: SubjectImage): Result<SkySegmentation> {
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            return Result.success(
+                SkySegmentation(mask, mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE)
+            )
+        }
     }
 }

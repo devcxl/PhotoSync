@@ -20,6 +20,7 @@
     <string name="editor_sky_import_failed">天空导入失败，请选择一张 JPEG 图片</string>
     <string name="editor_sky_imported">已导入天空</string>
     <string name="editor_sky_delete_title">删除自定义天空</string>
+    <string name="editor_sky_delete_target">目标：自拍 %1$d</string>
     <string name="editor_sky_delete_message">删除后引用它的照片会回退为原天空。</string>
     <string name="editor_sky_delete_confirm">删除</string>
     <string name="editor_sky_cancel">取消</string>

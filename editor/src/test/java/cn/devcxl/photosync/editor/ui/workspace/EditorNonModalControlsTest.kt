@@ -387,6 +387,83 @@ class EditorNonModalControlsTest {
     }
 
     @Test
+    fun shouldCancelPendingSkyDeleteWhenSelectingOrRefreshingAnotherTarget() {
+        val assetB = SkyCustomAsset(
+            sha256 = "b".repeat(64),
+            relativePath = "skies/sky_${"b".repeat(64)}.jpg",
+            width = 80,
+            height = 64,
+            byteSize = 321L
+        )
+        panelHost.skyAssets = mutableListOf(customSkyAsset, assetB)
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_SKY)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+        val skyPanel = binding.skyPanel
+        val chipA = requireNotNull(
+            findText(skyPanel.root, context.getString(R.string.editor_sky_custom_name, 1))
+        )
+        val chipB = requireNotNull(
+            findText(skyPanel.root, context.getString(R.string.editor_sky_custom_name, 2))
+        )
+
+        assertTrue(chipA.performLongClick())
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals(
+            context.getString(R.string.editor_sky_delete_target, 1),
+            skyPanel.skyDeleteConfirmTarget.text.toString()
+        )
+
+        // Selecting B cancels the unconfirmed A target, so A can never be deleted by accident.
+        assertTrue(chipB.performClick())
+        layout(800f, 360f)
+        assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals("", skyPanel.skyDeleteConfirmTarget.text.toString())
+        assertTrue(panelHost.skyDeleteRequests.isEmpty())
+        assertTrue(
+            panelHost.skySelections.any { it.assetSha256 == assetB.sha256 }
+        )
+        skyPanel.skyDeleteConfirm.performClick()
+        assertTrue(panelHost.skyDeleteRequests.isEmpty())
+
+        // A fresh long press on B binds and labels B as the delete target.
+        assertTrue(chipB.performLongClick())
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals(
+            context.getString(R.string.editor_sky_delete_target, 2),
+            skyPanel.skyDeleteConfirmTarget.text.toString()
+        )
+        assertTrue(skyPanel.skyDeleteCancel.performClick())
+        assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertTrue(panelHost.skyDeleteRequests.isEmpty())
+
+        // Refresh/asset-list change also invalidates an unconfirmed target before confirmation.
+        assertTrue(chipB.performLongClick())
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, skyPanel.skyDeleteConfirmRow.visibility)
+        panelHost.skyAssets = mutableListOf(customSkyAsset, assetB.copy(byteSize = 999L))
+        panel.refresh()
+        layout(800f, 360f)
+        assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertTrue(panelHost.skyDeleteRequests.isEmpty())
+
+        // Confirming after a fresh long press targets only B, never A.
+        val chipBAfterRefresh = requireNotNull(
+            findText(skyPanel.root, context.getString(R.string.editor_sky_custom_name, 2))
+        )
+        assertTrue(chipBAfterRefresh.performLongClick())
+        layout(800f, 360f)
+        assertTrue(skyPanel.skyDeleteConfirm.performClick())
+        assertEquals(listOf(assetB.sha256), panelHost.skyDeleteRequests)
+        assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+    }
+
+    @Test
     fun shouldConfirmSkyDeleteInline_andCancelKeepsAssetWithoutDialogs() {
         prepareSkyPanel()
         val skyPanel = binding.skyPanel
@@ -407,6 +484,10 @@ class EditorNonModalControlsTest {
         assertEquals(
             context.getString(R.string.editor_sky_delete_title),
             skyPanel.skyDeleteConfirmTitle.text.toString()
+        )
+        assertEquals(
+            context.getString(R.string.editor_sky_delete_target, 1),
+            skyPanel.skyDeleteConfirmTarget.text.toString()
         )
         assertEquals(
             context.getString(R.string.editor_sky_delete_message),
@@ -431,6 +512,7 @@ class EditorNonModalControlsTest {
         assertTrue(skyPanel.skyDeleteCancel.performClick())
         layout(800f, 360f)
         assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals("", skyPanel.skyDeleteConfirmTarget.text.toString())
         assertTrue(panelHost.skyDeleteRequests.isEmpty())
         assertTrue(panelHost.skyAssets.any { it.sha256 == customSkySha })
         assertNull(ShadowDialog.getLatestDialog())
@@ -442,6 +524,7 @@ class EditorNonModalControlsTest {
         ShadowLooper.idleMainLooper()
         assertEquals(listOf(customSkySha), panelHost.skyDeleteRequests)
         assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals("", skyPanel.skyDeleteConfirmTarget.text.toString())
         assertNull(ShadowDialog.getLatestDialog())
 
         // Host refresh after deletion removes the chip and keeps the confirmation closed.
@@ -640,16 +723,36 @@ class EditorNonModalControlsTest {
         assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
         assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
         assertFalse(rawPanel.rawDenoiseIsoSelectorRow.isEnabled)
+        val nonRawOptionRow = rawPanel.rawDenoiseIsoOptionRow
+        val nonRawChips = (0 until nonRawOptionRow.childCount).map {
+            nonRawOptionRow.getChildAt(it) as TextView
+        }
+        nonRawChips.forEach { assertFalse(it.isEnabled) }
         val chip3200 = requireNotNull(
-            findText(rawPanel.rawDenoiseIsoOptionRow, context.getString(R.string.editor_raw_denoise_iso_value, 3200))
+            findText(nonRawOptionRow, context.getString(R.string.editor_raw_denoise_iso_value, 3200))
         )
-        assertFalse(chip3200.isEnabled)
         val before = undo.currentGraph
+        val beforeDepth = undo.undoDepth
+        val beforeCommits = panelHost.graphCommits.size
+        val beforeText = rawPanel.rawDenoiseIsoSelectorRow.text.toString()
+        val beforeSelection = nonRawChips.map { it.isSelected }
+        assertFalse(rawPanel.rawDenoiseSwitch.isEnabled)
+        rawPanel.rawDenoiseSwitch.performClick()
+        rawPanel.rawDenoiseIsoAutoChip.performClick()
+        rawPanel.rawDenoiseIsoManualChip.performClick()
         rawPanel.rawDenoiseIsoSelectorRow.performClick()
-        chip3200.performClick()
+        rawPanel.rawDenoiseStrengthSeekBar.performClick()
+        nonRawChips.forEach { it.performClick() }
+        ShadowLooper.idleMainLooper()
         layout(800f, 360f)
         assertEquals(before, undo.currentGraph)
-        assertTrue(rawPanel.rawDenoiseIsoOptionScroll.visibility == View.VISIBLE)
+        assertEquals(beforeDepth, undo.undoDepth)
+        assertEquals(beforeCommits, panelHost.graphCommits.size)
+        assertEquals(beforeText, rawPanel.rawDenoiseIsoSelectorRow.text.toString())
+        assertEquals(beforeSelection, nonRawChips.map { it.isSelected })
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+        assertTrue(rawPanel.rawDenoiseSwitch.isChecked)
 
         // JPEG/linear availability restored, but RAW denoise disabled: manual selector disappears
         // and disabled touch input cannot bypass that condition.
@@ -679,6 +782,129 @@ class EditorNonModalControlsTest {
         assertEquals(1600, undo.currentGraph.rawDenoise.isoOverride)
         assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
         assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+    }
+
+    @Test
+    fun shouldBlockAllRawIsoEntriesWhenDisabledOrLocked_andRestoreAfterUnlock() {
+        panelHost.linearRaw = true
+        panelHost.effectiveIsoValue = 800f
+        undo.resetTo(
+            EditGraph(
+                rawDenoise = RawDenoiseOps(enabled = false, strength = 70, isoOverride = 1600)
+            )
+        )
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_RAW_DENOISE)
+        layout(800f, 360f)
+        panel.refresh()
+        layout(800f, 360f)
+        val rawPanel = binding.rawDenoisePanel
+        val optionRow = rawPanel.rawDenoiseIsoOptionRow
+        val optionChips = (0 until optionRow.childCount).map {
+            optionRow.getChildAt(it) as TextView
+        }
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+        assertFalse(rawPanel.rawDenoiseIsoAutoChip.isEnabled)
+        assertFalse(rawPanel.rawDenoiseIsoManualChip.isEnabled)
+        assertFalse(rawPanel.rawDenoiseIsoSelectorRow.isEnabled)
+        assertFalse(rawPanel.rawDenoiseStrengthSeekBar.isEnabled)
+        optionChips.forEach { assertFalse(it.isEnabled) }
+
+        val disabledGraph = undo.currentGraph
+        val disabledDepth = undo.undoDepth
+        val disabledCommits = panelHost.graphCommits.size
+        val disabledText = rawPanel.rawDenoiseIsoSelectorRow.text.toString()
+        val disabledSelection = optionChips.map { it.isSelected }
+        rawPanel.rawDenoiseIsoAutoChip.performClick()
+        rawPanel.rawDenoiseIsoManualChip.performClick()
+        rawPanel.rawDenoiseIsoSelectorRow.performClick()
+        rawPanel.rawDenoiseStrengthSeekBar.performClick()
+        optionChips.forEach { it.performClick() }
+        ShadowLooper.idleMainLooper()
+        assertEquals(disabledGraph, undo.currentGraph)
+        assertEquals(disabledDepth, undo.undoDepth)
+        assertEquals(disabledCommits, panelHost.graphCommits.size)
+        assertEquals(disabledText, rawPanel.rawDenoiseIsoSelectorRow.text.toString())
+        assertEquals(disabledSelection, optionChips.map { it.isSelected })
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+
+        undo.resetTo(
+            EditGraph(
+                rawDenoise = RawDenoiseOps(enabled = true, strength = 70, isoOverride = 1600)
+            )
+        )
+        panel.refresh()
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+        assertTrue(rawPanel.rawDenoiseIsoAutoChip.isEnabled)
+        assertTrue(rawPanel.rawDenoiseIsoManualChip.isEnabled)
+        assertTrue(rawPanel.rawDenoiseIsoSelectorRow.isEnabled)
+        assertTrue(rawPanel.rawDenoiseStrengthSeekBar.isEnabled)
+        optionChips.forEach { assertTrue(it.isEnabled) }
+        val chip3200 = requireNotNull(
+            findText(
+                optionRow,
+                context.getString(R.string.editor_raw_denoise_iso_value, 3200)
+            )
+        )
+
+        controller.setExporting(true)
+        assertFalse(rawPanel.rawDenoiseSwitch.isEnabled)
+        assertFalse(rawPanel.rawDenoiseIsoAutoChip.isEnabled)
+        assertFalse(rawPanel.rawDenoiseIsoManualChip.isEnabled)
+        assertFalse(rawPanel.rawDenoiseIsoSelectorRow.isEnabled)
+        assertFalse(rawPanel.rawDenoiseStrengthSeekBar.isEnabled)
+        optionChips.forEach { assertFalse(it.isEnabled) }
+        val lockedGraph = undo.currentGraph
+        val lockedDepth = undo.undoDepth
+        val lockedCommits = panelHost.graphCommits.size
+        val lockedText = rawPanel.rawDenoiseIsoSelectorRow.text.toString()
+        val lockedSelection = optionChips.map { it.isSelected }
+        rawPanel.rawDenoiseSwitch.performClick()
+        rawPanel.rawDenoiseIsoAutoChip.performClick()
+        rawPanel.rawDenoiseIsoManualChip.performClick()
+        rawPanel.rawDenoiseIsoSelectorRow.performClick()
+        rawPanel.rawDenoiseStrengthSeekBar.performClick()
+        optionChips.forEach { it.performClick() }
+        ShadowLooper.idleMainLooper()
+        assertEquals(lockedGraph, undo.currentGraph)
+        assertEquals(lockedDepth, undo.undoDepth)
+        assertEquals(lockedCommits, panelHost.graphCommits.size)
+        assertEquals(lockedText, rawPanel.rawDenoiseIsoSelectorRow.text.toString())
+        assertEquals(lockedSelection, optionChips.map { it.isSelected })
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+        assertTrue(rawPanel.rawDenoiseSwitch.isChecked)
+
+        controller.setExporting(false)
+        assertTrue(rawPanel.rawDenoiseSwitch.isEnabled)
+        assertTrue(rawPanel.rawDenoiseIsoAutoChip.isEnabled)
+        assertTrue(rawPanel.rawDenoiseIsoManualChip.isEnabled)
+        assertTrue(rawPanel.rawDenoiseIsoSelectorRow.isEnabled)
+        assertTrue(rawPanel.rawDenoiseStrengthSeekBar.isEnabled)
+        optionChips.forEach { assertTrue(it.isEnabled) }
+
+        chip3200.performClick()
+        ShadowLooper.idleMainLooper()
+        assertEquals(3200, undo.currentGraph.rawDenoise.isoOverride)
+        assertTrue(chip3200.isSelected)
+        assertEquals(View.GONE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+        rawPanel.rawDenoiseIsoAutoChip.performClick()
+        layout(800f, 360f)
+        assertNull(undo.currentGraph.rawDenoise.isoOverride)
+        assertEquals(View.GONE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
+        rawPanel.rawDenoiseIsoManualChip.performClick()
+        layout(800f, 360f)
+        assertEquals(1600, undo.currentGraph.rawDenoise.isoOverride)
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, rawPanel.rawDenoiseIsoOptionScroll.visibility)
+        rawPanel.rawDenoiseSwitch.performClick()
+        layout(800f, 360f)
+        assertFalse(undo.currentGraph.rawDenoise.enabled)
+        assertFalse(rawPanel.rawDenoiseSwitch.isChecked)
+        assertEquals(View.GONE, rawPanel.rawDenoiseIsoSelectorRow.visibility)
     }
 
     @Test
@@ -1190,6 +1416,7 @@ class EditorNonModalControlsTest {
         var linearRaw = true
         var effectiveIsoValue: Float? = null
         var skyAssets: MutableList<SkyCustomAsset> = mutableListOf()
+        val skySelections = mutableListOf<SkyOps>()
         val skyDeleteRequests = mutableListOf<String>()
         val graphCommits = mutableListOf<EditParameterKey>()
         var onToolChanged: (EditorTool) -> Unit = {}
@@ -1222,7 +1449,9 @@ class EditorNonModalControlsTest {
 
         override fun isCloudToolAvailable(): Boolean = false
 
-        override fun onSkySelected(sky: SkyOps) = Unit
+        override fun onSkySelected(sky: SkyOps) {
+            skySelections += sky
+        }
 
         override fun onSkyAdjusted(sky: SkyOps) = Unit
 
