@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.vision
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 
 import android.app.Application
 import android.system.ErrnoException
@@ -11,6 +12,7 @@ import android.system.OsConstants
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -193,6 +195,64 @@ class AiModelPathInspectorTest {
         assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(victim))
         assertTrue(outsideFile.isFile)
         assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(7, 8, 9)))
+    }
+
+    @Test
+    fun shouldDeleteInsideTrustedRoot_whenAncestorIsSearchOnly() {
+        val privateParent = File(tempDir, "private-parent").apply { mkdirs() }
+        val trustedRoot = File(privateParent, "files").apply { mkdirs() }
+        val container = File(trustedRoot, "models/model-a").apply { mkdirs() }
+        val nested = File(container, "nested").apply { mkdirs() }
+        File(nested, "keep.bin").writeBytes(byteArrayOf(1, 2, 3))
+        val single = File(trustedRoot, "single.bin").apply { writeBytes(byteArrayOf(4, 5)) }
+        Files.setPosixFilePermissions(
+            privateParent.toPath(),
+            PosixFilePermissions.fromString("--x------")
+        )
+        try {
+            assertEquals(
+                AiModelDeleteOutcome.Deleted,
+                AiModelPathInspector.deleteRecursivelyIfExists(container, trustedRoot)
+            )
+            assertFalse(container.exists())
+            assertEquals(
+                AiModelDeleteOutcome.Deleted,
+                AiModelPathInspector.deleteIfExists(single, trustedRoot)
+            )
+            assertFalse(single.exists())
+        } finally {
+            Files.setPosixFilePermissions(
+                privateParent.toPath(),
+                PosixFilePermissions.fromString("rwx------")
+            )
+        }
+    }
+
+    @Test
+    fun shouldRefuseSymlinkedTrustedRootAndDeleteOnlyTheLinkWhenRequestedDirectly() {
+        val outsideDir = File(tempDir, "outside-root").apply { mkdirs() }
+        val outsideFile = File(outsideDir, "keep.bin").apply {
+            writeBytes(byteArrayOf(6, 7, 8))
+        }
+        val rootLink = File(tempDir, "root-link").also {
+            Files.createSymbolicLink(it.toPath(), outsideDir.toPath())
+        }
+        val throughRoot = File(rootLink, "keep.bin")
+
+        assertTrue(AiModelPathInspector.deleteIfExists(throughRoot, rootLink) is AiModelDeleteOutcome.Failed)
+        assertTrue(
+            AiModelPathInspector.deleteRecursivelyIfExists(throughRoot, rootLink)
+                is AiModelDeleteOutcome.Failed
+        )
+        assertTrue(AiModelPathInspector.deleteIfExists(throughRoot, tempDir) is AiModelDeleteOutcome.Failed)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(6, 7, 8)))
+
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(rootLink))
+        assertFalse(rootLink.exists())
+        assertTrue(outsideDir.isDirectory)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(6, 7, 8)))
     }
 
     @Test

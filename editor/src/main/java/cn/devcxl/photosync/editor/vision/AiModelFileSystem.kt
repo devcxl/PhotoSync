@@ -23,6 +23,7 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
 
 /** Linux O_CLOEXEC flag; OsConstants.O_CLOEXEC is only exposed from API 27. */
 private const val AI_MODEL_O_CLOEXEC = 0x80000
@@ -228,47 +229,61 @@ internal object AiModelPathInspector {
         }
     }
 
-    /** Deletes a regular file or symlink itself (never its target); directories are refused. */
+    /** Deletes a regular file or symlink itself; the target's parent is the trusted anchor. */
     fun deleteIfExists(file: File): AiModelDeleteOutcome {
+        val anchor = file.absoluteFile.parentFile
+            ?: return AiModelDeleteOutcome.Failed(IOException("Refusing to delete the filesystem root"))
+        return deleteIfExists(file, anchor)
+    }
+
+    /** Deletes a regular file or symlink itself without following symlinks below [trustedRoot]. */
+    fun deleteIfExists(file: File, trustedRoot: File): AiModelDeleteOutcome {
         deleteOverride?.invoke(file)?.let { return it }
         val androidRuntime = isAndroidRuntime()
         val sdkInt = if (androidRuntime) Build.VERSION.SDK_INT else Int.MAX_VALUE
         if (inspectionBackendFor(androidRuntime, sdkInt) == AiModelInspectionBackend.ANDROID_OS) {
-            return AiModelOsSecureDelete.deleteIfExists(file)
+            return AiModelOsSecureDelete.deleteIfExists(file, trustedRoot)
         }
         return try {
-            AiModelNioFileOps.deleteIfExists(file)
+            AiModelNioFileOps.deleteIfExists(file, trustedRoot)
         } catch (e: LinkageError) {
-            if (androidRuntime) AiModelOsSecureDelete.deleteIfExists(file)
+            if (androidRuntime) AiModelOsSecureDelete.deleteIfExists(file, trustedRoot)
             else AiModelDeleteOutcome.Failed(e)
         } catch (e: UnsupportedOperationException) {
-            if (androidRuntime) AiModelOsSecureDelete.deleteIfExists(file)
+            if (androidRuntime) AiModelOsSecureDelete.deleteIfExists(file, trustedRoot)
             else AiModelDeleteOutcome.Failed(e)
         }
     }
 
     /**
-     * Deletes a file, symlink or directory tree without ever following symlinks.
+     * Deletes a file, symlink or directory tree without leaving the trusted [trustedRoot] anchor.
      *
-     * Traversal is anchored at directory descriptors opened from the filesystem root with
-     * NOFOLLOW semantics; every child is inspected/opened relative to its parent descriptor and
-     * unlinked/rmdir'ed from that same descriptor, so parent-path or check-then-swap symlink races
-     * cannot escape into a directory outside the requested tree.
+     * The anchor directory is opened once (its path prefixes are lstat-validated with NOFOLLOW so
+     * unreadable ancestors that still grant search permission work), then every step below it uses
+     * directory-descriptor-relative NOFOLLOW opens and unlinks. Symlink swaps at any level cannot
+     * escape into a directory outside the requested tree.
      */
     fun deleteRecursivelyIfExists(file: File): AiModelDeleteOutcome {
+        val anchor = file.absoluteFile.parentFile
+            ?: return AiModelDeleteOutcome.Failed(IOException("Refusing to delete the filesystem root"))
+        return deleteRecursivelyIfExists(file, anchor)
+    }
+
+    /** Deletes a file, symlink or directory tree strictly below [trustedRoot]. */
+    fun deleteRecursivelyIfExists(file: File, trustedRoot: File): AiModelDeleteOutcome {
         deleteOverride?.invoke(file)?.let { return it }
         val androidRuntime = isAndroidRuntime()
         val sdkInt = if (androidRuntime) Build.VERSION.SDK_INT else Int.MAX_VALUE
         if (inspectionBackendFor(androidRuntime, sdkInt) == AiModelInspectionBackend.ANDROID_OS) {
-            return AiModelOsSecureDelete.deleteRecursivelyIfExists(file)
+            return AiModelOsSecureDelete.deleteRecursivelyIfExists(file, trustedRoot)
         }
         return try {
-            AiModelNioFileOps.deleteRecursivelyIfExists(file)
+            AiModelNioFileOps.deleteRecursivelyIfExists(file, trustedRoot)
         } catch (e: LinkageError) {
-            if (androidRuntime) AiModelOsSecureDelete.deleteRecursivelyIfExists(file)
+            if (androidRuntime) AiModelOsSecureDelete.deleteRecursivelyIfExists(file, trustedRoot)
             else AiModelDeleteOutcome.Failed(e)
         } catch (e: UnsupportedOperationException) {
-            if (androidRuntime) AiModelOsSecureDelete.deleteRecursivelyIfExists(file)
+            if (androidRuntime) AiModelOsSecureDelete.deleteRecursivelyIfExists(file, trustedRoot)
             else AiModelDeleteOutcome.Failed(e)
         }
     }
@@ -293,6 +308,25 @@ internal fun aiModelAbsolutePathComponents(file: File): List<String> {
         }
     }
     return stack
+}
+
+/** Returns the components of [file] relative to [trustedRoot], or null when it would escape. */
+internal fun aiModelRelativePathComponents(
+    trustedRoot: File,
+    file: File
+): List<String>? {
+    val rootComponents = aiModelAbsolutePathComponents(trustedRoot)
+    val fileComponents = aiModelAbsolutePathComponents(file)
+    if (rootComponents.isEmpty() || fileComponents.size <= rootComponents.size) return null
+    if (fileComponents.subList(0, rootComponents.size) != rootComponents) return null
+    return fileComponents.subList(rootComponents.size, fileComponents.size)
+}
+
+/** Lexically normalized absolute path string built from validated components. */
+internal fun aiModelNormalizedPath(file: File): String {
+    val components = aiModelAbsolutePathComponents(file)
+    if (components.isEmpty()) return File.separator
+    return components.joinToString(File.separator, prefix = File.separator)
 }
 
 /** NIO-backed implementation kept in its own class so API 24/25 never loads it. */
@@ -358,8 +392,8 @@ internal object AiModelNioFileOps {
         }
     }
 
-    fun deleteIfExists(file: File): AiModelDeleteOutcome =
-        withAnchoredParent(file) { parent, name ->
+    fun deleteIfExists(file: File, trustedRoot: File): AiModelDeleteOutcome =
+        withAnchoredParent(trustedRoot, file) { parent, name ->
             when (val state = inspectEntry(parent, name)) {
                 AiModelPathState.Missing -> AiModelDeleteOutcome.Missing
                 is AiModelPathState.Failed -> AiModelDeleteOutcome.Failed(state.error)
@@ -372,21 +406,54 @@ internal object AiModelNioFileOps {
             }
         }
 
-    fun deleteRecursivelyIfExists(file: File): AiModelDeleteOutcome =
-        withAnchoredParent(file) { parent, name ->
+    fun deleteRecursivelyIfExists(file: File, trustedRoot: File): AiModelDeleteOutcome =
+        withAnchoredParent(trustedRoot, file) { parent, name ->
             deleteEntryRecursively(parent, name)
         }
 
     private fun withAnchoredParent(
+        trustedRoot: File,
         file: File,
         block: (SecureDirectoryStream<Path>, Path) -> AiModelDeleteOutcome
     ): AiModelDeleteOutcome {
-        val components = aiModelAbsolutePathComponents(file)
-        if (components.isEmpty()) {
+        val relative = aiModelRelativePathComponents(trustedRoot, file)
+            ?: return AiModelDeleteOutcome.Failed(
+                IOException("Target is outside the trusted deletion root")
+            )
+        val rootComponents = aiModelAbsolutePathComponents(trustedRoot)
+        if (rootComponents.isEmpty()) {
             return AiModelDeleteOutcome.Failed(IOException("Refusing to delete the filesystem root"))
         }
+        val rootPath = Paths.get(aiModelNormalizedPath(trustedRoot))
+        var currentPath = rootPath.root
+            ?: return AiModelDeleteOutcome.Failed(IOException("Trusted root has no filesystem root"))
+        var rootAttributes: BasicFileAttributes? = null
+        for (component in rootComponents) {
+            currentPath = currentPath.resolve(component)
+            val attributes = try {
+                Files.readAttributes(
+                    currentPath,
+                    BasicFileAttributes::class.java,
+                    LinkOption.NOFOLLOW_LINKS
+                )
+            } catch (e: NoSuchFileException) {
+                return AiModelDeleteOutcome.Missing
+            } catch (e: IOException) {
+                return AiModelDeleteOutcome.Failed(e)
+            } catch (e: SecurityException) {
+                return AiModelDeleteOutcome.Failed(e)
+            }
+            if (!attributes.isDirectory || attributes.isSymbolicLink) {
+                return AiModelDeleteOutcome.Failed(
+                    IOException("Trusted deletion root is not a real directory")
+                )
+            }
+            rootAttributes = attributes
+        }
         val rootStream = try {
-            Files.newDirectoryStream(Paths.get("/"))
+            Files.newDirectoryStream(rootPath)
+        } catch (e: NoSuchFileException) {
+            return AiModelDeleteOutcome.Missing
         } catch (e: IOException) {
             return AiModelDeleteOutcome.Failed(e)
         } catch (e: SecurityException) {
@@ -401,8 +468,25 @@ internal object AiModelNioFileOps {
         }
         var current: SecureDirectoryStream<Path> = rootSecure
         return try {
-            for (index in 0 until components.size - 1) {
-                val component = Paths.get(components[index])
+            val selfAttributes = current
+                .getFileAttributeView(BasicFileAttributeView::class.java)
+                ?.readAttributes()
+                ?: return AiModelDeleteOutcome.Failed(
+                    IOException("Could not read the trusted deletion root attributes")
+                )
+            if (!selfAttributes.isDirectory || selfAttributes.isSymbolicLink) {
+                return AiModelDeleteOutcome.Failed(
+                    IOException("Trusted deletion root changed during open")
+                )
+            }
+            val expectedKey = rootAttributes?.fileKey()
+            if (expectedKey != null && selfAttributes.fileKey() != expectedKey) {
+                return AiModelDeleteOutcome.Failed(
+                    IOException("Trusted deletion root changed during open")
+                )
+            }
+            for (index in 0 until relative.size - 1) {
+                val component = Paths.get(relative[index])
                 val next = try {
                     current.newDirectoryStream(component, LinkOption.NOFOLLOW_LINKS)
                 } catch (e: NoSuchFileException) {
@@ -415,7 +499,7 @@ internal object AiModelNioFileOps {
                 closeQuietly(current)
                 current = next
             }
-            val name = Paths.get(components.last())
+            val name = Paths.get(relative.last())
             return block(current, name)
         } catch (e: UnsupportedOperationException) {
             throw e
@@ -563,12 +647,12 @@ internal object AiModelNioFileOps {
 internal object AiModelOsSecureDelete {
     private const val PROC_SELF_FD = "/proc/self/fd"
 
-    fun deleteIfExists(file: File): AiModelDeleteOutcome {
-        val components = aiModelAbsolutePathComponents(file)
-        if (components.isEmpty()) {
-            return AiModelDeleteOutcome.Failed(IOException("Refusing to delete the filesystem root"))
-        }
-        return withAnchoredParent(components) { parentFd, name ->
+    fun deleteIfExists(file: File, trustedRoot: File): AiModelDeleteOutcome {
+        val relative = aiModelRelativePathComponents(trustedRoot, file)
+            ?: return AiModelDeleteOutcome.Failed(
+                IOException("Target is outside the trusted deletion root")
+            )
+        return withAnchoredParent(trustedRoot, relative) { parentFd, name ->
             when (val state = inspectAt(parentFd, name)) {
                 AiModelPathState.Missing -> AiModelDeleteOutcome.Missing
                 is AiModelPathState.Failed -> AiModelDeleteOutcome.Failed(state.error)
@@ -582,39 +666,68 @@ internal object AiModelOsSecureDelete {
         }
     }
 
-    fun deleteRecursivelyIfExists(file: File): AiModelDeleteOutcome {
-        val components = aiModelAbsolutePathComponents(file)
-        if (components.isEmpty()) {
-            return AiModelDeleteOutcome.Failed(IOException("Refusing to delete the filesystem root"))
-        }
-        return withAnchoredParent(components) { parentFd, name ->
+    fun deleteRecursivelyIfExists(file: File, trustedRoot: File): AiModelDeleteOutcome {
+        val relative = aiModelRelativePathComponents(trustedRoot, file)
+            ?: return AiModelDeleteOutcome.Failed(
+                IOException("Target is outside the trusted deletion root")
+            )
+        return withAnchoredParent(trustedRoot, relative) { parentFd, name ->
             deleteRecursivelyAt(parentFd, name)
         }
     }
 
     private fun withAnchoredParent(
-        components: List<String>,
+        trustedRoot: File,
+        relative: List<String>,
         block: (Int, String) -> AiModelDeleteOutcome
     ): AiModelDeleteOutcome {
+        val rootComponents = aiModelAbsolutePathComponents(trustedRoot)
+        if (rootComponents.isEmpty()) {
+            return AiModelDeleteOutcome.Failed(IOException("Refusing to delete the filesystem root"))
+        }
+        var prefix = ""
+        var expectedRootStat: StructStat? = null
+        for (component in rootComponents) {
+            prefix += "/$component"
+            val stat = try {
+                Os.lstat(prefix)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.ENOENT) {
+                    return AiModelDeleteOutcome.Missing
+                }
+                return AiModelDeleteOutcome.Failed(
+                    IOException("Could not inspect trusted deletion root", e)
+                )
+            } catch (e: SecurityException) {
+                return AiModelDeleteOutcome.Failed(e)
+            }
+            val format = stat.st_mode and OsConstants.S_IFMT
+            if (format != OsConstants.S_IFDIR) {
+                return AiModelDeleteOutcome.Failed(
+                    IOException("Trusted deletion root is not a real directory")
+                )
+            }
+            expectedRootStat = stat
+        }
         val rootFd = try {
-            openDirectory("/")
+            openDirectory(aiModelNormalizedPath(trustedRoot), expectedRootStat)
         } catch (e: ErrnoException) {
-            return AiModelDeleteOutcome.Failed(IOException("Could not open filesystem root", e))
+            if (e.errno == OsConstants.ENOENT) {
+                return AiModelDeleteOutcome.Missing
+            }
+            return AiModelDeleteOutcome.Failed(IOException("Could not open trusted deletion root", e))
         } catch (e: IOException) {
             return AiModelDeleteOutcome.Failed(e)
         }
         var current = rootFd
         try {
-            for (index in 0 until components.size - 1) {
-                val component = components[index]
+            for (index in 0 until relative.size - 1) {
+                val component = relative[index]
                 val next = try {
                     openDirectory(anchoredPath(current, component))
                 } catch (e: ErrnoException) {
                     if (e.errno == OsConstants.ENOENT) {
                         return AiModelDeleteOutcome.Missing
-                    }
-                    if (e.errno == OsConstants.ENOTDIR) {
-                        return AiModelDeleteOutcome.Failed(e)
                     }
                     return AiModelDeleteOutcome.Failed(e)
                 } catch (e: IOException) {
@@ -623,13 +736,13 @@ internal object AiModelOsSecureDelete {
                 closeFd(current)
                 current = next
             }
-            return block(current, components.last())
+            return block(current, relative.last())
         } finally {
             closeFd(current)
         }
     }
 
-    private fun openDirectory(path: String): Int {
+    private fun openDirectory(path: String, expected: StructStat? = null): Int {
         val flags = OsConstants.O_RDONLY or AI_MODEL_O_CLOEXEC or OsConstants.O_NOFOLLOW or
             OsConstants.O_NONBLOCK
         val raw = Os.open(path, flags, 0)
@@ -651,6 +764,11 @@ internal object AiModelOsSecureDelete {
             val format = stat.st_mode and OsConstants.S_IFMT
             if (format != OsConstants.S_IFDIR) {
                 throw IOException("Not a real directory: $path")
+            }
+            if (expected != null &&
+                (stat.st_dev != expected.st_dev || stat.st_ino != expected.st_ino)
+            ) {
+                throw IOException("Trusted deletion root changed during open")
             }
         } catch (e: Exception) {
             descriptor.close()

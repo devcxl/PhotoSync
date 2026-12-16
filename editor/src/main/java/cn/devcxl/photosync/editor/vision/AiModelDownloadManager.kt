@@ -591,7 +591,7 @@ class AiModelDownloadManager(
             Timber.e(e, "Failed to copy the selected ONNX file into the model directory")
             fail(AiModelFailureReason.STORAGE_FAILURE, e)
         } finally {
-            val cleanup = AiModelPathInspector.deleteIfExists(staging)
+            val cleanup = deleteModelFile(staging)
             if (!cleanup.succeeded) {
                 Timber.w("Could not delete the import staging file %s", staging.name)
             }
@@ -607,7 +607,7 @@ class AiModelDownloadManager(
      * @return `true` when the directory is gone afterwards.
      */
     fun delete(spec: AiModelSpec): Boolean = withModelFileLock(spec) {
-        AiModelPathInspector.deleteRecursivelyIfExists(modelDir(spec)).succeeded
+        deleteModelTree(modelDir(spec)).succeeded
     }
 
     private fun verifiedFileOnDisk(
@@ -651,7 +651,7 @@ class AiModelDownloadManager(
             }
             val canResume = resumeFrom in 1L until spec.byteSize
             if (resumeFrom > 0L && !canResume) {
-                val reset = AiModelPathInspector.deleteIfExists(staging)
+                val reset = deleteModelFile(staging)
                 if (!reset.succeeded) {
                     return TransferOutcome.Failed(AiModelFailureReason.STORAGE_FAILURE)
                 }
@@ -661,7 +661,7 @@ class AiModelDownloadManager(
             classifyHttpStatus(response.statusCode)?.let { return TransferOutcome.Failed(it) }
             val append = start > 0L && response.statusCode == HTTP_PARTIAL_CONTENT
             if (!append) {
-                val reset = AiModelPathInspector.deleteIfExists(staging)
+                val reset = deleteModelFile(staging)
                 if (!reset.succeeded) {
                     return TransferOutcome.Failed(AiModelFailureReason.STORAGE_FAILURE)
                 }
@@ -718,7 +718,7 @@ class AiModelDownloadManager(
                         return@withModelFileLock
                     }
                     if (sharedState.size <= 0L || sharedState.size >= spec.byteSize) {
-                        val deleted = AiModelPathInspector.deleteIfExists(shared)
+                        val deleted = deleteModelFile(shared)
                         if (!deleted.succeeded) {
                             Timber.w("Could not delete the invalid partial file %s", shared.name)
                         }
@@ -734,7 +734,7 @@ class AiModelDownloadManager(
                 }
                 is AiModelPathState.Present -> {
                     if (!stagingState.regularFile) return@withModelFileLock
-                    val deleted = AiModelPathInspector.deleteIfExists(staging)
+                    val deleted = deleteModelFile(staging)
                     if (!deleted.succeeded) {
                         Timber.w("Could not reset the new staging file %s", staging.name)
                         return@withModelFileLock
@@ -831,7 +831,7 @@ class AiModelDownloadManager(
     ): StageOutcome = withModelFileLock(spec) {
         fun stale(): Boolean = !isRunCurrent() || cancellation?.isCancelled == true
         fun discardStaging() {
-            val deleted = AiModelPathInspector.deleteIfExists(staging)
+            val deleted = deleteModelFile(staging)
             if (!deleted.succeeded) {
                 Timber.w("Could not delete the rejected staging file %s", staging.name)
             }
@@ -1068,12 +1068,12 @@ class AiModelDownloadManager(
                 return false
             }
             if (oldModelExisted && backupFile != null) {
-                if (!AiModelPathInspector.deleteIfExists(backupFile!!).succeeded) return false
+                if (!deleteModelFile(backupFile!!).succeeded) return false
             }
             if (backupTempFile != null) {
                 val tempState = AiModelPathInspector.inspect(backupTempFile!!)
                 if (tempState !is AiModelPathState.Missing) {
-                    if (!AiModelPathInspector.deleteIfExists(backupTempFile!!).succeeded) {
+                    if (!deleteModelFile(backupTempFile!!).succeeded) {
                         return false
                     }
                 }
@@ -1279,7 +1279,7 @@ class AiModelDownloadManager(
                 Timber.w(tempState.error, "Could not inspect backup temp file")
                 return false
             }
-            is AiModelPathState.Present -> if (!AiModelPathInspector.deleteIfExists(tempFile).succeeded) {
+            is AiModelPathState.Present -> if (!deleteModelFile(tempFile).succeeded) {
                 return false
             }
             AiModelPathState.Missing -> Unit
@@ -1360,7 +1360,7 @@ class AiModelDownloadManager(
         val tempState = AiModelPathInspector.inspect(tempFile)
         when (tempState) {
             is AiModelPathState.Failed -> return false
-            is AiModelPathState.Present -> if (!AiModelPathInspector.deleteIfExists(tempFile).succeeded) {
+            is AiModelPathState.Present -> if (!deleteModelFile(tempFile).succeeded) {
                 return false
             }
             AiModelPathState.Missing -> Unit
@@ -1411,14 +1411,16 @@ class AiModelDownloadManager(
         expectedSize: Long,
         expectedDigest: String?
     ): Boolean {
-        if (expectedSize < 0L || expectedDigest.isNullOrBlank()) return false
+        if (expectedSize < 0L || expectedDigest == null) return false
+        val normalizedExpected = normalizeSha256Digest(expectedDigest) ?: return false
         val state = AiModelPathInspector.inspect(file)
         if (state !is AiModelPathState.Present || state.symlink || !state.regularFile) {
             return false
         }
         if (state.size != expectedSize) return false
         return try {
-            AiModelTransferHelper.sha256Of(file).equals(expectedDigest, ignoreCase = true)
+            AiModelTransferHelper.sha256Of(file).lowercase(java.util.Locale.ROOT) ==
+                normalizedExpected
         } catch (e: IOException) {
             Timber.w(e, "Could not digest model file %s", file.name)
             false
@@ -1455,7 +1457,7 @@ class AiModelDownloadManager(
         }
         val stagingState = AiModelPathInspector.inspect(staging)
         if (stagingState is AiModelPathState.Present) {
-            if (!AiModelPathInspector.deleteIfExists(staging).succeeded) {
+            if (!deleteModelFile(staging).succeeded) {
                 Timber.w("Could not replace the rolled-back staging file %s", staging.name)
                 return
             }
@@ -1494,13 +1496,13 @@ class AiModelDownloadManager(
     ): Boolean {
         var success = true
         if (backupFile != null) {
-            val deleted = AiModelPathInspector.deleteIfExists(backupFile)
+            val deleted = deleteModelFile(backupFile)
             if (!deleted.succeeded) success = false
         }
         if (backupTempFile != null) {
             val tempState = AiModelPathInspector.inspect(backupTempFile)
             if (tempState !is AiModelPathState.Missing) {
-                val deleted = AiModelPathInspector.deleteIfExists(backupTempFile)
+                val deleted = deleteModelFile(backupTempFile)
                 if (!deleted.succeeded) success = false
             }
         }
@@ -1508,7 +1510,7 @@ class AiModelDownloadManager(
             val stagingFile = File(modelsRootDir, stagingFileName)
             val stagingState = AiModelPathInspector.inspect(stagingFile)
             if (stagingState !is AiModelPathState.Missing) {
-                val deleted = AiModelPathInspector.deleteIfExists(stagingFile)
+                val deleted = deleteModelFile(stagingFile)
                 if (!deleted.succeeded) success = false
             }
         }
@@ -1605,17 +1607,17 @@ class AiModelDownloadManager(
         if (stagingFile != null) {
             val stagingState = AiModelPathInspector.inspect(stagingFile)
             if (stagingState !is AiModelPathState.Missing) {
-                if (!AiModelPathInspector.deleteIfExists(stagingFile).succeeded) return false
+                if (!deleteModelFile(stagingFile).succeeded) return false
             }
         }
         if (backupTempFile != null) {
             val tempState = AiModelPathInspector.inspect(backupTempFile)
             if (tempState !is AiModelPathState.Missing) {
-                if (!AiModelPathInspector.deleteIfExists(backupTempFile).succeeded) return false
+                if (!deleteModelFile(backupTempFile).succeeded) return false
             }
         }
         if (state.oldModelExisted && backupFile != null) {
-            if (!AiModelPathInspector.deleteIfExists(backupFile).succeeded) return false
+            if (!deleteModelFile(backupFile).succeeded) return false
         }
         return probes.clearRecovery(spec)
     }
@@ -1648,25 +1650,13 @@ class AiModelDownloadManager(
         }
         var modelRestored = true
         if (state.oldModelExisted) {
-            val trustedIntegrity = state.oldModelSize >= 0L &&
-                !state.oldModelDigest.isNullOrBlank()
+            val trustedIntegrity = legacyRound8.not() &&
+                state.oldModelSize >= 0L &&
+                normalizeSha256Digest(state.oldModelDigest ?: "") != null
             if (!trustedIntegrity) {
                 // Old journals carry no independent size/digest evidence for the original model.
-                // Never validate a backup with its own digest or overwrite an existing original.
-                val phaseBeforePromotion = state.phase == AiModelRecoveryPhase.PREPARED ||
-                    state.phase == AiModelRecoveryPhase.PREPARING_BACKUP ||
-                    state.phase == AiModelRecoveryPhase.BACKUP_READY
-                val finalState = AiModelPathInspector.inspect(finalFile)
-                val originalPreserved = finalState is AiModelPathState.Present &&
-                    finalState.regularFile && !finalState.symlink && finalState.size > 0L
-                if (phaseBeforePromotion && originalPreserved) {
-                    return preserveLegacyOriginalAndQuarantine(
-                        spec = spec,
-                        stagingFile = stagingFile,
-                        backupFile = backupFile,
-                        backupTempFile = backupTempFile
-                    )
-                }
+                // Never validate a backup with its own digest, delete the only backup, overwrite
+                // an existing original, or report recovery success.
                 Timber.w(
                     "Legacy journal of %s has no trusted backup integrity evidence; quarantining",
                     spec.id
@@ -1709,53 +1699,19 @@ class AiModelDownloadManager(
         if (stagingFile != null) {
             val stagingState = AiModelPathInspector.inspect(stagingFile)
             if (stagingState !is AiModelPathState.Missing) {
-                if (!AiModelPathInspector.deleteIfExists(stagingFile).succeeded) return false
+                if (!deleteModelFile(stagingFile).succeeded) return false
             }
         }
         if (backupTempFile != null) {
             val tempState = AiModelPathInspector.inspect(backupTempFile)
             if (tempState !is AiModelPathState.Missing) {
-                if (!AiModelPathInspector.deleteIfExists(backupTempFile).succeeded) return false
+                if (!deleteModelFile(backupTempFile).succeeded) return false
             }
         }
         if (state.oldModelExisted && backupFile != null) {
-            if (!AiModelPathInspector.deleteIfExists(backupFile).succeeded) return false
+            if (!deleteModelFile(backupFile).succeeded) return false
         }
         return probes.clearRecovery(spec)
-    }
-
-    private fun preserveLegacyOriginalAndQuarantine(
-        spec: AiModelSpec,
-        stagingFile: File?,
-        backupFile: File?,
-        backupTempFile: File?
-    ): Boolean? {
-        if (stagingFile != null) {
-            val stagingState = AiModelPathInspector.inspect(stagingFile)
-            if (stagingState !is AiModelPathState.Missing &&
-                !AiModelPathInspector.deleteIfExists(stagingFile).succeeded
-            ) {
-                return false
-            }
-        }
-        if (backupTempFile != null) {
-            val tempState = AiModelPathInspector.inspect(backupTempFile)
-            if (tempState !is AiModelPathState.Missing &&
-                !AiModelPathInspector.deleteIfExists(backupTempFile).succeeded
-            ) {
-                return false
-            }
-        }
-        if (backupFile != null) {
-            val backupState = AiModelPathInspector.inspect(backupFile)
-            if (backupState !is AiModelPathState.Missing &&
-                !AiModelPathInspector.deleteIfExists(backupFile).succeeded
-            ) {
-                return false
-            }
-        }
-        if (!probes.quarantineRecovery(spec)) return false
-        return true
     }
 
     private fun quarantineLegacyRecoveryAndReport(spec: AiModelSpec): Boolean? {
@@ -1765,8 +1721,14 @@ class AiModelDownloadManager(
         return false
     }
 
+    private fun deleteModelFile(file: File): AiModelDeleteOutcome =
+        AiModelPathInspector.deleteIfExists(file, modelsRootDir)
+
+    private fun deleteModelTree(file: File): AiModelDeleteOutcome =
+        AiModelPathInspector.deleteRecursivelyIfExists(file, modelsRootDir)
+
     private fun deleteFinalFile(finalFile: File): Boolean {
-        val outcome = AiModelPathInspector.deleteIfExists(finalFile)
+        val outcome = deleteModelFile(finalFile)
         if (!outcome.succeeded) {
             Timber.w("Could not remove the failed model file %s", finalFile.name)
         }
@@ -1826,7 +1788,7 @@ class AiModelDownloadManager(
         val targetState = AiModelPathInspector.inspect(target)
         if (targetState is AiModelPathState.Failed) {
             Timber.w(targetState.error, "Could not inspect the shared partial file")
-            AiModelPathInspector.deleteIfExists(staging)
+            deleteModelFile(staging)
             return
         }
         val length = presentStaging.size
@@ -1842,7 +1804,7 @@ class AiModelDownloadManager(
             currentRun && length in 1L until spec.byteSize
         }
         if (!allowed || length <= 0L) {
-            val cleanup = AiModelPathInspector.deleteIfExists(staging)
+            val cleanup = deleteModelFile(staging)
             if (!cleanup.succeeded) {
                 Timber.w("Could not discard the staging file %s", staging.name)
             }
@@ -1854,10 +1816,10 @@ class AiModelDownloadManager(
             return
         }
         if (targetState is AiModelPathState.Present) {
-            val deleted = AiModelPathInspector.deleteIfExists(target)
+            val deleted = deleteModelFile(target)
             if (!deleted.succeeded) {
                 Timber.w("Could not replace the partial file %s", target.name)
-                AiModelPathInspector.deleteIfExists(staging)
+                deleteModelFile(staging)
                 return
             }
         }
@@ -1880,7 +1842,7 @@ class AiModelDownloadManager(
         modelDir(spec).listFiles()?.forEach { file ->
             if (file.name in keepNames) return@forEach
             if (file.name.startsWith(RECOVERY_QUARANTINE_PREFIX)) return@forEach
-            val deleted = AiModelPathInspector.deleteRecursivelyIfExists(file)
+            val deleted = deleteModelTree(file)
             if (!deleted.succeeded) {
                 Timber.w("Failed to delete a stale model file in %s", spec.id)
                 success = false

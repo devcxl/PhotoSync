@@ -55,7 +55,7 @@ class AiModelProbeStoreJournalTest {
 
         assertTrue(state != null)
         assertEquals(0, state!!.version)
-        assertEquals(AiModelRecoveryPhase.PREPARED, state.phase)
+        assertEquals(AiModelRecoveryPhase.LEGACY_UNVERIFIED, state.phase)
         assertEquals(spec.fileName, state.finalFileName)
         assertTrue(state.oldModelExisted)
         assertEquals(AiModelRecoveryAction.RESTORE_BACKUP, state.action)
@@ -174,7 +174,7 @@ class AiModelProbeStoreJournalTest {
         )
         val state = store.readRecovery(spec).getOrThrow()
         assertEquals(0, state!!.version)
-        assertEquals(AiModelRecoveryPhase.PREPARED, state.phase)
+        assertEquals(AiModelRecoveryPhase.LEGACY_UNVERIFIED, state.phase)
         assertFalse(state.oldModelExisted)
         assertEquals(AiModelRecoveryAction.REMOVE_FINAL, state.action)
     }
@@ -191,7 +191,7 @@ class AiModelProbeStoreJournalTest {
                 "backupName" to "model_v2.onnx.bak-trusted",
                 "oldModelExisted" to "true",
                 "oldModelSize" to "4",
-                "oldModelDigest" to "abcd",
+                "oldModelDigest" to "0123456789ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef",
                 "action" to "RESTORE_BACKUP",
                 "probeExisted" to "false"
             )
@@ -199,7 +199,7 @@ class AiModelProbeStoreJournalTest {
         val state = store.readRecovery(spec).getOrThrow()
         assertEquals(AiModelRecoveryPhase.PROMOTED, state?.phase)
         assertEquals(4L, state?.oldModelSize)
-        assertEquals("abcd", state?.oldModelDigest)
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", state?.oldModelDigest)
         assertTrue(state?.stagingFileName == null)
         assertTrue(state?.backupTempFileName == null)
     }
@@ -328,6 +328,74 @@ class AiModelProbeStoreJournalTest {
         assertEquals(AiModelRecoveryPhase.COMMITTED, parsed?.phase)
     }
 
+    @Test
+    fun shouldRejectTruncatedNonHexOrTooLongSha256Digests() {
+        val store = AiModelProbeStore(root)
+        val valid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val invalidDigests = listOf(
+            "abcd",
+            valid.dropLast(1),
+            valid + "0",
+            valid.dropLast(1) + "g",
+            " $valid",
+            valid + " "
+        )
+        for (digest in invalidDigests) {
+            writeProperties(
+                store.recoveryFile(spec),
+                mapOf(
+                    "version" to "2",
+                    "phase" to "PROMOTED",
+                    "finalName" to spec.fileName,
+                    "backupName" to "model_v2.onnx.bak-trusted",
+                    "oldModelExisted" to "true",
+                    "oldModelSize" to "4",
+                    "oldModelDigest" to digest,
+                    "action" to "RESTORE_BACKUP",
+                    "probeExisted" to "false"
+                )
+            )
+            assertTrue("must reject digest '$digest'", store.readRecovery(spec).isFailure)
+        }
+        assertFalse(store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED).copy(
+            oldModelDigest = "abcd"
+        )))
+        assertFalse(store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED).copy(
+            oldModelDigest = valid.dropLast(1) + "z"
+        )))
+    }
+
+    @Test
+    fun shouldRejectConflictingEquivalentOrNestedTransactionPaths() {
+        val store = AiModelProbeStore(root)
+        val base = mapOf(
+            "version" to "2",
+            "phase" to "PROMOTED",
+            "finalName" to spec.fileName,
+            "stagingName" to ".download-path-test.part",
+            "backupName" to "model_v2.onnx.bak-path",
+            "oldModelExisted" to "true",
+            "oldModelSize" to "4",
+            "oldModelDigest" to "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "action" to "RESTORE_BACKUP",
+            "probeExisted" to "false"
+        )
+        val conflicts = listOf(
+            base + ("backupTempName" to "model_v2.onnx.bak-path"),
+            base + ("backupTempName" to "model_v2.onnx.BAK-PATH"),
+            base + ("backupTempName" to "model_v2.onnx.bak-path/child"),
+            base + ("backupTempName" to "model_v2.onnx.bak-path/."),
+            base + ("backupTempName" to "./model_v2.onnx.bak-path"),
+            base + ("backupTempName" to "model_v2.onnx.bak-path.tmp") +
+                ("backupName" to "model_v2.onnx.bak-path.tmp"),
+            base + ("backupName" to "model_v2.onnx.bak-path/child")
+        )
+        for (entries in conflicts) {
+            writeProperties(store.recoveryFile(spec), entries)
+            assertTrue("must reject conflicting paths $entries", store.readRecovery(spec).isFailure)
+        }
+    }
+
     private fun validState(phase: AiModelRecoveryPhase): AiModelRecoveryState =
         AiModelRecoveryState(
             phase = phase,
@@ -343,7 +411,7 @@ class AiModelProbeStoreJournalTest {
             probeSnapshot = AiModelProbeSnapshot(existed = false, bytes = null),
             version = 2,
             oldModelSize = 4L,
-            oldModelDigest = "abcd",
+            oldModelDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             backupTempFileName = "model_v2.onnx.bak-test.tmp"
         )
 

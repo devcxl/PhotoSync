@@ -4,6 +4,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.text.Normalizer
+import java.util.Locale
 import java.util.Properties
 import java.util.UUID
 
@@ -77,7 +79,8 @@ internal enum class AiModelRecoveryPhase {
     PROBE_WRITTEN,
     COMMITTING,
     COMMITTED,
-    ROLLBACK_INTENT
+    ROLLBACK_INTENT,
+    LEGACY_UNVERIFIED
 }
 
 /**
@@ -129,6 +132,13 @@ internal data class AiModelRecoveryState(
     companion object {
         internal const val CURRENT_RECOVERY_VERSION = 2
     }
+}
+
+/** Strict SHA-256 normalization: exactly 64 hex characters, uppercase folded to lowercase. */
+internal fun normalizeSha256Digest(raw: String): String? {
+    if (raw.length != 64) return null
+    if (raw.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+    return raw.lowercase(Locale.ROOT)
 }
 
 /**
@@ -278,7 +288,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                         Timber.w("Probe journal path of %s is not a regular file", spec.id)
                         false
                     } else {
-                        val outcome = AiModelPathInspector.deleteIfExists(target)
+                        val outcome = AiModelPathInspector.deleteIfExists(target, modelsRootDir)
                         if (!outcome.succeeded) {
                             Timber.w("Could not remove the rolled-back probe journal of %s", spec.id)
                         }
@@ -325,7 +335,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             }
             is AiModelPathState.Present -> {
                 if (!state.regularFile) return false
-                val outcome = AiModelPathInspector.deleteIfExists(target)
+                val outcome = AiModelPathInspector.deleteIfExists(target, modelsRootDir)
                 if (!outcome.succeeded) {
                     Timber.w("Could not clear the probe journal of %s", spec.id)
                 }
@@ -350,6 +360,11 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         spec: AiModelSpec,
         state: AiModelRecoveryState
     ): AiModelJournalWriteOutcome {
+        val normalizedDigest = state.oldModelDigest?.let { normalizeSha256Digest(it) }
+        if (state.oldModelDigest != null && normalizedDigest == null) {
+            Timber.w("Refusing to write a non-SHA-256 recovery digest for %s", spec.id)
+            return AiModelJournalWriteOutcome.NOT_REPLACED
+        }
         val directory = File(modelsRootDir, spec.id)
         if (!directory.isDirectory && !directory.mkdirs()) {
             Timber.w("Could not create the recovery directory of %s", spec.id)
@@ -363,7 +378,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             state.backupFileName?.let { setProperty(KEY_BACKUP_NAME, it) }
             setProperty(KEY_OLD_MODEL_EXISTED, state.oldModelExisted.toString())
             setProperty(KEY_OLD_MODEL_SIZE, state.oldModelSize.toString())
-            state.oldModelDigest?.let { setProperty(KEY_OLD_MODEL_DIGEST, it) }
+            normalizedDigest?.let { setProperty(KEY_OLD_MODEL_DIGEST, it) }
             state.backupTempFileName?.let { setProperty(KEY_BACKUP_TEMP_NAME, it) }
             setProperty(KEY_ACTION, state.action.name)
             setProperty(KEY_PROBE_EXISTED, state.probeSnapshot.existed.toString())
@@ -451,6 +466,11 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             ?: return Result.failure(
                 IOException("Recovery marker of ${spec.id} has no valid phase")
             )
+        if (phase == AiModelRecoveryPhase.LEGACY_UNVERIFIED) {
+            return Result.failure(
+                IOException("Recovery marker of ${spec.id} has an unsupported phase")
+            )
+        }
         val finalName = properties.getProperty(KEY_FINAL_NAME)
             ?: return Result.failure(
                 IOException("Recovery marker of ${spec.id} has no final path")
@@ -539,18 +559,27 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             }
             parsed
         }
-        val digest = properties.getProperty(KEY_OLD_MODEL_DIGEST)
-        if (oldModelExisted) {
-            if (digest.isNullOrBlank() || digest.any { it !in HEX_CHARS }) {
+        val digestRaw = properties.getProperty(KEY_OLD_MODEL_DIGEST)
+        val normalizedDigest = if (digestRaw == null) {
+            if (oldModelExisted) {
                 return Result.failure(
-                    IOException("Recovery marker of ${spec.id} has no valid old model digest")
+                    IOException("Recovery marker of ${spec.id} has no old model digest")
                 )
             }
-        } else if (digest != null && (digest.isBlank() || digest.any { it !in HEX_CHARS })) {
-            return Result.failure(
-                IOException("Recovery marker of ${spec.id} has an invalid old model digest")
-            )
+            null
+        } else {
+            normalizeSha256Digest(digestRaw)
+                ?: return Result.failure(
+                    IOException("Recovery marker of ${spec.id} has an invalid old model digest")
+                )
         }
+        validateTransactionPaths(
+            spec = spec,
+            finalName = finalName,
+            stagingName = stagingName,
+            backupName = backupName,
+            backupTempName = backupTempName
+        )?.let { return Result.failure(it) }
         return Result.success(
             AiModelRecoveryState(
                 phase = phase,
@@ -562,7 +591,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                 probeSnapshot = AiModelProbeSnapshot(probeExisted, probeBytes),
                 version = version,
                 oldModelSize = oldModelSize,
-                oldModelDigest = digest,
+                oldModelDigest = normalizedDigest,
                 backupTempFileName = backupTempName
             )
         )
@@ -652,9 +681,16 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                 IOException("Legacy v0 journal of ${spec.id} has an unexpected backup path")
             )
         }
+        validateTransactionPaths(
+            spec = spec,
+            finalName = spec.fileName,
+            stagingName = null,
+            backupName = backupName,
+            backupTempName = null
+        )?.let { return Result.failure(it) }
         return Result.success(
             AiModelRecoveryState(
-                phase = AiModelRecoveryPhase.PREPARED,
+                phase = AiModelRecoveryPhase.LEGACY_UNVERIFIED,
                 finalFileName = spec.fileName,
                 stagingFileName = null,
                 backupFileName = backupName,
@@ -700,7 +736,10 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             ?: return Result.failure(
                 IOException("Legacy v1 journal of ${spec.id} has no valid phase")
             )
-        if (phase == AiModelRecoveryPhase.ROLLBACK_INTENT || phase == AiModelRecoveryPhase.COMMITTED) {
+        if (phase == AiModelRecoveryPhase.ROLLBACK_INTENT ||
+            phase == AiModelRecoveryPhase.COMMITTED ||
+            phase == AiModelRecoveryPhase.LEGACY_UNVERIFIED
+        ) {
             return Result.failure(
                 IOException("Legacy v1 journal of ${spec.id} has an unsupported phase")
             )
@@ -776,7 +815,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                 ?: return Result.failure(
                     IOException("Legacy v1 journal of ${spec.id} has an invalid old model size")
                 )
-            oldModelDigest = digestRaw.takeIf { it.isNotBlank() && it.all { c -> c in HEX_CHARS } }
+            oldModelDigest = normalizeSha256Digest(digestRaw)
                 ?: return Result.failure(
                     IOException("Legacy v1 journal of ${spec.id} has an invalid old model digest")
                 )
@@ -784,6 +823,13 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             oldModelSize = -1L
             oldModelDigest = null
         }
+        validateTransactionPaths(
+            spec = spec,
+            finalName = finalName,
+            stagingName = stagingName,
+            backupName = backupName,
+            backupTempName = null
+        )?.let { return Result.failure(it) }
         return Result.success(
             AiModelRecoveryState(
                 phase = phase,
@@ -850,6 +896,47 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         return null
     }
 
+    private fun validateTransactionPaths(
+        spec: AiModelSpec,
+        finalName: String,
+        stagingName: String?,
+        backupName: String?,
+        backupTempName: String?
+    ): IOException? {
+        val entries = buildList {
+            add("final" to finalName)
+            stagingName?.let { add("staging" to it) }
+            backupName?.let { add("backup" to it) }
+            backupTempName?.let { add("backupTemp" to it) }
+            add("journal" to RECOVERY_FILE_NAME)
+            add("probe" to PROBE_FILE_NAME)
+        }
+        val seen = HashMap<String, String>()
+        for ((label, name) in entries) {
+            if (!isSimpleEntryName(name)) {
+                return IOException(
+                    "Recovery journal of ${spec.id} has an invalid $label path"
+                )
+            }
+            val key = normalizePathKey(name)
+            val previous = seen.put(key, label)
+            if (previous != null) {
+                return IOException(
+                    "Recovery journal of ${spec.id} has conflicting $previous/$label paths"
+                )
+            }
+        }
+        if (stagingName != null &&
+            normalizePathKey(stagingName) == normalizePathKey(spec.id)
+        ) {
+            return IOException("Recovery journal of ${spec.id} has a conflicting staging path")
+        }
+        return null
+    }
+
+    private fun normalizePathKey(name: String): String =
+        Normalizer.normalize(name, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+
     private fun isSimpleEntryName(name: String): Boolean =
         name.isNotBlank() &&
             name != "." &&
@@ -869,7 +956,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             }
             is AiModelPathState.Present -> {
                 if (!state.regularFile) return false
-                val outcome = AiModelPathInspector.deleteIfExists(target)
+                val outcome = AiModelPathInspector.deleteIfExists(target, modelsRootDir)
                 if (!outcome.succeeded) {
                     Timber.w("Could not clear the recovery marker of %s", spec.id)
                 }

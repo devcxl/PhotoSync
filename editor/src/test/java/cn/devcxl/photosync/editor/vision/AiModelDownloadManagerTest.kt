@@ -6,6 +6,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
@@ -2921,7 +2922,7 @@ class AiModelDownloadManagerTest {
     }
 
     @Test
-    fun shouldPreserveOriginalAndQuarantine_whenLegacyBackupPhaseHasUntrustedBackup() {
+    fun shouldPreserveOriginalAndBackupAndQuarantine_whenLegacyBackupHasNoTrustedEvidence() {
         val original = ByteArray(payload.size) { 7 }
         val truncated = original.copyOf(original.size / 3)
         val spec = spec(listOf(primary))
@@ -2936,11 +2937,96 @@ class AiModelDownloadManagerTest {
                 "oldModelExisted=true\naction=RESTORE_BACKUP\nprobeExisted=false\n"
         )
 
-        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.retryPendingRecovery(spec))
         assertFalse(manager.hasPendingRecovery(spec))
         assertTrue(manager.modelFile(spec).readBytes().contentEquals(original))
+        assertTrue(backup.readBytes().contentEquals(truncated))
+        assertTrue(staging.isFile)
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+        assertTrue(manager.retryPendingRecovery(spec))
+    }
+
+    @Test
+    fun shouldPreserveBackupAndOriginalAndFailForV0RollbackWithTruncatedBackup() {
+        val original = ByteArray(payload.size) { 7 }
+        val truncated = original.copyOf(original.size / 2)
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        manager.modelFile(spec).writeBytes(original)
+        val backup = File(modelDir, "${spec.fileName}.bak-legacy").apply { writeBytes(truncated) }
+        File(modelDir, ".recovery.properties").writeText(
+            "removeFinal=false\nbackupName=${backup.name}\nprobeExisted=false\n"
+        )
+
+        assertFalse(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(original))
+        assertTrue(backup.readBytes().contentEquals(truncated))
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+
+        val next = runBlocking { manager.download(spec, forceRedownload = true) }
+        assertTrue(next.isSuccess)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
         assertFalse(backup.exists())
-        assertFalse(staging.exists())
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+    }
+
+    @Test
+    fun shouldPreserveOnlyBackupAndFail_whenV0RollbackHasNoOriginal() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        val backup = File(modelDir, "${spec.fileName}.bak-legacy").apply { writeBytes(oldBytes) }
+        File(modelDir, ".recovery.properties").writeText(
+            "removeFinal=false\nbackupName=${backup.name}\nprobeExisted=false\n"
+        )
+
+        assertFalse(manager.retryPendingRecovery(spec))
+        assertFalse(manager.modelFile(spec).exists())
+        assertTrue(backup.readBytes().contentEquals(oldBytes))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+        assertTrue(manager.retryPendingRecovery(spec))
+    }
+
+    @Test
+    fun shouldQuarantineConflictingTransactionPathsWithoutDeletingBackupOrModel() {
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        manager.modelFile(spec).writeBytes(payload)
+        val probeFile = File(modelDir, ".probe.properties").apply {
+            writeBytes("outcome=SUCCEEDED\nprobedAt=55\n".toByteArray())
+        }
+        val originalProbe = probeFile.readBytes()
+        val backup = File(modelDir, "${spec.fileName}.bak-conflict").apply {
+            writeBytes(ByteArray(payload.size) { 9 })
+        }
+        val digest = "0123456789abcdef".repeat(4)
+        File(modelDir, ".recovery.properties").writeText(
+            "version=2\nphase=PROMOTED\nfinalName=${spec.fileName}\n" +
+                "stagingName=.download-conflict.part\nbackupName=${backup.name}\n" +
+                "backupTempName=${backup.name}\noldModelExisted=true\n" +
+                "oldModelSize=${payload.size}\noldModelDigest=$digest\n" +
+                "action=RESTORE_BACKUP\nprobeExisted=false\n"
+        )
+
+        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertTrue(probeFile.readBytes().contentEquals(originalProbe))
+        assertTrue(backup.isFile)
         assertTrue(
             modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
         )
@@ -3369,6 +3455,38 @@ class AiModelDownloadManagerTest {
         assertTrue(restarted.modelFile(spec).readBytes().contentEquals(payload))
         assertEquals(AiModelProbeOutcome.SUCCEEDED, restarted.lastProbeResult(spec).outcome)
         assertTrue(restarted.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+    }
+
+    @Test
+    fun shouldDeleteModel_whenAncestorOfModelsRootIsSearchOnly() {
+        val privateParent = File(tempDir, "private-parent").apply { mkdirs() }
+        val modelsRoot = File(privateParent, "models").apply { mkdirs() }
+        val spec = spec(listOf(primary))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = modelsRoot,
+            http = FakeHttpSource(emptyMap()),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(payload)
+        }
+        File(manager.modelDir(spec), ".probe.properties").writeBytes(
+            "outcome=SUCCEEDED\nprobedAt=66\n".toByteArray()
+        )
+        Files.setPosixFilePermissions(
+            privateParent.toPath(),
+            PosixFilePermissions.fromString("--x------")
+        )
+        try {
+            assertTrue(manager.delete(spec))
+            assertFalse(manager.modelDir(spec).exists())
+        } finally {
+            Files.setPosixFilePermissions(
+                privateParent.toPath(),
+                PosixFilePermissions.fromString("rwx------")
+            )
+        }
     }
 
     private class RecordingBarHost : AiInferenceBarController.Host {
