@@ -114,4 +114,22 @@ class AiInferenceBarControllerTest {
         assertFalse(controller.isVisible)
         assertFalse(host.barVisible)
     }
+
+    @Test
+    fun shouldDismissOnlyWhenTheRunTokenIsStillCurrent() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        val skyToken = controller.show("sky segmentation", initialProgress = 20)
+
+        controller.show("RAW denoise", initialProgress = 40)
+        assertFalse(controller.dismissIfCurrent(skyToken))
+        assertTrue(controller.isVisible)
+        assertTrue(host.barVisible)
+        assertEquals("RAW denoise", host.labelText.toString())
+        assertEquals(40, host.progressValue)
+
+        assertTrue(controller.dismissIfCurrent(controller.show("sky segmentation")))
+        assertFalse(controller.isVisible)
+        assertFalse(host.barVisible)
+    }
 }

@@ -471,7 +471,14 @@ internal class EditorPanelController(
                 confirmDeletePresetId = state.presetConfirmState
             )
         )
-        skyPanels.restoreDeleteConfirmation(state.skyConfirmState)
+        val currentSkySignature = skyPanels.selectionSignatureOf(undoController.currentGraph.sky)
+        val restoredSkyConfirm = if (state.skySelection == currentSkySignature) {
+            state.skyConfirmState
+        } else {
+            null
+        }
+        val restoredSkySignature = if (restoredSkyConfirm != null) state.skySelection else null
+        skyPanels.restoreDeleteConfirmation(restoredSkyConfirm, restoredSkySignature)
     }
 
     private fun notifyModifiedStates(graph: EditGraph) {

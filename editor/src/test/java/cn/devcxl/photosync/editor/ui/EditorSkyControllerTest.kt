@@ -1,5 +1,8 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -43,6 +46,7 @@ import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
+import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.vision.SkyMask
 import cn.devcxl.photosync.editor.vision.SkySegmentation
@@ -243,19 +247,189 @@ class EditorSkyControllerTest {
         assertEquals(2, committed.size)
     }
 
+    @Test
+    fun shouldDiscardLateImportAndCleanupRecreatedAsset_whenDeletingDuplicateSkyMidImport() {
+        val jpeg = importableJpegBytes(64, 64)
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val quality = EditorSettings(application).previewCacheJpegQuality
+        val seeded = checkNotNull(
+            SkyImportPipeline.import(ByteArrayInputStream(jpeg), store, quality)
+        )
+        val customSky = SkyOps(
+            assetType = SkyAssetType.CUSTOM,
+            assetIdOrRelPath = seeded.relativePath,
+            assetSha256 = seeded.sha256
+        )
+        val undo = EditorUndoController()
+        val committed = mutableListOf<EditGraph>()
+        var uiRefreshes = 0
+        val controller = controller(
+            undo = undo,
+            segmenter = FixedSkySegmenter(maskOf(0.5f)),
+            sourceProvider = { tinySource() },
+            onGraphCommitted = { graph, _ -> committed += graph },
+            onUiRefresh = { uiRefreshes++ }
+        )
+        // Seed a committed custom-sky mask so the old quick path could reuse lastMaskRef after
+        // deleting the asset and resurrect it from a stale import callback.
+        controller.select(customSky)
+        joinScope()
+        assertEquals(SkyAssetType.CUSTOM, undo.currentGraph.sky.assetType)
+        assertTrue(undo.currentGraph.sky.maskRef.isNotBlank())
+
+        val importStarted = CountDownLatch(1)
+        val importRelease = CountDownLatch(1)
+        val gatedInput = GatedInputStream(jpeg, importStarted, importRelease)
+        controller.importSky(gatedInput)
+        assertTrue("import IO should start", importStarted.await(5, TimeUnit.SECONDS))
+        val committedAfterSeed = committed.size
+        val refreshesBeforeDelete = uiRefreshes
+
+        controller.requestDeleteCustom(seeded.sha256)
+        assertFalse(store.contains(seeded.sha256))
+        assertEquals(SkyOps(), undo.currentGraph.sky)
+        val committedAfterDelete = committed.size
+        val refreshesAfterDelete = uiRefreshes
+        assertEquals(committedAfterSeed + 1, committedAfterDelete)
+        assertEquals(refreshesBeforeDelete + 1, refreshesAfterDelete)
+
+        importRelease.countDown()
+        joinScope()
+
+        assertFalse("stale import must not recreate the deleted asset", store.contains(seeded.sha256))
+        assertEquals("stale import must not write the deleted sky back", SkyOps(), undo.currentGraph.sky)
+        assertEquals("stale import must not add a graph commit", committedAfterDelete, committed.size)
+        assertEquals("stale import must not refresh UI", refreshesAfterDelete, uiRefreshes)
+        assertTrue("stale import must not show feedback", feedback.messages.isEmpty())
+        assertTrue(controller.assets().none { it.sha256 == seeded.sha256 })
+
+        // A fresh import after the deletion still completes and selects normally.
+        controller.importSky(ByteArrayInputStream(jpeg))
+        joinScope()
+        val imported = controller.assets().singleOrNull()
+        assertTrue("fresh import must be stored", imported != null && store.contains(imported.sha256))
+        assertEquals(SkyAssetType.CUSTOM, undo.currentGraph.sky.assetType)
+        assertEquals(imported!!.sha256, undo.currentGraph.sky.assetSha256)
+        assertTrue(feedback.messages.contains(application.getString(R.string.editor_sky_imported)))
+        assertTrue(committed.size > committedAfterDelete)
+    }
+
+    @Test
+    fun shouldNotDismissNewerAiProgress_whenDeletingSkyDuringSegmentation() {
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val asset = checkNotNull(store.importJpeg(jpegOf(64, 64), 64, 64))
+        val undo = EditorUndoController(
+            EditGraph(
+                sky = SkyOps(
+                    assetType = SkyAssetType.CUSTOM,
+                    assetIdOrRelPath = asset.relativePath,
+                    assetSha256 = asset.sha256
+                )
+            )
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val barHost = RecordingBarHost()
+        val bar = AiInferenceBarController(barHost) { }
+        val controller = controller(
+            undo = undo,
+            segmenter = GatedSkySegmenter(maskOf(0.5f), started, release),
+            sourceProvider = { tinySource() },
+            inferenceBar = bar
+        )
+
+        controller.select(
+            SkyOps(
+                assetType = SkyAssetType.CUSTOM,
+                assetIdOrRelPath = asset.relativePath,
+                assetSha256 = asset.sha256
+            )
+        )
+        assertTrue("segmentation should start", started.await(5, TimeUnit.SECONDS))
+        assertTrue(bar.isVisible)
+        assertEquals(application.getString(R.string.editor_sky_segmentation_label), barHost.label)
+
+        // Another AI task takes over the shared progress bar while sky segmentation is in flight.
+        bar.show("RAW denoise", initialProgress = 35)
+        assertEquals("RAW denoise", barHost.label)
+        assertEquals(35, barHost.progressValue)
+
+        controller.requestDeleteCustom(asset.sha256)
+
+        assertTrue("newer AI task progress must stay visible", bar.isVisible)
+        assertTrue(barHost.barVisible)
+        assertEquals("RAW denoise", barHost.label)
+        assertEquals(35, barHost.progressValue)
+
+        release.countDown()
+        joinScope()
+
+        assertFalse(store.contains(asset.sha256))
+        assertEquals(SkyOps(), undo.currentGraph.sky)
+        assertTrue(bar.isVisible)
+        assertEquals("RAW denoise", barHost.label)
+        assertEquals(35, barHost.progressValue)
+    }
+
+    @Test
+    fun shouldDismissOwnedSkyProgress_whenDeletingSkyDuringSegmentation() {
+        val store = SkyCustomAssetStore(temporaryFolder.root)
+        val asset = checkNotNull(store.importJpeg(jpegOf(64, 64), 64, 64))
+        val undo = EditorUndoController(
+            EditGraph(
+                sky = SkyOps(
+                    assetType = SkyAssetType.CUSTOM,
+                    assetIdOrRelPath = asset.relativePath,
+                    assetSha256 = asset.sha256
+                )
+            )
+        )
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val barHost = RecordingBarHost()
+        val bar = AiInferenceBarController(barHost) { }
+        val controller = controller(
+            undo = undo,
+            segmenter = GatedSkySegmenter(maskOf(0.5f), started, release),
+            sourceProvider = { tinySource() },
+            inferenceBar = bar
+        )
+
+        controller.select(
+            SkyOps(
+                assetType = SkyAssetType.CUSTOM,
+                assetIdOrRelPath = asset.relativePath,
+                assetSha256 = asset.sha256
+            )
+        )
+        assertTrue("segmentation should start", started.await(5, TimeUnit.SECONDS))
+        assertTrue(bar.isVisible)
+        assertEquals(application.getString(R.string.editor_sky_segmentation_label), barHost.label)
+
+        controller.requestDeleteCustom(asset.sha256)
+
+        assertFalse("owned sky progress must be dismissed on delete", bar.isVisible)
+        assertFalse(barHost.barVisible)
+        release.countDown()
+        joinScope()
+        assertEquals(SkyOps(), undo.currentGraph.sky)
+        assertFalse(store.contains(asset.sha256))
+    }
+
     private fun controller(
         undo: EditorUndoController,
         segmenter: SkySegmenter,
         sourceProvider: () -> EditorSource? = { null },
         onGraphCommitted: (EditGraph, EditParameterKey) -> Unit = { _, _ -> },
-        onUiRefresh: () -> Unit = {}
+        onUiRefresh: () -> Unit = {},
+        inferenceBar: AiInferenceBarController? = null
     ): EditorSkyController = EditorSkyController(
         context = application,
         filesDir = temporaryFolder.root,
         photoId = 1L,
         undoController = undo,
         previewSession = session,
-        inferenceBar = AiInferenceBarController(
+        inferenceBar = inferenceBar ?: AiInferenceBarController(
             host = object : AiInferenceBarController.Host {
                 override fun setVisible(visible: Boolean) = Unit
                 override fun setLabel(label: CharSequence) = Unit
@@ -290,6 +464,20 @@ class EditorSkyControllerTest {
             eraseColor(Color.rgb(80, 140, 210))
         }
         return EditorSource.BitmapSource(full = bitmap, proxy = bitmap)
+    }
+
+    private fun importableJpegBytes(width: Int, height: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(40, 120, 200))
+        }
+        return try {
+            ByteArrayOutputStream().use { output ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
+                output.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun maskOf(skyFraction: Float): SkyMask {
@@ -342,6 +530,51 @@ class EditorSkyControllerTest {
             return Result.success(
                 SkySegmentation(mask, mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE)
             )
+        }
+    }
+
+    private class RecordingBarHost : AiInferenceBarController.Host {
+        var barVisible = false
+        var label = ""
+        var progressValue = -1
+
+        override fun setVisible(visible: Boolean) {
+            barVisible = visible
+        }
+
+        override fun setLabel(label: CharSequence) {
+            this.label = label.toString()
+        }
+
+        override fun setProgress(percent: Int) {
+            progressValue = percent
+        }
+    }
+
+    private class GatedInputStream(
+        private val payload: ByteArray,
+        private val started: CountDownLatch,
+        private val release: CountDownLatch
+    ) : InputStream() {
+        private var position = 0
+        private var gateReleased = false
+
+        override fun read(): Int {
+            val single = ByteArray(1)
+            return if (read(single, 0, 1) <= 0) -1 else single[0].toInt() and 0xFF
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (!gateReleased) {
+                gateReleased = true
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            if (position >= payload.size) return -1
+            val count = minOf(length, payload.size - position)
+            System.arraycopy(payload, position, buffer, offset, count)
+            position += count
+            return count
         }
     }
 }

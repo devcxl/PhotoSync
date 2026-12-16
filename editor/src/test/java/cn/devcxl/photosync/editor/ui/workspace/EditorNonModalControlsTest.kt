@@ -54,6 +54,7 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
 import cn.devcxl.photosync.editor.domain.RawDenoiseOps
+import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
@@ -534,6 +535,88 @@ class EditorNonModalControlsTest {
         assertNull(findText(skyPanel.root, context.getString(R.string.editor_sky_custom_name, 1)))
         assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
         assertFalse(controller.isModalActive)
+    }
+
+    @Test
+    fun shouldRestoreSkyDeleteConfirmationOnlyWhenSelectionIdentityMatches() {
+        val assetB = SkyCustomAsset(
+            sha256 = "b".repeat(64),
+            relativePath = "skies/sky_${"b".repeat(64)}.jpg",
+            width = 80,
+            height = 64,
+            byteSize = 321L
+        )
+        panelHost.skyAssets = mutableListOf(customSkyAsset, assetB)
+        val skyA = SkyOps(
+            assetType = SkyAssetType.CUSTOM,
+            assetIdOrRelPath = customSkyAsset.relativePath,
+            assetSha256 = customSkyAsset.sha256
+        )
+        val skyB = SkyOps(
+            assetType = SkyAssetType.CUSTOM,
+            assetIdOrRelPath = assetB.relativePath,
+            assetSha256 = assetB.sha256
+        )
+        undo.resetTo(EditGraph(sky = skyA))
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_SKY)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+        val skyPanel = binding.skyPanel
+        val chipA = requireNotNull(
+            findText(skyPanel.root, context.getString(R.string.editor_sky_custom_name, 1))
+        )
+
+        assertTrue(chipA.performLongClick())
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals(
+            context.getString(R.string.editor_sky_delete_target, 1),
+            skyPanel.skyDeleteConfirmTarget.text.toString()
+        )
+
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        undo.resetTo(EditGraph(sky = skyB))
+        panel.refresh()
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        controller.selectTool(EditorTool.AI_SKY)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+
+        assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals("", skyPanel.skyDeleteConfirmTarget.text.toString())
+        skyPanel.skyDeleteConfirm.performClick()
+        assertTrue(panelHost.skyDeleteRequests.isEmpty())
+
+        // Returning to the same selection still remembers and restores the confirmation state.
+        undo.resetTo(EditGraph(sky = skyA))
+        panel.refresh()
+        layout(800f, 360f)
+        val restoredChipA = requireNotNull(
+            findText(skyPanel.root, context.getString(R.string.editor_sky_custom_name, 1))
+        )
+        assertTrue(restoredChipA.performLongClick())
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, skyPanel.skyDeleteConfirmRow.visibility)
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.AI_SKY)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals(
+            context.getString(R.string.editor_sky_delete_target, 1),
+            skyPanel.skyDeleteConfirmTarget.text.toString()
+        )
+        assertTrue(skyPanel.skyDeleteCancel.performClick())
+        assertEquals(View.GONE, skyPanel.skyDeleteConfirmRow.visibility)
+        assertTrue(panelHost.skyDeleteRequests.isEmpty())
     }
 
     @Test

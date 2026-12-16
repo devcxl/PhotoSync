@@ -56,11 +56,11 @@ internal class SkyPanelView @JvmOverloads constructor(
     private var selectedSky: SkyOps = SkyOps()
     private var customAssets: List<SkyCustomAsset> = emptyList()
     private var pendingDeleteSha256: String? = null
+    private var pendingDeleteSelectionSignature: String? = null
     private var deleteTriggerChip: View? = null
 
     /** Signature of the currently selected sky asset for session memory. */
-    fun selectionSignature(): String =
-        "${selectedSky.assetType.wireName}|${selectedSky.assetIdOrRelPath}|${selectedSky.assetSha256}"
+    fun selectionSignature(): String = signatureOf(selectedSky)
     private var chipSignature: String? = null
     private lateinit var chipRow: LinearLayout
     private lateinit var dialContainer: LinearLayout
@@ -113,13 +113,14 @@ internal class SkyPanelView @JvmOverloads constructor(
      *   still explore presets on a frame the classic segmenter could not read.
      */
     fun bind(sky: SkyOps, customAssets: List<SkyCustomAsset>, hasSky: Boolean) {
-        val selectionChanged = selectedSky != sky
+        val currentSelectionSignature = signatureOf(sky)
         val assetsChanged = this.customAssets != customAssets
         val previousPending = pendingDeleteSha256
+        val previousPendingSelection = pendingDeleteSelectionSignature
         selectedSky = sky
         this.customAssets = customAssets
         if (previousPending != null &&
-            (selectionChanged ||
+            (previousPendingSelection != currentSelectionSignature ||
                 assetsChanged ||
                 customAssets.none { it.sha256.equals(previousPending, ignoreCase = true) })
         ) {
@@ -138,9 +139,13 @@ internal class SkyPanelView @JvmOverloads constructor(
     /** SHA-256 waiting for inline delete confirmation, or `null` when closed. */
     fun currentDeleteConfirmation(): String? = pendingDeleteSha256
 
-    /** Restores an open inline delete confirmation after a tool/category round trip. */
-    fun restoreDeleteConfirmation(sha256: String?) {
+    /**
+     * Restores an open inline delete confirmation only when the saved sky selection signature
+     * matches the selection currently shown on the panel.
+     */
+    fun restoreDeleteConfirmation(sha256: String?, selectionSignature: String?) {
         pendingDeleteSha256 = sha256
+        pendingDeleteSelectionSignature = if (sha256 == null) null else selectionSignature
         deleteTriggerChip = null
         updateDeleteConfirmUi(clearIfMissing = false)
     }
@@ -194,6 +199,7 @@ internal class SkyPanelView @JvmOverloads constructor(
         val index = customAssets.indexOfFirst { it.sha256.equals(asset.sha256, ignoreCase = true) }
         if (index < 0) return
         pendingDeleteSha256 = customAssets[index].sha256
+        pendingDeleteSelectionSignature = selectionSignature()
         deleteTriggerChip = trigger
         updateDeleteConfirmUi(clearIfMissing = true)
         deleteCancel.post { EditorModalFocusAnchors.focusAnchor(deleteCancel) }
@@ -202,6 +208,7 @@ internal class SkyPanelView @JvmOverloads constructor(
     private fun clearDeleteConfirmation(focusTrigger: Boolean) {
         val trigger = deleteTriggerChip
         pendingDeleteSha256 = null
+        pendingDeleteSelectionSignature = null
         deleteTriggerChip = null
         updateDeleteConfirmUi(clearIfMissing = true)
         if (focusTrigger && trigger != null) {
@@ -220,6 +227,7 @@ internal class SkyPanelView @JvmOverloads constructor(
         if (index < 0) {
             if (clearIfMissing) {
                 pendingDeleteSha256 = null
+                pendingDeleteSelectionSignature = null
                 deleteTriggerChip = null
                 deleteConfirmTarget.text = ""
             }
@@ -351,5 +359,11 @@ internal class SkyPanelView @JvmOverloads constructor(
         val read: (SkyOps) -> Float
     ) {
         fun refresh(sky: SkyOps) = row.setFloatValue(read(sky))
+    }
+
+    internal companion object {
+        /** Stable selection identity used to bind session memory and delete confirmations. */
+        fun signatureOf(sky: SkyOps): String =
+            "${sky.assetType.wireName}|${sky.assetIdOrRelPath}|${sky.assetSha256}"
     }
 }

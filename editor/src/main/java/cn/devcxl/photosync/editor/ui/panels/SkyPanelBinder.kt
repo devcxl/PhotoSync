@@ -76,8 +76,11 @@ internal class SkyPanelBinder(
     /** SHA-256 awaiting inline delete confirmation for session memory. */
     fun currentDeleteConfirmation(): String? = panel.currentDeleteConfirmation()
 
-    /** Restores an open inline delete confirmation from session memory. */
-    fun restoreDeleteConfirmation(sha256: String?) {
-        panel.restoreDeleteConfirmation(sha256)
+    /** Restores an open inline delete confirmation only for the same saved selection identity. */
+    fun restoreDeleteConfirmation(sha256: String?, selectionSignature: String?) {
+        panel.restoreDeleteConfirmation(sha256, selectionSignature)
     }
+
+    /** Stable selection signature of [sky] shared with session memory and confirmation restore. */
+    fun selectionSignatureOf(sky: SkyOps): String = SkyPanelView.signatureOf(sky)
 }
