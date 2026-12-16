@@ -1,10 +1,14 @@
 package cn.devcxl.photosync.editor.vision
 
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 
@@ -15,15 +19,20 @@ import android.system.Os
 import android.system.OsConstants
 
 /**
- * Strict result of inspecting one model-side path.
+ * Strict result of inspecting one model-side path using lstat/NOFOLLOW_LINKS semantics.
  *
  * Only an explicit ENOENT/NoSuchFileException becomes [Missing]; permission, I/O and unknown
- * file-system errors stay [Failed] so no cleanup path mistakes an unknown state for absence.
+ * file-system errors stay [Failed]. Symbolic links are reported as [Present] with
+ * `regularFile = false` and `symlink = true` so callers never follow them.
  */
 internal sealed interface AiModelPathState {
     data object Missing : AiModelPathState
 
-    data class Present(val regularFile: Boolean, val size: Long) : AiModelPathState
+    data class Present(
+        val regularFile: Boolean,
+        val size: Long,
+        val symlink: Boolean = false
+    ) : AiModelPathState
 
     data class Failed(val error: Throwable) : AiModelPathState
 }
@@ -40,13 +49,6 @@ internal sealed interface AiModelDeleteOutcome {
         get() = this is Missing || this is Deleted
 }
 
-/**
- * Platform-aware strict path inspection and deletion for model transactions.
- *
- * On API 26+ (and JVM tests) NIO provides exact ENOENT classification. On API 24/25 the direct
- * `android.system.Os.stat(String): StructStat` API is used instead, including S_ISREG and
- * ErrnoException ENOENT checks.
- */
 internal enum class AiModelInspectionBackend {
     NIO,
     ANDROID_OS
@@ -60,6 +62,81 @@ internal fun inspectionBackendFor(androidRuntime: Boolean, sdkInt: Int): AiModel
     }
 
 internal data class AiModelAndroidStat(val mode: Int, val size: Long)
+
+/**
+ * Strict durability primitives for journals/probe files and atomic renames.
+ *
+ * Every file fsync and parent-directory fsync failure propagates as a failure; non-atomic copy
+ * fallbacks for renames are intentionally absent.
+ */
+internal object AiModelFileDurability {
+
+    /** Test seam invoked right before syncing one temporary file. */
+    internal var syncFileHook: ((File) -> Unit)? = null
+
+    /** Test seam invoked right before syncing one directory. */
+    internal var syncDirectoryHook: ((File) -> Unit)? = null
+
+    /** Test seam replacing the atomic rename primitive. */
+    internal var atomicReplaceHook: ((File, File) -> Boolean)? = null
+
+    fun syncFile(file: File, stream: FileOutputStream) {
+        syncFileHook?.invoke(file)
+        stream.fd.sync()
+    }
+
+    fun syncDirectory(directory: File) {
+        syncDirectoryHook?.invoke(directory)
+        if (isAndroidRuntime()) {
+            syncDirectoryAndroidOs(directory)
+        } else {
+            AiModelNioFileOps.syncDirectory(directory)
+        }
+    }
+
+    fun atomicReplace(source: File, target: File): Boolean {
+        atomicReplaceHook?.let { return it(source, target) }
+        if (isAndroidRuntime() && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return androidOsReplace(source, target)
+        }
+        return AiModelNioFileOps.atomicReplace(source, target)
+    }
+
+    private fun androidOsReplace(source: File, target: File): Boolean {
+        return try {
+            Os.rename(source.absolutePath, target.absolutePath)
+            true
+        } catch (e: ErrnoException) {
+            false
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+
+    private fun syncDirectoryAndroidOs(directory: File) {
+        val fd = try {
+            Os.open(directory.absolutePath, OsConstants.O_RDONLY, 0)
+        } catch (e: ErrnoException) {
+            throw IOException("Could not open directory for fsync", e)
+        }
+        try {
+            Os.fsync(fd)
+        } catch (e: ErrnoException) {
+            throw IOException("Directory fsync failed", e)
+        } finally {
+            try {
+                Os.close(fd)
+            } catch (e: ErrnoException) {
+                TimberShim.warn("Could not close directory fd after fsync", e)
+            }
+        }
+    }
+
+    private fun isAndroidRuntime(): Boolean {
+        val vm = System.getProperty("java.vm.name") ?: return false
+        return vm.contains("Dalvik", ignoreCase = true) || vm.contains("ART", ignoreCase = true)
+    }
+}
 
 internal object AiModelPathInspector {
 
@@ -79,19 +156,21 @@ internal object AiModelPathInspector {
         }
     }
 
-    /** Direct API 24/25 implementation using `Os.stat(String): StructStat`. */
+    /** Direct API 24/25 implementation using lstat(String): StructStat (never follows symlinks). */
     internal fun inspectAndroidOs(
         file: File,
-        stat: (String) -> AiModelAndroidStat = { path ->
-            val value = Os.stat(path)
+        lstat: (String) -> AiModelAndroidStat = { path ->
+            val value = Os.lstat(path)
             AiModelAndroidStat(value.st_mode, value.st_size)
         }
     ): AiModelPathState {
         return try {
-            val value = stat(file.absolutePath)
+            val value = lstat(file.absolutePath)
+            val format = value.mode and OsConstants.S_IFMT
             AiModelPathState.Present(
-                regularFile = (value.mode and OsConstants.S_IFMT) == OsConstants.S_IFREG,
-                size = value.size
+                regularFile = format == OsConstants.S_IFREG,
+                size = value.size,
+                symlink = format == OsConstants.S_IFLNK
             )
         } catch (e: ErrnoException) {
             if (e.errno == OsConstants.ENOENT) {
@@ -106,34 +185,34 @@ internal object AiModelPathInspector {
         }
     }
 
-    /** Deletes a regular file only when inspection and deletion produce a strict success. */
+    /** Deletes a regular file or symlink itself (never its target); directories are refused. */
     fun deleteIfExists(file: File): AiModelDeleteOutcome {
         deleteOverride?.invoke(file)?.let { return it }
         return when (val state = inspect(file)) {
             AiModelPathState.Missing -> AiModelDeleteOutcome.Missing
             is AiModelPathState.Failed -> AiModelDeleteOutcome.Failed(state.error)
-            is AiModelPathState.Present -> {
-                if (!state.regularFile) {
-                    AiModelDeleteOutcome.Failed(
-                        IOException("Refusing to delete non-regular path ${file.name}")
-                    )
-                } else {
-                    deletePresentRegular(file)
-                }
+            is AiModelPathState.Present -> when {
+                state.regularFile || state.symlink -> deletePresentEntry(file)
+                else -> AiModelDeleteOutcome.Failed(
+                    IOException("Refusing to delete directory path ${file.name}")
+                )
             }
         }
     }
 
-    /** Deletes a file or directory tree; any failed child keeps the overall outcome failed. */
+    /**
+     * Deletes a file, symlink or directory tree without ever following symlinks.
+     *
+     * A symlink child is removed as a link only; its target is never inspected or traversed.
+     */
     fun deleteRecursivelyIfExists(file: File): AiModelDeleteOutcome {
         deleteOverride?.invoke(file)?.let { return it }
         return when (val state = inspect(file)) {
             AiModelPathState.Missing -> AiModelDeleteOutcome.Missing
             is AiModelPathState.Failed -> AiModelDeleteOutcome.Failed(state.error)
-            is AiModelPathState.Present -> {
-                if (state.regularFile) {
-                    deletePresentRegular(file)
-                } else {
+            is AiModelPathState.Present -> when {
+                state.regularFile || state.symlink -> deletePresentEntry(file)
+                else -> {
                     val children = file.listFiles()
                         ?: return AiModelDeleteOutcome.Failed(
                             IOException("Could not list directory ${file.name}")
@@ -142,33 +221,13 @@ internal object AiModelPathInspector {
                         val childResult = deleteRecursivelyIfExists(child)
                         if (!childResult.succeeded) return childResult
                     }
-                    try {
-                        if (file.delete()) {
-                            AiModelDeleteOutcome.Deleted
-                        } else {
-                            afterFailedDelete(file)
-                        }
-                    } catch (e: SecurityException) {
-                        AiModelDeleteOutcome.Failed(e)
-                    }
+                    deletePresentEntry(file)
                 }
             }
         }
     }
 
-    /** Best-effort directory fsync after an atomic rename; unsupported file systems ignore it. */
-    fun syncDirectory(directory: File) {
-        if (!directory.isDirectory) return
-        runCatching {
-            if (isAndroidRuntime()) {
-                syncDirectoryAndroidOs(directory)
-            } else {
-                AiModelNioFileOps.syncDirectory(directory)
-            }
-        }
-    }
-
-    private fun deletePresentRegular(file: File): AiModelDeleteOutcome {
+    private fun deletePresentEntry(file: File): AiModelDeleteOutcome {
         return try {
             if (file.delete()) {
                 AiModelDeleteOutcome.Deleted
@@ -190,15 +249,6 @@ internal object AiModelPathInspector {
         }
     }
 
-    private fun syncDirectoryAndroidOs(directory: File) {
-        val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY, 0)
-        try {
-            Os.fsync(fd)
-        } finally {
-            runCatching { Os.close(fd) }
-        }
-    }
-
     private fun isAndroidRuntime(): Boolean {
         val vm = System.getProperty("java.vm.name") ?: return false
         return vm.contains("Dalvik", ignoreCase = true) || vm.contains("ART", ignoreCase = true)
@@ -213,11 +263,13 @@ internal object AiModelNioFileOps {
         return try {
             val attributes = Files.readAttributes(
                 file.toPath(),
-                BasicFileAttributes::class.java
+                BasicFileAttributes::class.java,
+                LinkOption.NOFOLLOW_LINKS
             )
             AiModelPathState.Present(
                 regularFile = attributes.isRegularFile,
-                size = attributes.size()
+                size = attributes.size(),
+                symlink = attributes.isSymbolicLink
             )
         } catch (e: NoSuchFileException) {
             AiModelPathState.Missing
@@ -229,8 +281,37 @@ internal object AiModelNioFileOps {
     }
 
     fun syncDirectory(directory: File) {
-        FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { channel ->
+        FileChannel.open(
+            directory.toPath(),
+            StandardOpenOption.READ,
+            LinkOption.NOFOLLOW_LINKS
+        ).use { channel ->
             channel.force(true)
         }
+    }
+
+    fun atomicReplace(source: File, target: File): Boolean {
+        return try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            )
+            true
+        } catch (e: AtomicMoveNotSupportedException) {
+            false
+        } catch (e: IOException) {
+            false
+        } catch (e: SecurityException) {
+            false
+        }
+    }
+}
+
+/** Small logging bridge to avoid importing Timber into low-level inspection code. */
+private object TimberShim {
+    fun warn(message: String, error: Throwable) {
+        timber.log.Timber.w(error, message)
     }
 }

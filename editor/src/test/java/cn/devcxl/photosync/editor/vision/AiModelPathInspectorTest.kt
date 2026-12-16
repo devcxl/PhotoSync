@@ -44,8 +44,8 @@ class AiModelPathInspectorTest {
     }
 
     @Test
-    fun shouldUseTheRealOsStatStringSignature() {
-        val method = Os::class.java.getMethod("stat", String::class.java)
+    fun shouldUseTheRealOsLstatStringSignature() {
+        val method = Os::class.java.getMethod("lstat", String::class.java)
         assertEquals("android.system.StructStat", method.returnType.name)
     }
 
@@ -80,6 +80,14 @@ class AiModelPathInspectorTest {
         }
         assertEquals(AiModelPathState.Present(regularFile = false, size = 0L), directory)
 
+        val symlink = AiModelPathInspector.inspectAndroidOs(file) {
+            AiModelAndroidStat(OsConstants.S_IFLNK or 0x1FF, 12L)
+        }
+        assertEquals(
+            AiModelPathState.Present(regularFile = false, size = 12L, symlink = true),
+            symlink
+        )
+
         val missing = AiModelPathInspector.inspectAndroidOs(file) {
             throw ErrnoException("missing", OsConstants.ENOENT)
         }
@@ -94,6 +102,45 @@ class AiModelPathInspectorTest {
             throw IOException("io failure")
         }
         assertTrue(ioError is AiModelPathState.Failed)
+    }
+
+    @Test
+    fun shouldNotFollowSymlinksWhenInspectingDeletingOrCleaningRecursively() {
+        val outsideDir = File(tempDir, "outside").apply { mkdirs() }
+        val outsideFile = File(outsideDir, "keep.bin").apply {
+            writeBytes(byteArrayOf(9, 8, 7))
+        }
+        val linkedFile = File(tempDir, "linked.bin").also {
+            Files.createSymbolicLink(it.toPath(), outsideFile.toPath())
+        }
+        val linkedDir = File(tempDir, "linked-dir").also {
+            Files.createSymbolicLink(it.toPath(), outsideDir.toPath())
+        }
+        val container = File(tempDir, "container").apply { mkdirs() }
+        val childLink = File(container, "child-link").also {
+            Files.createSymbolicLink(it.toPath(), outsideDir.toPath())
+        }
+
+        val fileState = AiModelPathInspector.inspect(linkedFile)
+        assertTrue(fileState is AiModelPathState.Present && fileState.symlink && !fileState.regularFile)
+        val dirState = AiModelPathInspector.inspect(linkedDir)
+        assertTrue(dirState is AiModelPathState.Present && dirState.symlink && !dirState.regularFile)
+
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteIfExists(linkedFile))
+        assertEquals(AiModelPathState.Missing, AiModelPathInspector.inspect(linkedFile))
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(9, 8, 7)))
+
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(container))
+        assertEquals(AiModelPathState.Missing, AiModelPathInspector.inspect(childLink))
+        assertTrue(outsideDir.isDirectory)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(9, 8, 7)))
+
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(linkedDir))
+        assertTrue(outsideDir.isDirectory)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(9, 8, 7)))
     }
 
     @Test

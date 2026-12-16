@@ -1,0 +1,252 @@
+package cn.devcxl.photosync.editor.vision
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.util.Properties
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Seam under test: durable journal persistence and legacy/unknown format handling in
+ * [AiModelProbeStore].
+ */
+class AiModelProbeStoreJournalTest {
+
+    private val root: File = Files.createTempDirectory("probe-journal").toFile()
+    private val spec = AiModelSpec(
+        id = "journal-model",
+        version = "2",
+        fileName = "model_v2.onnx",
+        mirrorUrls = emptyList(),
+        byteSize = 4L,
+        sha256 = "00",
+        license = AiModelLicense("Apache-2.0", "https://example.invalid/LICENSE")
+    )
+
+    @After
+    fun tearDown() {
+        AiModelFileDurability.syncFileHook = null
+        AiModelFileDurability.syncDirectoryHook = null
+        AiModelFileDurability.atomicReplaceHook = null
+        AiModelPathInspector.deleteRecursivelyIfExists(root)
+    }
+
+    @Test
+    fun shouldParseLegacyRound8JournalWithMissingFields() {
+        val store = AiModelProbeStore(root)
+        val probeBytes = "outcome=FAILED\nreason=SOURCE_GONE\n".toByteArray()
+        writeProperties(
+            store.recoveryFile(spec),
+            mapOf(
+                "removeFinal" to "false",
+                "probeExisted" to "true",
+                "probeBytesHex" to probeBytes.toHex()
+            )
+        )
+
+        val state = store.readRecovery(spec).getOrThrow()
+
+        assertTrue(state != null)
+        assertEquals(0, state!!.version)
+        assertEquals(AiModelRecoveryPhase.PREPARED, state.phase)
+        assertEquals(spec.fileName, state.finalFileName)
+        assertTrue(state.oldModelExisted)
+        assertEquals(AiModelRecoveryAction.RESTORE_BACKUP, state.action)
+        assertTrue(state.probeSnapshot.existed)
+        assertTrue(state.probeSnapshot.bytes!!.contentEquals(probeBytes))
+    }
+
+    @Test
+    fun shouldParseLegacyV1JournalMissingIntegrityFields() {
+        val store = AiModelProbeStore(root)
+        val probeBytes = "outcome=SUCCEEDED\n".toByteArray()
+        writeProperties(
+            store.recoveryFile(spec),
+            mapOf(
+                "phase" to "PROMOTED",
+                "backupName" to "model_v2.onnx.bak-legacy",
+                "oldModelExisted" to "true",
+                "probeExisted" to "true",
+                "probeBytesHex" to probeBytes.toHex()
+            )
+        )
+
+        val state = store.readRecovery(spec).getOrThrow()
+
+        assertTrue(state != null)
+        assertEquals(1, state!!.version)
+        assertTrue(state.isLegacy)
+        assertEquals(AiModelRecoveryPhase.PROMOTED, state.phase)
+        assertEquals(spec.fileName, state.finalFileName)
+        assertEquals(AiModelRecoveryAction.RESTORE_BACKUP, state.action)
+        assertEquals(-1L, state.oldModelSize)
+        assertEquals(null, state.oldModelDigest)
+    }
+
+    @Test
+    fun shouldParseLegacyRound8JournalWithOnlyBackupFields() {
+        val store = AiModelProbeStore(root)
+        writeProperties(
+            store.recoveryFile(spec),
+            mapOf(
+                "backupName" to "model_v2.onnx.bak-legacy",
+                "removeFinal" to "false"
+            )
+        )
+
+        val state = store.readRecovery(spec).getOrThrow()
+
+        assertTrue(state != null)
+        assertEquals(0, state!!.version)
+        assertEquals(AiModelRecoveryPhase.PREPARED, state.phase)
+        assertTrue(state.oldModelExisted)
+        assertEquals(AiModelRecoveryAction.RESTORE_BACKUP, state.action)
+        assertFalse(state.probeSnapshot.existed)
+        assertTrue(state.probeSnapshot.bytes == null)
+    }
+
+    @Test
+    fun shouldRejectUnknownVersionAndPartialCurrentJournal() {
+        val store = AiModelProbeStore(root)
+        writeProperties(
+            store.recoveryFile(spec),
+            mapOf(
+                "version" to "999",
+                "phase" to "PREPARED",
+                "finalName" to spec.fileName,
+                "oldModelExisted" to "false",
+                "action" to "REMOVE_FINAL",
+                "probeExisted" to "false"
+            )
+        )
+        assertTrue(store.readRecovery(spec).isFailure)
+
+        writeProperties(
+            store.recoveryFile(spec),
+            mapOf(
+                "version" to "2",
+                "phase" to "PROMOTED",
+                "finalName" to spec.fileName,
+                "oldModelExisted" to "true",
+                "action" to "RESTORE_BACKUP",
+                "probeExisted" to "false",
+                "oldModelSize" to "4"
+            )
+        )
+        assertTrue(store.readRecovery(spec).isFailure)
+    }
+
+    @Test
+    fun shouldKeepOldJournalAndTemp_whenFileFsyncFails() {
+        val store = AiModelProbeStore(root)
+        val target = store.recoveryFile(spec)
+        val oldBytes = "old-journal".toByteArray()
+        target.parentFile?.mkdirs()
+        target.writeBytes(oldBytes)
+        AiModelFileDurability.syncFileHook = { throw IOException("fsync failed") }
+
+        val written = store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED))
+
+        assertFalse(written)
+        assertTrue(target.readBytes().contentEquals(oldBytes))
+        assertTrue(hasTempJournal(target.parentFile))
+    }
+
+    @Test
+    fun shouldKeepOldJournalAndTemp_whenAtomicRenameFails() {
+        val store = AiModelProbeStore(root)
+        val target = store.recoveryFile(spec)
+        val oldBytes = "old-journal".toByteArray()
+        target.parentFile?.mkdirs()
+        target.writeBytes(oldBytes)
+        AiModelFileDurability.atomicReplaceHook = { _, _ -> false }
+
+        val written = store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED))
+
+        assertFalse(written)
+        assertTrue(target.readBytes().contentEquals(oldBytes))
+        assertTrue(hasTempJournal(target.parentFile))
+
+        AiModelFileDurability.atomicReplaceHook = null
+        assertTrue(store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED)))
+        val parsed = store.readRecovery(spec).getOrThrow()
+        assertEquals(AiModelRecoveryPhase.PROMOTED, parsed?.phase)
+    }
+
+    @Test
+    fun shouldKeepOldJournalAndTemp_whenPreRenameDirectoryFsyncFails() {
+        val store = AiModelProbeStore(root)
+        val target = store.recoveryFile(spec)
+        val oldBytes = "old-journal".toByteArray()
+        target.parentFile?.mkdirs()
+        target.writeBytes(oldBytes)
+        AiModelFileDurability.syncDirectoryHook = { throw IOException("dir fsync failed") }
+
+        val written = store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED))
+
+        assertFalse(written)
+        assertTrue(target.readBytes().contentEquals(oldBytes))
+        assertTrue(hasTempJournal(target.parentFile))
+    }
+
+    @Test
+    fun shouldNotTruncateJournal_whenPostRenameDirectoryFsyncFails() {
+        val store = AiModelProbeStore(root)
+        val target = store.recoveryFile(spec)
+        target.parentFile?.mkdirs()
+        target.writeBytes("old-journal".toByteArray())
+        var syncCalls = 0
+        AiModelFileDurability.syncDirectoryHook = {
+            syncCalls++
+            if (syncCalls == 2) throw IOException("post-rename dir fsync failed")
+        }
+
+        val written = store.writeRecovery(spec, validState(AiModelRecoveryPhase.PROMOTED))
+
+        assertFalse(written)
+        val parsed = store.readRecovery(spec).getOrThrow()
+        assertEquals(AiModelRecoveryPhase.PROMOTED, parsed?.phase)
+        AiModelFileDurability.syncDirectoryHook = null
+        assertTrue(store.writeRecovery(spec, validState(AiModelRecoveryPhase.COMMITTED)))
+    }
+
+    private fun validState(phase: AiModelRecoveryPhase): AiModelRecoveryState =
+        AiModelRecoveryState(
+            phase = phase,
+            finalFileName = spec.fileName,
+            stagingFileName = ".download-test.part",
+            backupFileName = "model_v2.onnx.bak-test",
+            oldModelExisted = true,
+            action = if (phase == AiModelRecoveryPhase.COMMITTED) {
+                AiModelRecoveryAction.FINISH_COMMIT
+            } else {
+                AiModelRecoveryAction.RESTORE_BACKUP
+            },
+            probeSnapshot = AiModelProbeSnapshot(existed = false, bytes = null),
+            version = 2,
+            oldModelSize = 4L,
+            oldModelDigest = "abcd",
+            backupTempFileName = "model_v2.onnx.bak-test.tmp"
+        )
+
+    private fun hasTempJournal(directory: File?): Boolean =
+        directory?.listFiles()?.any { it.name.startsWith("recovery-") && it.name.endsWith(".tmp") } == true
+
+    private fun writeProperties(file: File, entries: Map<String, String>) {
+        file.parentFile?.mkdirs()
+        val properties = Properties().apply {
+            entries.forEach { (key, value) -> setProperty(key, value) }
+        }
+        FileOutputStream(file).use { properties.store(it, null) }
+    }
+
+    private fun ByteArray.toHex(): String = joinToString("") { byte ->
+        (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
+    }
+}

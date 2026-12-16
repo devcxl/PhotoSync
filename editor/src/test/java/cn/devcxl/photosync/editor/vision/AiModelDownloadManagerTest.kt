@@ -4,7 +4,9 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -2182,7 +2184,7 @@ class AiModelDownloadManagerTest {
             writeBytes(oldProbeBytes)
         }
         manager.beforeRecoveryJournalWriteHook = { phase ->
-            if (phase == AiModelRecoveryPhase.COMMITTING) {
+            if (phase == AiModelRecoveryPhase.COMMITTED) {
                 throw IOException("commit journal write failed")
             }
         }
@@ -2205,7 +2207,7 @@ class AiModelDownloadManagerTest {
             AiModelPromotionStage.MODEL_PROMOTED,
             AiModelPromotionStage.PROBE_RECORDED,
             AiModelPromotionStage.COMMIT_LINEARIZED,
-            AiModelPromotionStage.BACKUP_DELETED
+            AiModelPromotionStage.COMMITTED_PERSISTED
         )
         for (stage in stages) {
             val root = File(tempDir, "crash-${stage.name}").apply { mkdirs() }
@@ -2244,7 +2246,7 @@ class AiModelDownloadManagerTest {
             assertTrue("$stage must recover in a new instance", second.retryPendingRecovery(spec))
             assertFalse(second.hasPendingRecovery(spec))
             if (stage == AiModelPromotionStage.COMMIT_LINEARIZED ||
-                stage == AiModelPromotionStage.BACKUP_DELETED
+                stage == AiModelPromotionStage.COMMITTED_PERSISTED
             ) {
                 assertTrue(second.modelFile(spec).readBytes().contentEquals(payload))
                 assertEquals(AiModelProbeOutcome.SUCCEEDED, second.lastProbeResult(spec).outcome)
@@ -2470,6 +2472,437 @@ class AiModelDownloadManagerTest {
             manager.modelDir(spec).listFiles()?.map { it.name }?.toSet()
         )
         assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldRollbackWithoutTouchingOldModel_whenBackupFileFsyncFails() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        AiModelFileDurability.syncFileHook = { file ->
+            if (file.name.contains(".bak-")) throw IOException("backup fsync failed")
+        }
+        try {
+            val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+            assertTrue(result.isFailure)
+            assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+            assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+            assertFalse(manager.hasPendingRecovery(spec))
+            assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+            assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+        } finally {
+            AiModelFileDurability.syncFileHook = null
+        }
+    }
+
+    @Test
+    fun shouldRollbackWithoutTouchingOldModel_whenBackupAtomicRenameFails() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        AiModelFileDurability.atomicReplaceHook = { source, target ->
+            if (target.name.contains(".bak-")) {
+                false
+            } else {
+                try {
+                    Files.move(
+                        source.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                    true
+                } catch (_: AtomicMoveNotSupportedException) {
+                    false
+                } catch (_: IOException) {
+                    false
+                }
+            }
+        }
+        try {
+            val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+            assertTrue(result.isFailure)
+            assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+            assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+            assertFalse(manager.hasPendingRecovery(spec))
+            assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+            assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+        } finally {
+            AiModelFileDurability.atomicReplaceHook = null
+        }
+    }
+
+    @Test
+    fun shouldRollbackWithoutTouchingOldModel_whenBackupDirectoryFsyncFails() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        var armDirectoryFailure = false
+        manager.backupStageHook = { stage ->
+            if (stage == AiModelBackupStage.AFTER_RENAME) armDirectoryFailure = true
+        }
+        AiModelFileDurability.syncDirectoryHook = {
+            if (armDirectoryFailure) throw IOException("backup directory fsync failed")
+        }
+        try {
+            val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+            assertTrue(result.isFailure)
+            assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+            assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+            assertFalse(manager.hasPendingRecovery(spec))
+            assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+            assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+        } finally {
+            AiModelFileDurability.syncDirectoryHook = null
+        }
+    }
+
+    @Test
+    fun shouldNotRestoreTruncatedBackup_overPromotedFile_untilBackupIsIntact() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=910\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val first = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        first.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        File(first.modelDir(spec), ".probe.properties").writeBytes(oldProbeBytes)
+        first.promotionStageHook = { reached ->
+            if (reached == AiModelPromotionStage.MODEL_PROMOTED) {
+                throw SimulatedProcessCrashException()
+            }
+        }
+        try {
+            runBlocking { first.download(spec, forceRedownload = true) }
+        } catch (_: SimulatedProcessCrashException) {
+            // Expected crash after promotion but before commit.
+        }
+        first.promotionStageHook = null
+        val backup = first.modelDir(spec).listFiles()?.firstOrNull { it.name.contains(".bak-") }
+        assertTrue(checkNotNull(backup).isFile)
+        backup.writeBytes(oldBytes.copyOf(oldBytes.size / 2))
+
+        val second = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(emptyMap()),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        assertFalse(second.retryPendingRecovery(spec))
+        assertTrue(second.hasPendingRecovery(spec))
+        assertTrue(second.modelFile(spec).readBytes().contentEquals(payload))
+        assertTrue(backup.isFile)
+
+        backup.writeBytes(oldBytes)
+        assertTrue(second.retryPendingRecovery(spec))
+        assertFalse(second.hasPendingRecovery(spec))
+        assertTrue(second.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun shouldNotTrustFinalAsRecoverySuccess_whenBackupIsCorruptedOrMissing() {
+        for (mode in listOf("corrupt", "missing")) {
+            val root = File(tempDir, "backup-$mode").apply { mkdirs() }
+            val oldBytes = ByteArray(payload.size) { 7 }
+            val spec = spec(listOf(primary))
+            val first = AiModelDownloadManager(
+                modelsRootDir = root,
+                http = FakeHttpSource(mapOf(primary to Mirror(payload))),
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            first.modelFile(spec).apply {
+                parentFile?.mkdirs()
+                writeBytes(oldBytes)
+            }
+            first.promotionStageHook = { reached ->
+                if (reached == AiModelPromotionStage.MODEL_PROMOTED) {
+                    throw SimulatedProcessCrashException()
+                }
+            }
+            try {
+                runBlocking { first.download(spec, forceRedownload = true) }
+            } catch (_: SimulatedProcessCrashException) {
+                // Expected crash after promotion but before commit.
+            }
+            first.promotionStageHook = null
+            val backup = first.modelDir(spec).listFiles()?.firstOrNull { it.name.contains(".bak-") }
+            assertTrue(checkNotNull(backup).isFile)
+            if (mode == "corrupt") {
+                val corrupt = oldBytes.copyOf().also { it[it.lastIndex] = (it[it.lastIndex] + 1).toByte() }
+                backup.writeBytes(corrupt)
+            } else {
+                assertTrue(backup.delete())
+            }
+
+            val second = AiModelDownloadManager(
+                modelsRootDir = root,
+                http = FakeHttpSource(emptyMap()),
+                ioDispatcher = Dispatchers.Unconfined
+            )
+            assertFalse("$mode backup must not be accepted as recovery", second.retryPendingRecovery(spec))
+            assertTrue(second.hasPendingRecovery(spec))
+            assertTrue(second.modelFile(spec).readBytes().contentEquals(payload))
+            if (mode == "corrupt") {
+                assertTrue(backup.isFile)
+            } else {
+                assertFalse(backup.exists())
+            }
+        }
+    }
+
+    @Test
+    fun shouldKeepOldModel_whenBackupCorruptedButFinalStillMatchesOldDigest() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val first = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        first.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        first.promotionStageHook = { reached ->
+            if (reached == AiModelPromotionStage.BACKUP_CREATED) {
+                throw SimulatedProcessCrashException()
+            }
+        }
+        try {
+            runBlocking { first.download(spec, forceRedownload = true) }
+        } catch (_: SimulatedProcessCrashException) {
+            // Expected crash after the durable backup but before promotion.
+        }
+        first.promotionStageHook = null
+        val backup = first.modelDir(spec).listFiles()?.firstOrNull { it.name.contains(".bak-") }
+        assertTrue(checkNotNull(backup).isFile)
+        backup.writeBytes(oldBytes.copyOf(oldBytes.size / 2))
+
+        val second = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(emptyMap()),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        assertTrue(second.retryPendingRecovery(spec))
+        assertFalse(second.hasPendingRecovery(spec))
+        assertTrue(second.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun shouldRetainJournalAndBackup_untilAfterCommittedJournalPersisted() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val first = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        first.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        first.promotionStageHook = { reached ->
+            if (reached == AiModelPromotionStage.COMMITTED_PERSISTED) {
+                throw SimulatedProcessCrashException()
+            }
+        }
+        try {
+            runBlocking { first.download(spec, forceRedownload = true) }
+        } catch (_: SimulatedProcessCrashException) {
+            // Expected crash after the durable commit journal but before cleanup.
+        }
+        first.promotionStageHook = null
+        val backup = first.modelDir(spec).listFiles()?.firstOrNull { it.name.contains(".bak-") }
+        assertTrue("backup must still exist before post-commit cleanup", checkNotNull(backup).isFile)
+        assertTrue(first.hasPendingRecovery(spec))
+        assertTrue(first.modelFile(spec).readBytes().contentEquals(payload))
+
+        val second = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(emptyMap()),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        assertTrue(second.retryPendingRecovery(spec))
+        assertFalse(second.hasPendingRecovery(spec))
+        assertTrue(second.modelFile(spec).readBytes().contentEquals(payload))
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun shouldKeepCommittedModelAndRetryPostCommitCleanup_whenCleanupFails() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        AiModelPathInspector.deleteOverride = { target ->
+            if (target.name.contains(".bak-")) {
+                AiModelDeleteOutcome.Failed(IOException("backup cleanup denied"))
+            } else {
+                null
+            }
+        }
+        try {
+            val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+            assertTrue(result.isSuccess)
+            assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+            assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+            assertTrue(manager.hasPendingRecovery(spec))
+            val backup = manager.modelDir(spec).listFiles()?.firstOrNull { it.name.contains(".bak-") }
+            assertTrue(checkNotNull(backup).isFile)
+
+            AiModelPathInspector.deleteOverride = null
+            assertTrue(manager.retryPendingRecovery(spec))
+            assertFalse(manager.hasPendingRecovery(spec))
+            assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+            assertFalse(backup.exists())
+        } finally {
+            AiModelPathInspector.deleteOverride = null
+        }
+    }
+
+    @Test
+    fun shouldKeepCommittedModelAndCleanup_whenCancelledBeforeCleanup() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val jobRef = AtomicReference<Job?>()
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.promotionStageHook = { reached ->
+            if (reached == AiModelPromotionStage.COMMITTED_PERSISTED) {
+                jobRef.get()?.cancel()
+            }
+        }
+        try {
+            runBlocking {
+                jobRef.set(currentCoroutineContext()[Job])
+                manager.download(spec, forceRedownload = true)
+            }
+        } catch (_: CancellationException) {
+            // Cancellation after the durable commit must not roll the new model back.
+        }
+
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+    }
+
+    @Test
+    fun shouldQuarantineUnknownJournalAndAllowInstall() {
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        val journal = File(modelDir, ".recovery.properties")
+        journal.writeText(
+            "version=999\nphase=PROMOTED\nfinalName=${spec.fileName}\n" +
+                "oldModelExisted=false\naction=REMOVE_FINAL\nprobeExisted=false\n"
+        )
+
+        val result = runBlocking {
+            manager.importLocal(spec, ByteArrayInputStream(payload))
+        }
+
+        assertTrue(result.isSuccess)
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+    }
+
+    @Test
+    fun shouldQuarantineCorruptJournalAndAllowInstall() {
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        File(modelDir, ".recovery.properties").writeText(
+            "version=2\nphase=NOT_A_PHASE\nfinalName=${spec.fileName}\n" +
+                "oldModelExisted=false\naction=REMOVE_FINAL\nprobeExisted=false\n"
+        )
+
+        val result = runBlocking {
+            manager.importLocal(spec, ByteArrayInputStream(payload))
+        }
+
+        assertTrue(result.isSuccess)
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+    }
+
+    @Test
+    fun shouldRecoverLegacyJournalWithoutVersionOrIntegrityFields() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        manager.modelFile(spec).writeBytes(payload)
+        val backup = File(modelDir, "${spec.fileName}.bak-legacy").apply { writeBytes(oldBytes) }
+        File(modelDir, ".recovery.properties").writeText(
+            "phase=PROMOTED\nfinalName=${spec.fileName}\nbackupName=${backup.name}\n" +
+                "oldModelExisted=true\naction=RESTORE_BACKUP\nprobeExisted=false\n"
+        )
+
+        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertFalse(backup.exists())
+    }
+
+    @Test
+    fun shouldParseLegacyJournalMissingProbeState() {
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        File(modelDir, ".recovery.properties").writeText(
+            "removeFinal=false\nbackupName=${spec.fileName}.bak-legacy\n"
+        )
+
+        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+    }
+
+    @Test
+    fun shouldNotTreatLegacyFinalRegularAsCommittedRecoverySuccess() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        manager.modelFile(spec).writeBytes(payload)
+        val backup = File(modelDir, "${spec.fileName}.bak-legacy").apply { writeBytes(oldBytes) }
+        File(modelDir, ".recovery.properties").writeText(
+            "phase=COMMITTING\nfinalName=${spec.fileName}\nbackupName=${backup.name}\n" +
+                "oldModelExisted=true\naction=FINISH_COMMIT\nprobeExisted=false\n"
+        )
+
+        assertFalse(manager.retryPendingRecovery(spec))
+        assertTrue(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertTrue(backup.isFile)
+
+        File(modelDir, ".probe.properties").writeText("outcome=SUCCEEDED\nprobedAt=100\n")
+        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertFalse(backup.exists())
     }
 
     private class RecordingBarHost : AiInferenceBarController.Host {
