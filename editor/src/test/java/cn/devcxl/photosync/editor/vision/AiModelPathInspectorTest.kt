@@ -35,6 +35,7 @@ class AiModelPathInspectorTest {
     fun tearDown() {
         AiModelPathInspector.deleteOverride = null
         AiModelPathInspector.beforeRecursiveDirectoryOpenHook = null
+        AiModelPathInspector.beforeRelativeOpenHook = null
         AiModelPathInspector.deleteRecursivelyIfExists(tempDir)
     }
 
@@ -253,6 +254,66 @@ class AiModelPathInspectorTest {
         assertTrue(outsideDir.isDirectory)
         assertTrue(outsideFile.isFile)
         assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(6, 7, 8)))
+    }
+
+    @Test
+    fun shouldRejectRootSwapAfterTrustedBaseOpened() {
+        val trusted = File(tempDir, "trusted-root").apply { mkdirs() }
+        val container = File(trusted, "container").apply { mkdirs() }
+        val victim = File(container, "inside.bin").apply { writeBytes(byteArrayOf(2, 3)) }
+        val moved = File(tempDir, "trusted-root-moved")
+        val outside = File(tempDir, "outside-root-race").apply { mkdirs() }
+        val outsideFile = File(outside, "keep.bin").apply { writeBytes(byteArrayOf(9, 9)) }
+        var swapped = false
+        AiModelPathInspector.beforeRelativeOpenHook = { name ->
+            if (!swapped && name == trusted.name) {
+                swapped = true
+                Files.move(trusted.toPath(), moved.toPath())
+                Files.createSymbolicLink(trusted.toPath(), outside.toPath())
+            }
+        }
+
+        val outcome = AiModelPathInspector.deleteIfExists(victim, trusted)
+
+        assertTrue(swapped)
+        assertTrue(outcome is AiModelDeleteOutcome.Failed)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(9, 9)))
+        assertTrue(File(moved, "container/inside.bin").isFile)
+        AiModelPathInspector.beforeRelativeOpenHook = null
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(moved))
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(trusted))
+        assertTrue(outsideFile.isFile)
+    }
+
+    @Test
+    fun shouldRejectParentSwapBelowTrustedRootAfterBaseOpened() {
+        val trusted = File(tempDir, "trusted-parent").apply { mkdirs() }
+        val container = File(trusted, "container").apply { mkdirs() }
+        val victim = File(container, "inside.bin").apply { writeBytes(byteArrayOf(4, 4)) }
+        val moved = File(trusted, "container-moved")
+        val outside = File(tempDir, "outside-parent-race").apply { mkdirs() }
+        val outsideFile = File(outside, "keep.bin").apply { writeBytes(byteArrayOf(8, 8)) }
+        var locked = false
+        AiModelPathInspector.beforeRelativeOpenHook = { name ->
+            if (!locked && name == container.name) {
+                locked = true
+                Files.move(container.toPath(), moved.toPath())
+                Files.createSymbolicLink(container.toPath(), outside.toPath())
+            }
+        }
+
+        val outcome = AiModelPathInspector.deleteIfExists(victim, trusted)
+
+        assertTrue(locked)
+        assertTrue(outcome is AiModelDeleteOutcome.Failed)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(8, 8)))
+        assertTrue(File(moved, "inside.bin").isFile)
+        AiModelPathInspector.beforeRelativeOpenHook = null
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(moved))
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(container))
+        assertTrue(outsideFile.isFile)
     }
 
     @Test

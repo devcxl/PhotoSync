@@ -2957,6 +2957,9 @@ class AiModelDownloadManagerTest {
         val modelDir = manager.modelDir(spec).apply { mkdirs() }
         manager.modelFile(spec).writeBytes(original)
         val backup = File(modelDir, "${spec.fileName}.bak-legacy").apply { writeBytes(truncated) }
+        val stale = File(modelDir, "${spec.fileName}.old-version").apply {
+            writeBytes(ByteArray(8) { 3 })
+        }
         File(modelDir, ".recovery.properties").writeText(
             "removeFinal=false\nbackupName=${backup.name}\nprobeExisted=false\n"
         )
@@ -2965,18 +2968,82 @@ class AiModelDownloadManagerTest {
         assertFalse(manager.hasPendingRecovery(spec))
         assertTrue(manager.modelFile(spec).readBytes().contentEquals(original))
         assertTrue(backup.readBytes().contentEquals(truncated))
+        assertTrue(stale.isFile)
         assertTrue(
             modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
         )
         assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
-
         val next = runBlocking { manager.download(spec, forceRedownload = true) }
         assertTrue(next.isSuccess)
         assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
-        assertFalse(backup.exists())
+        assertTrue("quarantined backup must survive later install", backup.isFile)
+        assertTrue(backup.readBytes().contentEquals(truncated))
+        assertFalse(stale.exists())
         assertTrue(
             modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
         )
+    }
+
+    @Test
+    fun shouldPreserveAllFilesAndFailForV0RemoveFinalTrueWithoutEvidence() {
+        val original = ByteArray(payload.size) { 4 }
+        val oldProbe = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=77\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        manager.modelFile(spec).writeBytes(original)
+        val probeFile = File(modelDir, ".probe.properties").apply { writeBytes(oldProbe) }
+        val backup = File(modelDir, "${spec.fileName}.bak-keep").apply {
+            writeBytes(original.copyOfRange(0, original.size / 2))
+        }
+        val backupBytes = backup.readBytes()
+        val staging = File(tempDir, ".download-legacy-keep.part").apply { writeBytes(payload) }
+        File(modelDir, ".recovery.properties").writeText(
+            "removeFinal=true\nprobeExisted=false\n"
+        )
+
+        assertFalse(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(original))
+        assertTrue(probeFile.readBytes().contentEquals(oldProbe))
+        assertTrue(backup.readBytes().contentEquals(backupBytes))
+        assertTrue(staging.isFile)
+        assertTrue(
+            modelDir.listFiles()?.any { it.name.startsWith(".recovery.quarantine-") } == true
+        )
+
+        val next = runBlocking { manager.download(spec, forceRedownload = true) }
+        assertTrue(next.isSuccess)
+        assertTrue(backup.isFile)
+        assertTrue(backup.readBytes().contentEquals(backupBytes))
+        assertTrue(staging.isFile)
+    }
+
+    @Test
+    fun shouldRefuseDeletingProtectedFileAliasDuringRecovery() {
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(emptyMap()))
+        val modelDir = manager.modelDir(spec).apply { mkdirs() }
+        manager.modelFile(spec).writeBytes(payload)
+        val probeFile = File(modelDir, ".probe.properties").apply {
+            writeBytes("outcome=SUCCEEDED\nprobedAt=88\n".toByteArray())
+        }
+        val originalProbe = probeFile.readBytes()
+        val backup = File(modelDir, "${spec.fileName}.bak-alias")
+        Files.createLink(backup.toPath(), manager.modelFile(spec).toPath())
+        val digest = sha256Of(payload)
+        File(modelDir, ".recovery.properties").writeText(
+            "version=2\nphase=COMMITTED\nfinalName=${spec.fileName}\n" +
+                "stagingName=.download-alias.part\nbackupName=${backup.name}\n" +
+                "oldModelExisted=true\noldModelSize=${payload.size}\n" +
+                "oldModelDigest=$digest\naction=FINISH_COMMIT\nprobeExisted=false\n"
+        )
+
+        assertFalse(manager.retryPendingRecovery(spec))
+        assertTrue(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertTrue(probeFile.readBytes().contentEquals(originalProbe))
+        assertTrue(backup.isFile)
     }
 
     @Test

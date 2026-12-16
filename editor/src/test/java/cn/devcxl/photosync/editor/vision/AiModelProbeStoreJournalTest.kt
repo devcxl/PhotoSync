@@ -388,7 +388,13 @@ class AiModelProbeStoreJournalTest {
             base + ("backupTempName" to "./model_v2.onnx.bak-path"),
             base + ("backupTempName" to "model_v2.onnx.bak-path.tmp") +
                 ("backupName" to "model_v2.onnx.bak-path.tmp"),
-            base + ("backupName" to "model_v2.onnx.bak-path/child")
+            base + ("backupName" to "model_v2.onnx.bak-path/child"),
+            base + ("backupName" to "model_v2.onnx.bak-ß") +
+                ("backupTempName" to "model_v2.onnx.bak-ss"),
+            base + ("backupName" to "model_v2.onnx.bak-ς") +
+                ("backupTempName" to "model_v2.onnx.bak-σ"),
+            base + ("backupName" to "model_v2.onnx.bak-e\u0301") +
+                ("backupTempName" to "model_v2.onnx.bak-\u00e9")
         )
         for (entries in conflicts) {
             writeProperties(store.recoveryFile(spec), entries)

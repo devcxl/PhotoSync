@@ -9,6 +9,8 @@ import java.util.Locale
 import java.util.Properties
 import java.util.UUID
 
+import android.icu.lang.UCharacter
+
 import timber.log.Timber
 
 /** What the last real install attempt of one model concluded. */
@@ -134,6 +136,23 @@ internal data class AiModelRecoveryState(
     }
 }
 
+/** Full Unicode default case folding + NFC normalization for path-conflict checks. */
+internal fun aiModelFoldCase(value: String): String {
+    val normalized = Normalizer.normalize(value, Normalizer.Form.NFC)
+    val folded = if (aiModelIsAndroidRuntime()) {
+        UCharacter.foldCase(normalized, true)
+    } else {
+        // JVM fallback approximates Unicode default folding including expansions (ß -> ss, ς -> σ).
+        normalized.uppercase(Locale.ROOT).lowercase(Locale.ROOT)
+    }
+    return Normalizer.normalize(folded, Normalizer.Form.NFC)
+}
+
+private fun aiModelIsAndroidRuntime(): Boolean {
+    val vm = System.getProperty("java.vm.name") ?: return false
+    return vm.contains("Dalvik", ignoreCase = true) || vm.contains("ART", ignoreCase = true)
+}
+
 /** Strict SHA-256 normalization: exactly 64 hex characters, uppercase folded to lowercase. */
 internal fun normalizeSha256Digest(raw: String): String? {
     if (raw.length != 64) return null
@@ -173,6 +192,28 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                     directory,
                     "$RECOVERY_QUARANTINE_PREFIX${UUID.randomUUID()}"
                 )
+                val protectedProperties = Properties()
+                try {
+                    if (state.regularFile) {
+                        source.inputStream().use(protectedProperties::load)
+                    }
+                } catch (_: Exception) {
+                }
+                val existingAux = directory.listFiles()
+                    ?.filter { candidate ->
+                        val name = candidate.name
+                        val candidateState = AiModelPathInspector.inspect(candidate)
+                        name.startsWith("${spec.fileName}.bak") &&
+                            name != PROBE_FILE_NAME &&
+                            name != RECOVERY_FILE_NAME &&
+                            !name.startsWith(RECOVERY_QUARANTINE_PREFIX) &&
+                            candidateState is AiModelPathState.Present &&
+                            candidateState.regularFile
+                    }
+                    ?: emptyList()
+                existingAux.forEachIndexed { index, candidate ->
+                    protectedProperties.setProperty("quarantineProtectedName.$index", candidate.name)
+                }
                 val replaced = try {
                     AiModelFileDurability.atomicReplace(source, target)
                 } catch (e: Throwable) {
@@ -180,6 +221,17 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                     false
                 }
                 if (!replaced) return false
+                if (existingAux.isNotEmpty()) {
+                    val rewritten = writePropertiesAtomicallyOutcome(
+                        directory = directory,
+                        target = target,
+                        properties = protectedProperties,
+                        tempPrefix = RECOVERY_TEMP_PREFIX
+                    )
+                    if (rewritten != AiModelJournalWriteOutcome.PERSISTED) {
+                        Timber.w("Could not annotate quarantined journal protection for %s", spec.id)
+                    }
+                }
                 return try {
                     AiModelFileDurability.syncDirectory(directory)
                     true
@@ -934,8 +986,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         return null
     }
 
-    private fun normalizePathKey(name: String): String =
-        Normalizer.normalize(name, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    private fun normalizePathKey(name: String): String = aiModelFoldCase(name)
 
     private fun isSimpleEntryName(name: String): Boolean =
         name.isNotBlank() &&
