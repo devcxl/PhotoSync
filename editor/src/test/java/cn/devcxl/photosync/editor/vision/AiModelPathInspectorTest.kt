@@ -1,0 +1,118 @@
+package cn.devcxl.photosync.editor.vision
+
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+
+import android.app.Application
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Seam under test: strict path classification used before every journal/backup/probe decision.
+ *
+ * Covers the NIO path used on JVM/API 26+ and the direct Os.stat(String): StructStat path used on
+ * API 24/25, including ordinary file, directory/non-regular, ENOENT and non-ENOENT errors.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class AiModelPathInspectorTest {
+
+    private val tempDir: File = Files.createTempDirectory("path-inspector").toFile()
+
+    @After
+    fun tearDown() {
+        AiModelPathInspector.deleteOverride = null
+        AiModelPathInspector.deleteRecursivelyIfExists(tempDir)
+    }
+
+    @Test
+    fun shouldSelectAndroidOsBackendOnlyForApi24And25() {
+        assertEquals(AiModelInspectionBackend.ANDROID_OS, inspectionBackendFor(true, 24))
+        assertEquals(AiModelInspectionBackend.ANDROID_OS, inspectionBackendFor(true, 25))
+        assertEquals(AiModelInspectionBackend.NIO, inspectionBackendFor(true, 26))
+        assertEquals(AiModelInspectionBackend.NIO, inspectionBackendFor(false, 24))
+    }
+
+    @Test
+    fun shouldUseTheRealOsStatStringSignature() {
+        val method = Os::class.java.getMethod("stat", String::class.java)
+        assertEquals("android.system.StructStat", method.returnType.name)
+    }
+
+    @Test
+    fun shouldClassifyNioPathsStrictly() {
+        val file = File(tempDir, "model.onnx").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val directory = File(tempDir, "dir").apply { mkdirs() }
+        val missing = File(tempDir, "missing.onnx")
+        val blockingParent = File(tempDir, "parent-file").apply { writeBytes(byteArrayOf(1)) }
+        val notDirectoryChild = File(blockingParent, "child")
+
+        assertEquals(
+            AiModelPathState.Present(regularFile = true, size = 3L),
+            AiModelPathInspector.inspect(file)
+        )
+        val directoryState = AiModelPathInspector.inspect(directory)
+        assertTrue(directoryState is AiModelPathState.Present && !directoryState.regularFile)
+        assertEquals(AiModelPathState.Missing, AiModelPathInspector.inspect(missing))
+        assertTrue(AiModelPathInspector.inspect(notDirectoryChild) is AiModelPathState.Failed)
+    }
+
+    @Test
+    fun shouldClassifyAndroidOsStatEntriesAndErrorsStrictly() {
+        val file = File(tempDir, "probe.bin")
+        val regular = AiModelPathInspector.inspectAndroidOs(file) {
+            AiModelAndroidStat(OsConstants.S_IFREG or 0x1A4, 42L)
+        }
+        assertEquals(AiModelPathState.Present(regularFile = true, size = 42L), regular)
+
+        val directory = AiModelPathInspector.inspectAndroidOs(file) {
+            AiModelAndroidStat(OsConstants.S_IFDIR or 0x1ED, 0L)
+        }
+        assertEquals(AiModelPathState.Present(regularFile = false, size = 0L), directory)
+
+        val missing = AiModelPathInspector.inspectAndroidOs(file) {
+            throw ErrnoException("missing", OsConstants.ENOENT)
+        }
+        assertEquals(AiModelPathState.Missing, missing)
+
+        val denied = AiModelPathInspector.inspectAndroidOs(file) {
+            throw ErrnoException("denied", OsConstants.EACCES)
+        }
+        assertTrue(denied is AiModelPathState.Failed)
+
+        val ioError = AiModelPathInspector.inspectAndroidOs(file) {
+            throw IOException("io failure")
+        }
+        assertTrue(ioError is AiModelPathState.Failed)
+    }
+
+    @Test
+    fun shouldOnlyTreatExplicitMissingOrDeletedAsDeleteSuccess() {
+        val file = File(tempDir, "delete.bin").apply { writeBytes(byteArrayOf(1)) }
+        val missing = File(tempDir, "absent.bin")
+        val directory = File(tempDir, "delete-dir").apply { mkdirs() }
+
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteIfExists(file))
+        assertEquals(AiModelDeleteOutcome.Missing, AiModelPathInspector.deleteIfExists(missing))
+        assertEquals(AiModelDeleteOutcome.Missing, AiModelPathInspector.deleteIfExists(file))
+        assertTrue(AiModelPathInspector.deleteIfExists(directory) is AiModelDeleteOutcome.Failed)
+
+        val second = File(tempDir, "blocked.bin").apply { writeBytes(byteArrayOf(2)) }
+        AiModelPathInspector.deleteOverride = { target ->
+            if (target == second) AiModelDeleteOutcome.Failed(IOException("permission denied"))
+            else null
+        }
+        assertTrue(AiModelPathInspector.deleteIfExists(second) is AiModelDeleteOutcome.Failed)
+        assertTrue(second.isFile)
+    }
+}

@@ -2,8 +2,9 @@ package cn.devcxl.photosync.editor.vision
 
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
-import java.lang.reflect.InvocationTargetException
+import java.io.SyncFailedException
 import java.util.Properties
 
 import timber.log.Timber
@@ -58,18 +59,44 @@ internal data class AiModelProbeSnapshot(
     val bytes: ByteArray?
 )
 
+/** Restore action recorded alongside the journal phase. */
+internal enum class AiModelRecoveryAction {
+    RESTORE_BACKUP,
+    REMOVE_FINAL,
+    FINISH_COMMIT
+}
+
+/** Durable phase of the two-phase model/probe recovery journal. */
+internal enum class AiModelRecoveryPhase {
+    PREPARED,
+    PREPARING_BACKUP,
+    BACKUP_READY,
+    PROMOTING,
+    PROMOTED,
+    PROBE_WRITING,
+    PROBE_WRITTEN,
+    COMMITTING
+}
+
 /**
- * Pending rollback recovery persisted beside the model until model + probe are consistent again.
+ * Write-ahead recovery journal persisted beside the model before any model/probe/backup mutation.
  *
- * @property backupFileName Name of the retained old-model backup, or `null` when the old model did
- *   not exist.
- * @property removeFinal True when the failed transaction must remove the final file because no old
- *   model existed.
- * @property probeSnapshot Probe journal to restore before clearing the recovery marker.
+ * @property phase Durable transaction stage; [AiModelRecoveryPhase.COMMITTING] is the commit
+ *   intent linearization point, every earlier phase must be rolled back on recovery.
+ * @property finalFileName Final model file name inside the model directory (new path).
+ * @property stagingFileName Unique staging file name under the models root, when still known.
+ * @property backupFileName Old model backup file name inside the model directory (old path).
+ * @property oldModelExisted Whether the transaction replaced an existing model.
+ * @property action Explicit restore action derived from the journal phase and old model state.
+ * @property probeSnapshot Probe journal to restore before clearing the journal.
  */
 internal data class AiModelRecoveryState(
+    val phase: AiModelRecoveryPhase,
+    val finalFileName: String,
+    val stagingFileName: String?,
     val backupFileName: String?,
-    val removeFinal: Boolean,
+    val oldModelExisted: Boolean,
+    val action: AiModelRecoveryAction,
     val probeSnapshot: AiModelProbeSnapshot
 )
 
@@ -87,7 +114,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
     /** File inside the model directory that carries the last probe result. */
     fun probeFile(spec: AiModelSpec): File = File(File(modelsRootDir, spec.id), PROBE_FILE_NAME)
 
-    /** File carrying a pending transactional recovery that must finish before the next install. */
+    /** File carrying the durable write-ahead transaction journal. */
     fun recoveryFile(spec: AiModelSpec): File =
         File(File(modelsRootDir, spec.id), RECOVERY_FILE_NAME)
 
@@ -95,7 +122,10 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
     @Synchronized
     fun read(spec: AiModelSpec): AiModelProbeResult {
         val file = probeFile(spec)
-        if (!file.isFile) return NOT_PROBED_RESULT
+        val state = AiModelPathInspector.inspect(file)
+        if (state !is AiModelPathState.Present || !state.regularFile) {
+            return NOT_PROBED_RESULT
+        }
         return try {
             val properties = Properties()
             file.inputStream().use(properties::load)
@@ -140,11 +170,11 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
     fun snapshot(spec: AiModelSpec): Result<AiModelProbeSnapshot> {
         val file = probeFile(spec)
         return try {
-            when (val state = probePathState(file)) {
-                ProbePathState.Missing -> Result.success(
+            when (val state = AiModelPathInspector.inspect(file)) {
+                AiModelPathState.Missing -> Result.success(
                     AiModelProbeSnapshot(existed = false, bytes = null)
                 )
-                is ProbePathState.Present -> {
+                is AiModelPathState.Present -> {
                     if (!state.regularFile) {
                         Result.failure(
                             IOException("Probe journal of ${spec.id} is not a regular file")
@@ -155,7 +185,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                         )
                     }
                 }
-                is ProbePathState.Failed -> {
+                is AiModelPathState.Failed -> {
                     Timber.w(state.error, "Could not inspect the probe journal of %s", spec.id)
                     Result.failure(state.error)
                 }
@@ -174,21 +204,22 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
     fun restore(spec: AiModelSpec, snapshot: AiModelProbeSnapshot): Boolean {
         val target = probeFile(spec)
         if (!snapshot.existed) {
-            return when (val state = probePathState(target)) {
-                ProbePathState.Missing -> true
-                is ProbePathState.Failed -> {
+            return when (val state = AiModelPathInspector.inspect(target)) {
+                AiModelPathState.Missing -> true
+                is AiModelPathState.Failed -> {
                     Timber.w(state.error, "Could not inspect the probe journal to clear it")
                     false
                 }
-                is ProbePathState.Present -> {
+                is AiModelPathState.Present -> {
                     if (!state.regularFile) {
                         Timber.w("Probe journal path of %s is not a regular file", spec.id)
                         false
-                    } else if (!target.delete()) {
-                        Timber.w("Could not remove the rolled-back probe journal of %s", spec.id)
-                        false
                     } else {
-                        true
+                        val outcome = AiModelPathInspector.deleteIfExists(target)
+                        if (!outcome.succeeded) {
+                            Timber.w("Could not remove the rolled-back probe journal of %s", spec.id)
+                        }
+                        outcome.succeeded
                     }
                 }
             }
@@ -199,73 +230,53 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             Timber.w("Could not recreate the probe directory of %s", spec.id)
             return false
         }
-        when (val state = probePathState(target)) {
-            is ProbePathState.Failed -> {
+        when (val state = AiModelPathInspector.inspect(target)) {
+            is AiModelPathState.Failed -> {
                 Timber.w(state.error, "Could not inspect the probe journal before restoring it")
                 return false
             }
-            is ProbePathState.Present -> if (!state.regularFile) {
+            is AiModelPathState.Present -> if (!state.regularFile) {
                 Timber.w("Probe journal path of %s is not a regular file", spec.id)
                 return false
             }
-            ProbePathState.Missing -> Unit
+            AiModelPathState.Missing -> Unit
         }
-        val temporary = try {
-            File.createTempFile(PROBE_TEMP_PREFIX, ".tmp", directory)
-        } catch (e: IOException) {
-            Timber.w(e, "Could not create a probe restore file of %s", spec.id)
-            return false
-        } catch (e: SecurityException) {
-            Timber.w(e, "Could not create a probe restore file of %s", spec.id)
-            return false
-        }
-        return try {
-            temporary.writeBytes(bytes)
-            if (!temporary.renameTo(target)) {
-                temporary.copyTo(target, overwrite = true)
-                temporary.delete()
-            }
-            true
-        } catch (e: IOException) {
-            Timber.w(e, "Could not restore the probe journal of %s", spec.id)
-            temporary.delete()
-            false
-        } catch (e: SecurityException) {
-            Timber.w(e, "Could not restore the probe journal of %s", spec.id)
-            temporary.delete()
-            false
-        }
+        val parent = directory ?: target.parentFile ?: return false
+        return writeBytesAtomically(
+            directory = parent,
+            target = target,
+            bytes = bytes,
+            tempPrefix = PROBE_TEMP_PREFIX
+        )
     }
 
     /** Removes a probe journal whose content cannot be trusted; never deletes unknown paths. */
     @Synchronized
     fun clear(spec: AiModelSpec): Boolean {
         val target = probeFile(spec)
-        return when (val state = probePathState(target)) {
-            ProbePathState.Missing -> true
-            is ProbePathState.Failed -> {
+        return when (val state = AiModelPathInspector.inspect(target)) {
+            AiModelPathState.Missing -> true
+            is AiModelPathState.Failed -> {
                 Timber.w(state.error, "Could not inspect the probe journal to clear it")
                 false
             }
-            is ProbePathState.Present -> {
-                if (!state.regularFile) {
-                    false
-                } else if (!target.delete()) {
+            is AiModelPathState.Present -> {
+                if (!state.regularFile) return false
+                val outcome = AiModelPathInspector.deleteIfExists(target)
+                if (!outcome.succeeded) {
                     Timber.w("Could not clear the probe journal of %s", spec.id)
-                    false
-                } else {
-                    true
                 }
+                outcome.succeeded
             }
         }
     }
 
-    /** True when a recovery marker exists, even if it later turns out to be unreadable. */
+    /** True when a recovery journal exists, even if it later turns out to be unreadable. */
     @Synchronized
     fun hasRecoveryMarker(spec: AiModelSpec): Boolean =
-        probePathState(recoveryFile(spec)) != ProbePathState.Missing
+        AiModelPathInspector.inspect(recoveryFile(spec)) != AiModelPathState.Missing
 
-    /** Writes the pending rollback recovery marker atomically. */
+    /** Writes and fsyncs the durable recovery journal atomically. */
     @Synchronized
     fun writeRecovery(spec: AiModelSpec, state: AiModelRecoveryState): Boolean {
         val directory = File(modelsRootDir, spec.id)
@@ -274,8 +285,12 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             return false
         }
         val properties = Properties().apply {
+            setProperty(KEY_PHASE, state.phase.name)
+            setProperty(KEY_FINAL_NAME, state.finalFileName)
+            state.stagingFileName?.let { setProperty(KEY_STAGING_NAME, it) }
             state.backupFileName?.let { setProperty(KEY_BACKUP_NAME, it) }
-            setProperty(KEY_REMOVE_FINAL, state.removeFinal.toString())
+            setProperty(KEY_OLD_MODEL_EXISTED, state.oldModelExisted.toString())
+            setProperty(KEY_ACTION, state.action.name)
             setProperty(KEY_PROBE_EXISTED, state.probeSnapshot.existed.toString())
             state.probeSnapshot.bytes?.let { setProperty(KEY_PROBE_BYTES, it.toHex()) }
         }
@@ -287,15 +302,15 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         )
     }
 
-    /** Reads the pending recovery marker; `null` means none exists. */
+    /** Reads the durable recovery journal; `null` means none exists. */
     @Synchronized
     fun readRecovery(spec: AiModelSpec): Result<AiModelRecoveryState?> {
         val file = recoveryFile(spec)
         return try {
-            when (val state = probePathState(file)) {
-                ProbePathState.Missing -> Result.success(null)
-                is ProbePathState.Failed -> Result.failure(state.error)
-                is ProbePathState.Present -> {
+            when (val state = AiModelPathInspector.inspect(file)) {
+                AiModelPathState.Missing -> Result.success(null)
+                is AiModelPathState.Failed -> Result.failure(state.error)
+                is AiModelPathState.Present -> {
                     if (!state.regularFile) {
                         Result.failure(
                             IOException("Recovery marker of ${spec.id} is not a regular file")
@@ -303,28 +318,46 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                     } else {
                         val properties = Properties()
                         file.inputStream().use(properties::load)
-                        val backupName = properties.getProperty(KEY_BACKUP_NAME)
-                        val removeFinal = properties.getProperty(KEY_REMOVE_FINAL)
+                        val phase = properties.getProperty(KEY_PHASE)
+                            ?.let { runCatching { AiModelRecoveryPhase.valueOf(it) }.getOrNull() }
+                            ?: return Result.failure(
+                                IOException("Recovery marker of ${spec.id} has no valid phase")
+                            )
+                        val finalName = properties.getProperty(KEY_FINAL_NAME)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: return Result.failure(
+                                IOException("Recovery marker of ${spec.id} has no final path")
+                            )
+                        val oldModelExisted = properties.getProperty(KEY_OLD_MODEL_EXISTED)
                             ?.toBooleanStrictOrNull()
                             ?: return Result.failure(
-                                IOException("Recovery marker of ${spec.id} has no valid mode")
+                                IOException("Recovery marker of ${spec.id} has no model state")
+                            )
+                        val action = properties.getProperty(KEY_ACTION)
+                            ?.let { runCatching { AiModelRecoveryAction.valueOf(it) }.getOrNull() }
+                            ?: return Result.failure(
+                                IOException("Recovery marker of ${spec.id} has no action")
                             )
                         val probeExisted = properties.getProperty(KEY_PROBE_EXISTED)
                             ?.toBooleanStrictOrNull()
                             ?: return Result.failure(
                                 IOException("Recovery marker of ${spec.id} has no probe state")
                             )
-                        val probeBytes = properties.getProperty(KEY_PROBE_BYTES)
-                            ?.let { it.hexToBytesOrNull() }
-                        if (properties.getProperty(KEY_PROBE_BYTES) != null && probeBytes == null) {
+                        val probeBytesRaw = properties.getProperty(KEY_PROBE_BYTES)
+                        val probeBytes = probeBytesRaw?.hexToBytesOrNull()
+                        if (probeBytesRaw != null && probeBytes == null) {
                             return Result.failure(
                                 IOException("Recovery marker of ${spec.id} has invalid bytes")
                             )
                         }
                         Result.success(
                             AiModelRecoveryState(
-                                backupFileName = backupName,
-                                removeFinal = removeFinal,
+                                phase = phase,
+                                finalFileName = finalName,
+                                stagingFileName = properties.getProperty(KEY_STAGING_NAME),
+                                backupFileName = properties.getProperty(KEY_BACKUP_NAME),
+                                oldModelExisted = oldModelExisted,
+                                action = action,
                                 probeSnapshot = AiModelProbeSnapshot(probeExisted, probeBytes)
                             )
                         )
@@ -340,25 +373,23 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         }
     }
 
-    /** Clears the pending recovery marker after a full rollback/recovery succeeded. */
+    /** Clears the recovery journal strictly; only explicit absence or successful delete succeeds. */
     @Synchronized
     fun clearRecovery(spec: AiModelSpec): Boolean {
         val target = recoveryFile(spec)
-        return when (val state = probePathState(target)) {
-            ProbePathState.Missing -> true
-            is ProbePathState.Failed -> {
+        return when (val state = AiModelPathInspector.inspect(target)) {
+            AiModelPathState.Missing -> true
+            is AiModelPathState.Failed -> {
                 Timber.w(state.error, "Could not inspect the recovery marker of %s", spec.id)
                 false
             }
-            is ProbePathState.Present -> {
-                if (!state.regularFile) {
-                    false
-                } else if (!target.delete()) {
+            is AiModelPathState.Present -> {
+                if (!state.regularFile) return false
+                val outcome = AiModelPathInspector.deleteIfExists(target)
+                if (!outcome.succeeded) {
                     Timber.w("Could not clear the recovery marker of %s", spec.id)
-                    false
-                } else {
-                    true
                 }
+                outcome.succeeded
             }
         }
     }
@@ -396,6 +427,28 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         properties: Properties,
         tempPrefix: String
     ): Boolean {
+        return writeFileAtomically(directory, target, tempPrefix) { stream ->
+            properties.store(stream, null)
+        }
+    }
+
+    private fun writeBytesAtomically(
+        directory: File,
+        target: File,
+        bytes: ByteArray,
+        tempPrefix: String
+    ): Boolean {
+        return writeFileAtomically(directory, target, tempPrefix) { stream ->
+            stream.write(bytes)
+        }
+    }
+
+    private fun writeFileAtomically(
+        directory: File,
+        target: File,
+        tempPrefix: String,
+        write: (FileOutputStream) -> Unit
+    ): Boolean {
         val temporary = try {
             File.createTempFile(tempPrefix, ".tmp", directory)
         } catch (e: IOException) {
@@ -406,19 +459,32 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             return false
         }
         return try {
-            temporary.outputStream().use { properties.store(it, null) }
+            FileOutputStream(temporary).use { stream ->
+                write(stream)
+                stream.flush()
+                try {
+                    stream.fd.sync()
+                } catch (e: SyncFailedException) {
+                    Timber.w(e, "fsync is unavailable for %s", temporary.name)
+                }
+            }
             if (!temporary.renameTo(target)) {
                 temporary.copyTo(target, overwrite = true)
-                temporary.delete()
+                val cleanup = AiModelPathInspector.deleteIfExists(temporary)
+                if (!cleanup.succeeded) {
+                    Timber.w("Could not delete the temporary journal %s", temporary.name)
+                    return false
+                }
             }
+            AiModelPathInspector.syncDirectory(directory)
             true
         } catch (e: IOException) {
             Timber.w(e, "Could not persist a journal file in %s", directory.name)
-            temporary.delete()
+            AiModelPathInspector.deleteIfExists(temporary)
             false
         } catch (e: SecurityException) {
             Timber.w(e, "Could not persist a journal file in %s", directory.name)
-            temporary.delete()
+            AiModelPathInspector.deleteIfExists(temporary)
             false
         }
     }
@@ -436,102 +502,6 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
 
     private fun parseReason(raw: String?): AiModelFailureReason? =
         raw?.let { runCatching { AiModelFailureReason.valueOf(it) }.getOrNull() }
-
-    private sealed interface ProbePathState {
-        data object Missing : ProbePathState
-
-        data class Present(val regularFile: Boolean, val size: Long) : ProbePathState
-
-        data class Failed(val error: Throwable) : ProbePathState
-    }
-
-    private fun probePathState(file: File): ProbePathState {
-        probePathStateViaNio(file)?.let { return it }
-        probePathStateViaAndroidOs(file)?.let { return it }
-        return ProbePathState.Failed(
-            IOException("Path ${file.name} could not be inspected safely")
-        )
-    }
-
-    private fun probePathStateViaNio(file: File): ProbePathState? {
-        return try {
-            val path = File::class.java.getMethod("toPath").invoke(file)
-            val pathClass = Class.forName("java.nio.file.Path")
-            val filesClass = Class.forName("java.nio.file.Files")
-            val linkOptionClass = Class.forName("java.nio.file.LinkOption")
-            val options = java.lang.reflect.Array.newInstance(linkOptionClass, 0)
-            val readAttributes = filesClass.getMethod(
-                "readAttributes",
-                pathClass,
-                Class::class.java,
-                options.javaClass
-            )
-            val attributesClass = Class.forName("java.nio.file.attribute.BasicFileAttributes")
-            val attributes = readAttributes.invoke(null, path, attributesClass, options)
-            val regular = attributesClass.getMethod("isRegularFile").invoke(attributes) as Boolean
-            val size = attributesClass.getMethod("size").invoke(attributes) as Long
-            ProbePathState.Present(regularFile = regular, size = size)
-        } catch (e: InvocationTargetException) {
-            val cause = e.cause ?: e
-            if (isNoSuchFile(cause)) ProbePathState.Missing else ProbePathState.Failed(cause)
-        } catch (e: ReflectiveOperationException) {
-            null
-        } catch (e: SecurityException) {
-            ProbePathState.Failed(e)
-        }
-    }
-
-    private fun probePathStateViaAndroidOs(file: File): ProbePathState? {
-        return try {
-            val osClass = Class.forName("android.system.Os")
-            val structStatClass = Class.forName("android.system.StructStat")
-            val constantsClass = Class.forName("android.system.OsConstants")
-            val structStat = structStatClass.getConstructor().newInstance()
-            osClass.getMethod("stat", String::class.java, structStatClass)
-                .invoke(null, file.absolutePath, structStat)
-            val mode = structStatClass.getField("st_mode").getInt(structStat)
-            val formatMask = constantsClass.getField("S_IFMT").getInt(null)
-            val regularMask = constantsClass.getField("S_IFREG").getInt(null)
-            val size = structStatClass.getField("st_size").getLong(structStat)
-            ProbePathState.Present(
-                regularFile = (mode and formatMask) == regularMask,
-                size = size
-            )
-        } catch (e: InvocationTargetException) {
-            val cause = e.cause ?: e
-            val errnoExceptionClass = runCatching {
-                Class.forName("android.system.ErrnoException")
-            }.getOrNull()
-            if (errnoExceptionClass != null && errnoExceptionClass.isInstance(cause)) {
-                val errno = runCatching {
-                    errnoExceptionClass.getField("errno").getInt(cause)
-                }.getOrNull()
-                val enoent = runCatching {
-                    Class.forName("android.system.OsConstants").getField("ENOENT").getInt(null)
-                }.getOrNull()
-                if (errno != null && enoent != null && errno == enoent) {
-                    ProbePathState.Missing
-                } else {
-                    ProbePathState.Failed(cause)
-                }
-            } else {
-                ProbePathState.Failed(cause)
-            }
-        } catch (e: ReflectiveOperationException) {
-            null
-        } catch (e: SecurityException) {
-            ProbePathState.Failed(e)
-        }
-    }
-
-    private fun isNoSuchFile(error: Throwable): Boolean {
-        var current: Throwable? = error
-        while (current != null) {
-            if (current.javaClass.name == "java.nio.file.NoSuchFileException") return true
-            current = current.cause
-        }
-        return false
-    }
 
     private fun ByteArray.toHex(): String = buildString(size * 2) {
         for (byte in this@toHex) {
@@ -561,8 +531,12 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         const val KEY_OUTCOME = "outcome"
         const val KEY_REASON = "reason"
         const val KEY_PROBED_AT = "probedAt"
+        const val KEY_PHASE = "phase"
+        const val KEY_FINAL_NAME = "finalName"
+        const val KEY_STAGING_NAME = "stagingName"
         const val KEY_BACKUP_NAME = "backupName"
-        const val KEY_REMOVE_FINAL = "removeFinal"
+        const val KEY_OLD_MODEL_EXISTED = "oldModelExisted"
+        const val KEY_ACTION = "action"
         const val KEY_PROBE_EXISTED = "probeExisted"
         const val KEY_PROBE_BYTES = "probeBytesHex"
         const val HEX_CHARS = "0123456789abcdef"
