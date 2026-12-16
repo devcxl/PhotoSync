@@ -41,16 +41,10 @@ interface GallerySink {
     /**
      * Deletes any pending `IS_PENDING` gallery entry or legacy temporary file left by a cancelled
      * or interrupted save. Called when the editor cancels export work on destruction; idempotent.
+     *
+     * Entries that already published successfully are never removed by this cleanup.
      */
     fun cleanupPendingWrites() {}
-
-    /**
-     * Removes a gallery entry that was published just as the export was cancelled.
-     *
-     * @param uri Entry returned by [save].
-     * @return True when the entry was removed.
-     */
-    fun delete(uri: Uri): Boolean = false
 
     companion object {
         const val JPEG_MIME = "image/jpeg"

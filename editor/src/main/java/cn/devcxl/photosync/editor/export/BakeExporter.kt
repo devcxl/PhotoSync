@@ -253,10 +253,9 @@ class BakeExporter(
             }
         )
         if (!isActive()) {
-            if (uri != null) {
-                runCatching { gallerySink.delete(uri) }
-                    .onFailure { error -> Timber.w(error, "Could not delete a cancelled export") }
-            }
+            // Once the sink has published the entry, ownership has transferred to the gallery:
+            // cancellation cleanup only removes still-pending transaction state, never a
+            // successfully published photo.
             cleanupCancelledOutput()
             throw CancellationException("Bake cancelled before publishing")
         }

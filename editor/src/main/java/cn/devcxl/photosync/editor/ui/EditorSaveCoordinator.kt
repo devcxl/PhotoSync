@@ -191,8 +191,17 @@ internal class EditorSaveCoordinator(
     private val sourceLease: EditorSaveSourceLease = EditorSaveSourceLease()
 ) {
 
+    private enum class PreviewOwnership {
+        /** Rendered locally and not yet claimed by a database commit. */
+        UNPUBLISHED,
+        /** A store commit is in progress; ownership can only be resolved by its outcome. */
+        COMMITTING,
+        /** Committed to the saved row; cleanup must never delete the file. */
+        OWNED
+    }
+
     private val outputLock = Any()
-    private val pendingPreviews = mutableSetOf<String>()
+    private val pendingPreviews = mutableMapOf<String, PreviewOwnership>()
     @Volatile
     private var released: Boolean = false
 
@@ -250,14 +259,27 @@ internal class EditorSaveCoordinator(
         if (released) return
         released = true
         val orphaned = synchronized(outputLock) {
-            val snapshot = pendingPreviews.toList()
-            pendingPreviews.clear()
-            snapshot
+            val paths = pendingPreviews
+                .filterValues { it == PreviewOwnership.UNPUBLISHED }
+                .keys
+                .toList()
+            paths.forEach { pendingPreviews.remove(it) }
+            paths
         }
         if (orphaned.isNotEmpty()) {
             Timber.i("Discarding %d unpublished preview cache file(s) for photoId=%d", orphaned.size, photoId)
         }
         orphaned.forEach(::deletePreviewFile)
+        val committing = synchronized(outputLock) {
+            pendingPreviews.count { it.value == PreviewOwnership.COMMITTING }
+        }
+        if (committing > 0) {
+            Timber.i(
+                "Deferring cleanup of %d committing preview cache file(s) for photoId=%d",
+                committing,
+                photoId
+            )
+        }
     }
 
     private fun ensureNotReleased() {
@@ -268,11 +290,30 @@ internal class EditorSaveCoordinator(
     }
 
     private fun registerPendingPreview(path: String) {
-        synchronized(outputLock) { pendingPreviews += path }
+        synchronized(outputLock) { pendingPreviews[path] = PreviewOwnership.UNPUBLISHED }
     }
 
-    private fun removePendingPreview(path: String): Boolean = synchronized(outputLock) {
-        pendingPreviews.remove(path)
+    /**
+     * Claims [path] for the database commit phase atomically with [released].
+     *
+     * @return False when teardown already won, so the caller must abort without calling the store.
+     */
+    private fun claimPreviewForCommit(path: String?): Boolean = synchronized(outputLock) {
+        if (released) {
+            false
+        } else {
+            if (path != null) {
+                pendingPreviews[path] = PreviewOwnership.COMMITTING
+            }
+            true
+        }
+    }
+
+    private fun transferPreviewToSavedRow(path: String) {
+        synchronized(outputLock) {
+            pendingPreviews[path] = PreviewOwnership.OWNED
+            pendingPreviews.remove(path)
+        }
     }
 
     private fun deletePreviewFile(path: String) {
@@ -321,8 +362,9 @@ internal class EditorSaveCoordinator(
             graph.copy(geometry = graph.geometry.copy(liquify = null)).isIdentity()
 
         val previewHolder = AtomicReference<String?>(null)
-        var commitAttempted = false
+        var keepPreviewOnAmbiguousCancel = false
         var succeeded = false
+        val storeInvoked = AtomicBoolean(false)
         try {
             // The preview goes first: it only adds a uniquely named cache file, so a failed render
             // can abort the save before a payload is added or a previous payload is retired.
@@ -360,29 +402,40 @@ internal class EditorSaveCoordinator(
                 Timber.e("EditorHostRegistry.editStore is null; edit cannot be persisted")
                 return false
             }
-            // Commit point: a cancellation that raced the render must not reach the store.
+            // Commit point: atomically check teardown and claim the preview for the commit phase.
             currentCoroutineContext().ensureActive()
-            ensureNotReleased()
-            commitAttempted = true
+            if (!claimPreviewForCommit(previewPath)) {
+                ensureNotReleased()
+                return false
+            }
             withContext(Dispatchers.IO) {
+                storeInvoked.set(true)
                 store.saveEditForPhoto(
                     photoId = photoId,
                     graph = finalGraph,
                     previewCachePath = previewPath
                 )
+                // Ownership transfers at the store's successful return, before any suspension back
+                // to the caller: a teardown racing that return can no longer delete the file.
+                previewPath?.let(::transferPreviewToSavedRow)
             }
             succeeded = true
             return true
+        } catch (cancelled: CancellationException) {
+            if (storeInvoked.get()) {
+                // The store transaction started; its outcome is ambiguous from a cancellation.
+                // Keeping the preview avoids deleting a file a committed row may reference.
+                keepPreviewOnAmbiguousCancel = true
+            }
+            throw cancelled
         } finally {
             val written = previewHolder.get()
             if (written != null) {
-                removePendingPreview(written)
-                if (!succeeded) {
-                    // A cancellation inside the store's own transaction is ambiguous (the row may
-                    // have committed); keep the preview in that one case. Every earlier
-                    // cancellation/failure cannot be referenced by a row, so delete the orphan.
-                    val cancelledInsideCommit = commitAttempted && !currentCoroutineContext().isActive
-                    if (!cancelledInsideCommit) deletePreviewFile(written)
+                val ownership = synchronized(outputLock) { pendingPreviews.remove(written) }
+                if (ownership != null && ownership != PreviewOwnership.OWNED &&
+                    !succeeded && !keepPreviewOnAmbiguousCancel
+                ) {
+                    deletePreviewFile(written)
                 }
             }
         }
