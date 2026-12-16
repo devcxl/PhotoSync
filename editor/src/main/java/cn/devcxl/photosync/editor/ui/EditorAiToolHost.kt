@@ -29,6 +29,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.widgets.SubjectPanelView
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 
 /**
  * Owns every AI tool of the editor: the shared inference bar, the subject cut-out, the erase brush
@@ -57,7 +58,8 @@ internal class EditorAiToolHost(
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
     private val onRawDenoiseCancel: () -> Unit = {},
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     private val inferenceBar = AiInferenceBarController(
@@ -96,7 +98,9 @@ internal class EditorAiToolHost(
             scope = scope,
             inferenceBar = inferenceBar,
             onImportRequested = { launchImport(::importRawDenoiseModel) },
-            feedback = feedback
+            feedback = feedback,
+            modalRequester = modalRequester,
+            modalTrigger = { binding.rawDenoisePanel.rawDenoiseSwitch }
         )
         subjectController = EditorSubjectController(
             context = context,
@@ -110,7 +114,8 @@ internal class EditorAiToolHost(
             onGraphCommitted = { _, _ -> onGraphChanged() },
             onImportRequested = { launchImport(subjectController::importModel) },
             onRepaintRequested = onRepaintRequested,
-            feedback = feedback
+            feedback = feedback,
+            modalRequester = modalRequester
         )
         skyController = EditorSkyController(
             context = context,
@@ -145,7 +150,8 @@ internal class EditorAiToolHost(
                 subjectController.refreshSourceComposite(undoController.currentGraph)
             },
             launchImport = launchImport,
-            feedback = feedback
+            feedback = feedback,
+            modalRequester = modalRequester
         )
         binding.subjectPanel.root.gradingListener = object : SubjectPanelView.GradingListener {
             override fun onSubjectAdjusted(subject: SubjectOps) =
@@ -168,7 +174,8 @@ internal class EditorAiToolHost(
             onCloudLayerPreview = { layer ->
                 onPreviewGraph(undoController.currentGraph.copy(cloudLayer = layer))
             },
-            feedback = feedback
+            feedback = feedback,
+            modalRequester = modalRequester
         )
         cloud.installGeometryGuard(undoController)
     }

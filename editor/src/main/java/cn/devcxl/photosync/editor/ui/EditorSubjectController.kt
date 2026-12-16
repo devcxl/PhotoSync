@@ -18,6 +18,7 @@ import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
@@ -52,7 +53,8 @@ internal class EditorSubjectController(
     private val onGraphCommitted: (EditGraph, EditParameterKey) -> Unit,
     onImportRequested: () -> Unit,
     onRepaintRequested: () -> Unit,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     /**
@@ -71,7 +73,8 @@ internal class EditorSubjectController(
         scope = scope,
         inferenceBar = inferenceBar,
         onImportRequested = onImportRequested,
-        feedback = feedback
+        feedback = feedback,
+        modalRequester = modalRequester
     )
     private val composites = SubjectCompositeRefresher(
         filesDir = filesDir,

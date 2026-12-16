@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
+import android.view.View
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,6 +19,8 @@ import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
 import cn.devcxl.photosync.editor.vision.AiModelInstallUi
 import cn.devcxl.photosync.editor.vision.AiModelSpec
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 
 /**
  * Owns the on-demand install flow of the pinned TreeNet Light artifact.
@@ -33,7 +36,9 @@ internal class RawDenoiseModelInstaller(
     private val scope: CoroutineScope,
     private val inferenceBar: AiInferenceBarController,
     private val onImportRequested: () -> Unit,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null,
+    private val modalTrigger: () -> View? = { null }
 ) {
 
     private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
@@ -69,19 +74,39 @@ internal class RawDenoiseModelInstaller(
             partialBytes = downloads.partFile(spec).takeIf { it.isFile }?.length() ?: 0L,
             lastProbe = downloads.lastProbeResult(spec)
         )
+        val onDismiss = {
+            // A positive/neutral button dismisses the sheet too; only a plain cancel may drop
+            // the readiness callback before either install path had a chance to run.
+            if (!installStarted) pendingReady = null
+        }
+        val onImport = {
+            installStarted = true
+            onImportRequested()
+        }
+        val requester = modalRequester
+        if (requester != null) {
+            val shown = requester.request(
+                EditorModalRequest.AiModelInstall(
+                    spec = spec,
+                    onDownload = ::download,
+                    onImport = onImport,
+                    onDismiss = onDismiss,
+                    state = state,
+                    trigger = modalTrigger()
+                )
+            )
+            if (!shown) {
+                installStarted = false
+                pendingReady = null
+            }
+            return
+        }
         AiModelPromptDialog.show(
             context = context,
             spec = spec,
             onDownload = ::download,
-            onImport = {
-                installStarted = true
-                onImportRequested()
-            },
-            onDismiss = {
-                // A positive/neutral button dismisses the sheet too; only a plain cancel may drop
-                // the readiness callback before either install path had a chance to run.
-                if (!installStarted) pendingReady = null
-            },
+            onImport = onImport,
+            onDismiss = onDismiss,
             state = state
         )
     }

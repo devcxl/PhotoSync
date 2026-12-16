@@ -5,7 +5,6 @@ import java.util.UUID
 
 import android.content.Context
 import android.view.View
-import android.widget.EditText
 import android.widget.PopupMenu
 
 import androidx.appcompat.app.AlertDialog
@@ -26,9 +25,12 @@ import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.PresetGraphMerger
+import cn.devcxl.photosync.editor.ui.AndroidEditorModalPresenter
 import cn.devcxl.photosync.editor.ui.EditorFeedback
 import cn.devcxl.photosync.editor.ui.NoOpEditorFeedback
 import cn.devcxl.photosync.editor.ui.widgets.PresetPanelView
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 
 /**
  * Binds the `预设` panel to the host `EditStore`: saves the current look, applies a preset onto the
@@ -44,7 +46,8 @@ internal class PresetPanelBinder(
     private val undoController: EditorUndoController,
     private val owner: LifecycleOwner,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
-    private val host: Host
+    private val host: Host,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     /** Callbacks the activity implements when a preset changes the graph. */
@@ -156,7 +159,11 @@ internal class PresetPanelBinder(
         // Persist the whole appearance (grade + portrait work) but never this frame's crop:
         // a preset that carried the crop would letterbox the next photo.
         val graphJson = EditGraphJsonCodec.encode(PresetGraphMerger.extractPreset(graph))
-        showNamePrompt(R.string.editor_preset_save_title, null) { name -> persistPreset(name, graphJson) }
+        showNamePrompt(
+            titleRes = R.string.editor_preset_save_title,
+            initial = null,
+            trigger = binding.presetPanel.presetSaveCurrentChip
+        ) { name -> persistPreset(name, graphJson) }
     }
 
     private fun persistPreset(name: String, graphJson: String) {
@@ -193,14 +200,21 @@ internal class PresetPanelBinder(
             menu.menu.add(0, MENU_RENAME, 1, R.string.editor_preset_menu_rename)
             menu.menu.add(0, MENU_DELETE, 2, R.string.editor_preset_menu_delete)
         }
-        menu.setOnMenuItemClickListener { item -> onPresetMenuItem(item.itemId, preset, isLive) }
+        menu.setOnMenuItemClickListener { item ->
+            onPresetMenuItem(item.itemId, preset, isLive, anchor)
+        }
         menu.show()
     }
 
-    private fun onPresetMenuItem(itemId: Int, preset: UserPresetRecord, isLive: Boolean): Boolean {
+    private fun onPresetMenuItem(
+        itemId: Int,
+        preset: UserPresetRecord,
+        isLive: Boolean,
+        anchor: View
+    ): Boolean {
         when (itemId) {
             MENU_TOGGLE_LIVE -> toggleLivePreset(preset.id, isLive)
-            MENU_RENAME -> showRenamePrompt(preset)
+            MENU_RENAME -> showRenamePrompt(preset, anchor)
             MENU_DELETE -> confirmDelete(preset)
             else -> Unit
         }
@@ -220,8 +234,12 @@ internal class PresetPanelBinder(
         feedback.show(messageRes)
     }
 
-    private fun showRenamePrompt(preset: UserPresetRecord) {
-        showNamePrompt(R.string.editor_preset_rename_title, preset.name) { name ->
+    private fun showRenamePrompt(preset: UserPresetRecord, trigger: View?) {
+        showNamePrompt(
+            titleRes = R.string.editor_preset_rename_title,
+            initial = preset.name,
+            trigger = trigger
+        ) { name ->
             renamePreset(preset.id, name)
         }
     }
@@ -260,21 +278,24 @@ internal class PresetPanelBinder(
         }
     }
 
-    private fun showNamePrompt(titleRes: Int, initial: String?, onName: (String) -> Unit) {
-        val input = EditText(context).apply {
-            setSingleLine(true)
-            setText(initial ?: "")
-            setHint(R.string.editor_preset_save_hint)
+    private fun showNamePrompt(
+        titleRes: Int,
+        initial: String?,
+        trigger: View?,
+        onName: (String) -> Unit
+    ) {
+        val request = EditorModalRequest.PresetNameInput(
+            titleRes = titleRes,
+            initialName = initial,
+            onConfirm = onName,
+            trigger = trigger
+        )
+        val requester = modalRequester
+        if (requester != null) {
+            requester.request(request)
+            return
         }
-        AlertDialog.Builder(context)
-            .setTitle(titleRes)
-            .setView(input)
-            .setPositiveButton(R.string.editor_hint_confirm) { _, _ ->
-                val name = input.text?.toString()?.trim().orEmpty()
-                if (name.isNotEmpty()) onName(name)
-            }
-            .setNegativeButton(R.string.editor_hint_cancel, null)
-            .show()
+        AndroidEditorModalPresenter(context).show(request) {}
     }
 
     private companion object {

@@ -25,6 +25,7 @@ import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
 
 /**
@@ -43,7 +44,8 @@ internal class EditorPanelController(
     private val host: Host,
     lutStore: CubeLutStore,
     owner: LifecycleOwner,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     /** Host callbacks that keep the preview canvas in sync with the drawer. */
@@ -224,7 +226,8 @@ internal class EditorPanelController(
             }
 
             override fun onLiveTetherPresetChanged(presetId: String?) = Unit
-        }
+        },
+        modalRequester = modalRequester
     )
     private val aspectRow = CropAspectChipRow(context, binding, ::applyAspectPreset)
     private val chipRow = SubToolChipRow(

@@ -17,6 +17,8 @@ import cn.devcxl.photosync.editor.vision.AiModelDownloadCancellation
 import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
 import cn.devcxl.photosync.editor.vision.AiModelInstallUi
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 
 /**
  * Owns the on-demand MODNet install flow of the subject tool.
@@ -32,7 +34,8 @@ internal class SubjectModelInstaller(
     private val scope: CoroutineScope,
     private val inferenceBar: AiInferenceBarController,
     private val onImportRequested: () -> Unit,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
@@ -71,14 +74,33 @@ internal class SubjectModelInstaller(
         feedback.show(message)
     }
 
-    /** Shows the shared download/SAF-import sheet, including the last failure reason if any. */
-    fun showPrompt(onDownload: () -> Unit, onDismiss: () -> Unit = {}) {
+    /**
+     * Shows the shared download/SAF-import sheet, including the last failure reason if any.
+     *
+     * @return True when the prompt was shown, false when another application modal caused this
+     *   request to be ignored. A rejected request drops its pending guard so a later tap can retry.
+     */
+    fun showPrompt(onDownload: () -> Unit, onDismiss: () -> Unit = {}): Boolean {
         val state = AiModelInstallUi.idle(
             spec = spec,
             installed = downloads.isInstalled(spec),
             partialBytes = downloads.partFile(spec).takeIf { it.isFile }?.length() ?: 0L,
             lastProbe = downloads.lastProbeResult(spec)
         )
+        val requester = modalRequester
+        if (requester != null) {
+            val shown = requester.request(
+                EditorModalRequest.AiModelInstall(
+                    spec = spec,
+                    onDownload = onDownload,
+                    onImport = onImportRequested,
+                    onDismiss = onDismiss,
+                    state = state
+                )
+            )
+            if (!shown) onDismiss()
+            return shown
+        }
         AiModelPromptDialog.show(
             context = context,
             spec = spec,
@@ -87,6 +109,7 @@ internal class SubjectModelInstaller(
             onDismiss = onDismiss,
             state = state
         )
+        return true
     }
 
     /** Imports a user-selected `.onnx` and hands the verified file to [onReady]. */

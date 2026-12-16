@@ -918,4 +918,17 @@
         </LinearLayout>
     </FrameLayout>
 
+    <!-- Modal scrim: retains the current frame underneath and blocks all editor input while a
+         single approved application modal is active; never recomputes layout. -->
+    <View
+        android:id="@+id/editorModalScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/editor_modal_scrim"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
+
 </FrameLayout>

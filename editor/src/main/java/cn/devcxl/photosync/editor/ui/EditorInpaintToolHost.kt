@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifySession
@@ -20,6 +21,7 @@ import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.InpaintBrushController
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 
 /**
  * Owns the `AI -> 消除` tool pair so `EditorActivity` keeps only lifecycle plumbing.
@@ -46,7 +48,8 @@ internal class EditorInpaintToolHost(
     onRepaintRequested: () -> Unit,
     onSubjectCompositeStale: () -> Unit,
     launchImport: ((InputStream) -> Unit) -> Unit,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null
 ) {
 
     private lateinit var inpaint: EditorInpaintController
@@ -82,7 +85,9 @@ internal class EditorInpaintToolHost(
             onPatchesApplied = onSubjectCompositeStale,
             onImportRequested = { launchImport { stream -> inpaint.importModel(stream) } },
             onConfirmRequested = { brush.confirmInpaint() },
-            feedback = feedback
+            feedback = feedback,
+            modalRequester = modalRequester,
+            modalTrigger = { binding.inpaintPanelView.findViewById(R.id.inpaintConfirmButton) }
         )
         brush = InpaintBrushController(
             host = inpaint,

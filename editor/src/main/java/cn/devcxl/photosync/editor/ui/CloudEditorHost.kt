@@ -50,6 +50,19 @@ internal interface EditorCloudHost {
      */
     fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit = {})
 
+    /**
+     * Requests the geometry conflict sheet through the single modal arbiter.
+     *
+     * @return True when the sheet was opened, false when another modal owns the slot.
+     */
+    fun requestGeometryConflictDialog(
+        onRemoveLayer: () -> Unit,
+        onCancel: () -> Unit = {}
+    ): Boolean {
+        showGeometryConflictDialog(onRemoveLayer, onCancel)
+        return true
+    }
+
     /** The graph changed and preview/cache/bake consumers must refresh. */
     fun onGraphCommitted(graph: EditGraph)
 

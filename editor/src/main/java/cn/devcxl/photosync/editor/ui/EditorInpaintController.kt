@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
+import android.view.View
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,8 @@ import cn.devcxl.photosync.editor.ui.panels.InpaintBatchCommit
 import cn.devcxl.photosync.editor.ui.panels.InpaintBrushController
 import cn.devcxl.photosync.editor.ui.panels.InpaintProgressiveOutcome
 import cn.devcxl.photosync.editor.ui.panels.InpaintProgressiveRunner
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
 import cn.devcxl.photosync.editor.vision.AiModelDownloadCancellation
 import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
@@ -95,7 +98,9 @@ internal class EditorInpaintController(
     private val onImportRequested: () -> Unit,
     private val onConfirmRequested: () -> Unit,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
-    private val sourceReader: InpaintSourceReader = InpaintSourceReader()
+    private val sourceReader: InpaintSourceReader = InpaintSourceReader(),
+    private val modalRequester: EditorModalRequester? = null,
+    private val modalTrigger: () -> View? = { null }
 ) : InpaintBrushController.Host {
 
     private val assets = AiAssetStore(filesDir)
@@ -428,6 +433,19 @@ internal class EditorInpaintController(
             partialBytes = downloads.partFile(spec).takeIf { it.isFile }?.length() ?: 0L,
             lastProbe = downloads.lastProbeResult(spec)
         )
+        val requester = modalRequester
+        if (requester != null) {
+            requester.request(
+                EditorModalRequest.AiModelInstall(
+                    spec = spec,
+                    onDownload = ::downloadModel,
+                    onImport = onImportRequested,
+                    state = state,
+                    trigger = modalTrigger()
+                )
+            )
+            return
+        }
         AiModelPromptDialog.show(
             context = context,
             spec = spec,

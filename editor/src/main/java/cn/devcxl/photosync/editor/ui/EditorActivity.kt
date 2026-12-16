@@ -52,6 +52,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
@@ -101,6 +102,15 @@ class EditorActivity : AppCompatActivity(),
 
     private val settleFullQualityRunnable = Runnable { renderCoordinator.renderCurrentGraph(useProxy = false) }
 
+    /**
+     * Routes every approved application modal request into the workspace controller's arbiter.
+     *
+     * Modal requests only occur after `onCreate` finishes, so the controller is initialized by then.
+     */
+    private val modalRequester = EditorModalRequester { request ->
+        if (::workspaceController.isInitialized) workspaceController.requestModal(request) else false
+    }
+
     private val workspaceBackCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             if (::workspaceController.isInitialized && workspaceController.handleBackPressed()) return
@@ -144,7 +154,8 @@ class EditorActivity : AppCompatActivity(),
             this,
             lutStore,
             this,
-            feedback = statusSlot
+            feedback = statusSlot,
+            modalRequester = modalRequester
         )
         overlaySync = EditorOverlaySync(
             binding = binding,
@@ -329,7 +340,8 @@ class EditorActivity : AppCompatActivity(),
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
             onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() },
-            feedback = statusSlot
+            feedback = statusSlot,
+            modalRequester = modalRequester
         )
         EditorSyncPhotoChip(
             statusSlot = statusSlot,

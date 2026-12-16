@@ -125,6 +125,21 @@ class EditorCloudControllerTest {
     }
 
     @Test
+    fun shouldNotAcceptOrSend_whenConsentIsCancelled() {
+        val controller = controller()
+        controller.onCloudPromptChanged("make it cinematic")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(1, host.consentCallbacks.size)
+        // Cancelling the consent sheet closes it without invoking the accept callback or a request.
+        assertFalse(consent.isAccepted())
+        assertTrue(executor.commands.isEmpty())
+        assertNull(undoController.currentGraph.cloudLayer)
+        assertEquals(0, undoController.undoDepth)
+    }
+
+    @Test
     fun shouldSendDirectly_whenConsentWasAlreadyAccepted() {
         consent.accept()
         val controller = controller()
@@ -252,6 +267,36 @@ class EditorCloudControllerTest {
             EditParameterKey.GEOMETRY_CROP
         )
         assertEquals(2, host.conflictCallbacks.size)
+    }
+
+    @Test
+    fun shouldNotQueueOrWedgeTheGuard_whenAnotherModalRejectsTheConflictRequest() {
+        val oldGeometry = GeometryOps()
+        val newGeometry = GeometryOps(crop = CropRect(0.1f, 0.1f, 0.9f, 0.9f))
+        val layer = layer(oldGeometry)
+        undoController.resetTo(EditGraph(cloudLayer = layer))
+        host.geometryConflictRequestAccepted = false
+        installedController()
+
+        val applied = undoController.onParameterDrag(
+            undoController.currentGraph.copy(geometry = newGeometry),
+            EditParameterKey.GEOMETRY_CROP
+        )
+
+        assertEquals(oldGeometry, applied.geometry)
+        assertTrue(host.conflictCallbacks.isEmpty())
+        assertEquals(oldGeometry, undoController.currentGraph.geometry)
+        assertEquals(layer, undoController.currentGraph.cloudLayer)
+        assertEquals(0, undoController.undoDepth)
+        assertEquals(1, host.discardedGraphs.size)
+        assertEquals(oldGeometry, host.discardedGraphs.single().geometry)
+
+        host.geometryConflictRequestAccepted = true
+        undoController.onParameterDrag(
+            undoController.currentGraph.copy(geometry = newGeometry),
+            EditParameterKey.GEOMETRY_CROP
+        )
+        assertEquals(1, host.conflictCallbacks.size)
     }
 
     @Test
@@ -399,6 +444,7 @@ class EditorCloudControllerTest {
         val consentCallbacks = mutableListOf<() -> Unit>()
         val conflictCallbacks = mutableListOf<() -> Unit>()
         val conflictCancels = mutableListOf<() -> Unit>()
+        var geometryConflictRequestAccepted: Boolean = true
         val committedGraphs = mutableListOf<EditGraph>()
 
         var previewLayer: CloudEditLayerRef? = null
@@ -434,6 +480,15 @@ class EditorCloudControllerTest {
         override fun showGeometryConflictDialog(onRemoveLayer: () -> Unit, onCancel: () -> Unit) {
             conflictCallbacks += onRemoveLayer
             conflictCancels += onCancel
+        }
+
+        override fun requestGeometryConflictDialog(
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ): Boolean {
+            if (!geometryConflictRequestAccepted) return false
+            showGeometryConflictDialog(onRemoveLayer, onCancel)
+            return true
         }
 
         val discardedGraphs = mutableListOf<EditGraph>()

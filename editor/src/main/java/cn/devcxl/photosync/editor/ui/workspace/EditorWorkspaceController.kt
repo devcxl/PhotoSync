@@ -20,6 +20,7 @@ import androidx.core.view.WindowInsetsCompat
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.render.CanvasRect
+import cn.devcxl.photosync.editor.ui.AndroidEditorModalPresenter
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
@@ -42,8 +43,30 @@ class EditorWorkspaceController(
     private val binding: ActivityEditorBinding,
     private val host: EditorWorkspaceHost,
     private val imeController: EditorImeController = AndroidEditorImeController(binding.root),
-    val statusSlot: EditorStatusSlot = EditorStatusSlot(binding)
+    val statusSlot: EditorStatusSlot = EditorStatusSlot(binding),
+    modalPresenter: EditorModalPresenter = AndroidEditorModalPresenter(binding.root.context),
+    val modalRestorationPolicy: EditorModalRestorationPolicy =
+        EditorModalRestorationPolicy.NeverRestore
 ) {
+
+    private val modalArbiter = EditorModalArbiter(
+        presenter = modalPresenter,
+        host = object : EditorModalHost {
+            override fun onModalWillShow(kind: EditorModalKind, trigger: View?) =
+                handleModalWillShow(kind, trigger)
+
+            override fun onModalDismissed(kind: EditorModalKind, trigger: View?) =
+                handleModalDismissed(kind, trigger)
+        }
+    )
+
+    /** Active approved application modal kind, or `null` when the editor accepts input. */
+    val activeModalKind: EditorModalKind?
+        get() = modalArbiter.activeKind
+
+    /** True while an approved application modal owns input and the single modal slot. */
+    val isModalActive: Boolean
+        get() = modalArbiter.isModalActive
 
     /** Currently selected category; defaults to tone on first entry. */
     var selectedGroup: EditorGroup = EditorGroup.TONE
@@ -116,6 +139,7 @@ class EditorWorkspaceController(
     private var lastViewHeightPx = -1
     private var bound = false
     private var lastNonEmptyCanvasRect: CanvasRect? = null
+    private var pendingLayoutWhileModal = false
 
     /**
      * Attaches window/layout observation, top bar interaction binding and rail navigation.
@@ -166,9 +190,39 @@ class EditorWorkspaceController(
     fun onConfigurationChanged() {
         lastViewWidthPx = -1
         lastViewHeightPx = -1
+        if (isModalActive) {
+            // Keep the modal frame stable until it closes; still refresh insets so the deferred
+            // layout pass after dismissal uses the final window metrics.
+            pendingLayoutWhileModal = true
+            ViewCompat.requestApplyInsets(binding.root)
+            return
+        }
         ViewCompat.requestApplyInsets(binding.root)
         refreshFromView(binding.root.width, binding.root.height)
     }
+
+    /**
+     * Requests one of the four approved application modals through the single-slot arbiter.
+     *
+     * When another application modal is already active the request is ignored without queueing or
+     * stacking. Before the modal shows, in-flight canvas gestures compare state are safely cancelled
+     * and the scrim blocks editor input without recomputing layout.
+     *
+     * @param request Approved modal request carrying its business callbacks.
+     * @param trigger Fallback trigger control to focus again after the modal closes.
+     * @return True when the modal was shown; false when ignored because another modal is active.
+     */
+    fun requestModal(request: EditorModalRequest, trigger: View? = null): Boolean {
+        val anchor = request.trigger ?: trigger ?: binding.root.findFocus()
+        return modalArbiter.request(request, anchor)
+    }
+
+    /**
+     * Closes the active approved application modal as a Back/cancel action.
+     *
+     * @return True when a modal was active and closed, false otherwise.
+     */
+    fun dismissActiveModal(): Boolean = modalArbiter.dismissActive()
 
     /**
      * Mirrors a two-finger canvas gesture transform into the resize-continuity state.
@@ -179,6 +233,7 @@ class EditorWorkspaceController(
      * @param transform Latest gesture transform.
      */
     fun onCanvasTransformChanged(transform: CanvasTransform) {
+        if (isModalActive) return
         canvasTransform = transform
     }
 
@@ -222,6 +277,7 @@ class EditorWorkspaceController(
      * @param group Category to select.
      */
     fun selectCategory(group: EditorGroup) {
+        if (isModalActive) return
         val defaultTool = EditorToolCatalog.defaultToolFor(group)
         val nextTool = if (defaultTool != EditorTool.NONE) defaultTool else selectedTool
         val changed = group != selectedGroup || nextTool != selectedTool
@@ -239,6 +295,7 @@ class EditorWorkspaceController(
      * @param tool Sub-tool to select; unknown tools are ignored.
      */
     fun selectTool(tool: EditorTool) {
+        if (isModalActive) return
         val spec = EditorToolCatalog.specFor(tool) ?: return
         val changed = spec.group != selectedGroup || tool != selectedTool
         if (changed) rememberCurrentScroll()
@@ -294,7 +351,10 @@ class EditorWorkspaceController(
         categoryModifiedStates[group] == true
 
     /** Toggles the parameter drawer and recomputes the budget. */
-    fun toggleDrawer() = setDrawerExpanded(!isDrawerExpanded)
+    fun toggleDrawer() {
+        if (isModalActive) return
+        setDrawerExpanded(!isDrawerExpanded)
+    }
 
     /**
      * Sets the parameter drawer expansion, recomputes the budget and forwards the state change.
@@ -302,6 +362,7 @@ class EditorWorkspaceController(
      * @param expanded True to open the drawer, false to collapse it to zero width.
      */
     fun setDrawerExpanded(expanded: Boolean) {
+        if (isModalActive) return
         if (isDrawerExpanded == expanded) return
         if (!expanded) rememberCurrentScroll()
         isDrawerExpanded = expanded
@@ -319,6 +380,7 @@ class EditorWorkspaceController(
      * @return True when a drawer was open and has now been closed.
      */
     fun closeDrawer(): Boolean {
+        if (isModalActive) return false
         if (!isDrawerExpanded) return false
         setDrawerExpanded(false)
         return true
@@ -338,6 +400,7 @@ class EditorWorkspaceController(
             imeController.hideIme()
             return true
         }
+        if (isModalActive) return modalArbiter.dismissActive()
         if (isDrawerExpanded) return closeDrawer()
         return false
     }
@@ -352,6 +415,7 @@ class EditorWorkspaceController(
      * @param comparing True while the original should be shown.
      */
     fun setComparing(comparing: Boolean) {
+        if (isModalActive && comparing) return
         statusSlot.setComparing(comparing)
     }
 
@@ -366,9 +430,10 @@ class EditorWorkspaceController(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun bindTopBarChrome() {
-        binding.btnUndo.setOnClickListener { host.onUndoRequested() }
-        binding.btnRedo.setOnClickListener { host.onRedoRequested() }
+        binding.btnUndo.setOnClickListener { if (!isModalActive) host.onUndoRequested() }
+        binding.btnRedo.setOnClickListener { if (!isModalActive) host.onRedoRequested() }
         binding.btnCompare.setOnTouchListener { _, event ->
+            if (isModalActive) return@setOnTouchListener true
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     statusSlot.setComparing(true)
@@ -381,9 +446,15 @@ class EditorWorkspaceController(
             }
             false
         }
-        binding.baseLookToggle.onLookSelected = host::onBaseLookSelected
-        binding.btnDone.setOnClickListener { host.onSaveAndFinishRequested() }
-        binding.btnExport.setOnClickListener { host.onExportRequested() }
+        binding.baseLookToggle.onLookSelected = { baseLook ->
+            if (!isModalActive) host.onBaseLookSelected(baseLook)
+        }
+        binding.btnDone.setOnClickListener {
+            if (!isModalActive) host.onSaveAndFinishRequested()
+        }
+        binding.btnExport.setOnClickListener {
+            if (!isModalActive) host.onExportRequested()
+        }
     }
 
     private fun installTopBarTouchTargets() {
@@ -409,6 +480,7 @@ class EditorWorkspaceController(
     private fun bindRail() {
         railItems.forEach { (group, view) ->
             view.setOnClickListener {
+                if (isModalActive) return@setOnClickListener
                 if (selectedGroup == group) {
                     toggleDrawer()
                 } else {
@@ -420,7 +492,9 @@ class EditorWorkspaceController(
     }
 
     private fun bindDrawerCloseControl() {
-        binding.btnDrawerClose.setOnClickListener { closeDrawer() }
+        binding.btnDrawerClose.setOnClickListener {
+            if (!isModalActive) closeDrawer()
+        }
     }
 
     private fun installScrollRestoreObservers() {
@@ -509,6 +583,10 @@ class EditorWorkspaceController(
 
     private fun recomputeLayout() {
         if (!hasWindowMetrics) return
+        if (isModalActive) {
+            pendingLayoutWhileModal = true
+            return
+        }
         val computed = EditorWorkspaceLayoutCalculator.calculate(
             windowWidthDp = windowWidthDp,
             windowHeightDp = windowHeightDp,
@@ -677,6 +755,37 @@ class EditorWorkspaceController(
             view.layoutParams = params
         } else {
             view.requestLayout()
+        }
+    }
+
+    private fun handleModalWillShow(kind: EditorModalKind, trigger: View?) {
+        // Same safe cancellation semantics as second-finger preemption / resize: handles stop at
+        // their last applied value, uncommitted liquify/inpaint strokes roll back, and a held
+        // compare restores After without touching EditGraph, undo, drawer, selection or scroll.
+        binding.cropOverlayView.cancelActiveGesture()
+        binding.liquifyBrushOverlayView.cancelActiveGesture()
+        binding.bodyGuideOverlayView.cancelActiveGesture()
+        binding.inpaintBrushOverlayView.cancelActiveGesture()
+        statusSlot.setComparing(false)
+        host.onCompareChanged(false)
+        binding.root.findFocus()?.clearFocus()
+        binding.editorModalScrim.visibility = View.VISIBLE
+        binding.editorModalScrim.requestFocus()
+    }
+
+    private fun handleModalDismissed(kind: EditorModalKind, trigger: View?) {
+        binding.editorModalScrim.visibility = View.GONE
+        if (trigger != null && trigger !== binding.root) {
+            trigger.requestFocus()
+            // A real dialog window can still own window focus while its dismissal is pending;
+            // retry after that turn unless a new modal already took over.
+            binding.root.post {
+                if (!isModalActive && trigger !== binding.root) trigger.requestFocus()
+            }
+        }
+        if (pendingLayoutWhileModal) {
+            pendingLayoutWhileModal = false
+            recomputeLayout()
         }
     }
 

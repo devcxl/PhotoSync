@@ -628,6 +628,50 @@ class EditorDrawerNavigationTest {
     }
 
     @Test
+    fun shouldKeepEditGraphUndoDrawerSelectionAndScroll_whenModalOpensAndCloses() {
+        modifyGraph { it.copy(tone = it.tone.copy(exposure = 0.5f)) }
+        val graphBefore = undo.currentGraph
+        val depthBefore = undo.undoDepth
+        controller.selectCategory(EditorGroup.COLOR)
+        controller.selectTool(EditorTool.HSL)
+        controller.setDrawerExpanded(true)
+        layout(800f, 360f)
+        binding.drawerScroll.scrollTo(0, 60)
+        val scrollBefore = binding.drawerScroll.scrollY
+        workspaceHost.drawerEvents.clear()
+
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.PresetNameInput(
+                    titleRes = R.string.editor_preset_save_title,
+                    initialName = null,
+                    onConfirm = {}
+                )
+            )
+        )
+
+        assertTrue(controller.isModalActive)
+        assertEquals(graphBefore, undo.currentGraph)
+        assertEquals(depthBefore, undo.undoDepth)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.HSL, controller.selectedTool)
+        assertTrue(controller.isDrawerExpanded)
+        assertEquals(scrollBefore, binding.drawerScroll.scrollY)
+        assertTrue(workspaceHost.drawerEvents.isEmpty())
+
+        assertTrue(controller.handleBackPressed())
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertEquals(graphBefore, undo.currentGraph)
+        assertEquals(depthBefore, undo.undoDepth)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.HSL, controller.selectedTool)
+        assertTrue(controller.isDrawerExpanded)
+        assertEquals(scrollBefore, binding.drawerScroll.scrollY)
+    }
+
+    @Test
     fun shouldCloseImeThenDrawerThenReturnFalseForExitInPriorityOrder() {
         controller.setDrawerExpanded(true)
         controller.selectCategory(EditorGroup.COLOR)

@@ -57,10 +57,17 @@ internal class CloudGeometryGuard(
         pending = true
         pendingTarget = target
         pendingKey = parameterKey
-        host().showGeometryConflictDialog(
+        val shown = host().requestGeometryConflictDialog(
             onRemoveLayer = { resolve() },
             onCancel = { cancel() }
         )
+        if (!shown) {
+            // Another application modal owns the slot: this request is ignored, not queued. The
+            // framing change stays vetoed and the transient preview is rolled back; a later change
+            // can open the sheet again once the active modal closes.
+            clearPending()
+            host().onGeometryChangeDiscarded(undoController.currentGraph)
+        }
         return false
     }
 
