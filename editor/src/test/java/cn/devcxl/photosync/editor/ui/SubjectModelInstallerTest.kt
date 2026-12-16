@@ -148,7 +148,7 @@ class SubjectModelInstallerTest {
             if (System.currentTimeMillis() > deadline) {
                 throw AssertionError("Installer did not finish in time")
             }
-            Thread.sleep(5)
+            Thread.onSpinWait()
         }
         uiExecutor.submit { }.get(5, TimeUnit.SECONDS)
     }

@@ -92,6 +92,12 @@ class AiModelDownloadManager(
     /** Test seam observed just before capturing the old probe journal; may throw a read failure. */
     internal var beforeProbeSnapshotHook: (() -> Unit)? = null
 
+    /** Test seam observed just before restoring the old probe journal; may throw a write failure. */
+    internal var beforeProbeRestoreHook: (() -> Unit)? = null
+
+    /** Test seam replacing the old-model backup restore primitive to inject disk failures. */
+    internal var backupRestoreOverride: ((backup: File, finalFile: File) -> Boolean)? = null
+
     /** The per-model directory under `<modelsRoot>/<model-id>/`. */
     fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
 
@@ -113,7 +119,23 @@ class AiModelDownloadManager(
     }
 
     /** The last real probe recorded for [spec], or a "not probed" result. */
-    fun lastProbeResult(spec: AiModelSpec): AiModelProbeResult = probes.read(spec)
+    fun lastProbeResult(spec: AiModelSpec): AiModelProbeResult {
+        val recovery = probes.readRecovery(spec)
+        if (recovery.isFailure) return NOT_PROBED_RESULT
+        val pending = recovery.getOrNull() ?: return probes.read(spec)
+        return probes.resultFromSnapshot(pending.probeSnapshot)
+    }
+
+    /** True while a rolled-back transaction still has a recovery marker/backup to finish. */
+    internal fun hasPendingRecovery(spec: AiModelSpec): Boolean = probes.hasRecoveryMarker(spec)
+
+    /** Retries a pending rollback recovery; returns `true` when no recovery remains pending. */
+    internal fun retryPendingRecovery(spec: AiModelSpec): Boolean =
+        withModelFileLock(spec) { recoverPendingTransactionLocked(spec) ?: true }
+
+    /** Test seam for holding the per-model file transaction lock around a controlled fixture. */
+    internal fun <T> withModelFileLockForTesting(spec: AiModelSpec, block: () -> T): T =
+        withModelFileLock(spec, block)
 
     /** Bytes currently occupied by [spec], including a partial download. */
     fun bytesOnDisk(spec: AiModelSpec): Long = AiModelTransferHelper.totalBytes(modelDir(spec))
@@ -159,6 +181,26 @@ class AiModelDownloadManager(
         if (!isRunCurrent() || cancellation?.isCancelled == true) {
             return@withContext abortedFailure()
         }
+        when (
+            withModelFileLock(spec) {
+                if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                    RecoveryOutcome.Aborted
+                } else {
+                    checkActive()
+                    when (recoverPendingTransactionLocked(spec)) {
+                        null -> RecoveryOutcome.None
+                        true -> RecoveryOutcome.Recovered
+                        false -> RecoveryOutcome.Failed
+                    }
+                }
+            }
+        ) {
+            RecoveryOutcome.Aborted -> return@withContext abortedFailure()
+            RecoveryOutcome.Failed -> return@withContext installFailure(
+                AiModelFailureReason.STORAGE_FAILURE
+            )
+            RecoveryOutcome.None, RecoveryOutcome.Recovered -> Unit
+        }
         if (!forceRedownload) {
             val cached = verifiedFileOnDisk(spec, isRunCurrent, cancellation)
             if (!isRunCurrent() || cancellation?.isCancelled == true) {
@@ -174,7 +216,7 @@ class AiModelDownloadManager(
         }
         if (!ensureModelDir(spec)) {
             return@withContext withModelFileLock(spec) {
-                if (commitRunIfCurrent()) {
+                if (canRecordFailure(checkActive, isRunCurrent, cancellation, commitRunIfCurrent)) {
                     probes.record(
                         spec,
                         AiModelProbeOutcome.FAILED,
@@ -191,7 +233,7 @@ class AiModelDownloadManager(
         } catch (e: IOException) {
             Timber.e(e, "Could not create a download staging file")
             return@withContext withModelFileLock(spec) {
-                if (commitRunIfCurrent()) {
+                if (canRecordFailure(checkActive, isRunCurrent, cancellation, commitRunIfCurrent)) {
                     probes.record(
                         spec,
                         AiModelProbeOutcome.FAILED,
@@ -205,7 +247,7 @@ class AiModelDownloadManager(
         } catch (e: SecurityException) {
             Timber.e(e, "Could not create a download staging file")
             return@withContext withModelFileLock(spec) {
-                if (commitRunIfCurrent()) {
+                if (canRecordFailure(checkActive, isRunCurrent, cancellation, commitRunIfCurrent)) {
                     probes.record(
                         spec,
                         AiModelProbeOutcome.FAILED,
@@ -218,7 +260,7 @@ class AiModelDownloadManager(
             }
         }
         try {
-            seedDownloadStagingFromPart(spec, staging)
+            seedDownloadStagingFromPart(spec, staging, isRunCurrent, cancellation)
             val failures = mutableListOf<AiModelFailureReason>()
             for (url in spec.mirrorUrls) {
                 checkActive()
@@ -283,14 +325,28 @@ class AiModelDownloadManager(
             }
             val reason = aggregateFailures(failures)
             withModelFileLock(spec) {
+                checkActive()
                 val current = isRunCurrent()
-                if (!current) {
+                if (!current || cancellation?.isCancelled == true) {
                     publishOrDiscardStagingLocked(
                         spec = spec,
                         staging = staging,
-                        currentRun = false,
+                        currentRun = current,
                         verified = false
                     )
+                    return@withModelFileLock abortedFailure()
+                }
+                if (!commitRunIfCurrent()) {
+                    publishOrDiscardStagingLocked(
+                        spec = spec,
+                        staging = staging,
+                        currentRun = true,
+                        verified = false
+                    )
+                    return@withModelFileLock abortedFailure()
+                }
+                checkActive()
+                if (!isRunCurrent() || cancellation?.isCancelled == true) {
                     return@withModelFileLock abortedFailure()
                 }
                 publishOrDiscardStagingLocked(
@@ -299,9 +355,7 @@ class AiModelDownloadManager(
                     currentRun = true,
                     verified = false
                 )
-                if (cancellation?.isCancelled == true) {
-                    return@withModelFileLock abortedFailure()
-                }
+                checkActive()
                 if (!commitRunIfCurrent()) return@withModelFileLock abortedFailure()
                 probes.record(spec, AiModelProbeOutcome.FAILED, reason)
                 installFailure(reason)
@@ -375,7 +429,9 @@ class AiModelDownloadManager(
             reason: AiModelFailureReason,
             cause: Throwable? = null
         ): Result<File> = withModelFileLock(reportSpec) {
-            if (!commitRunIfCurrent()) return@withModelFileLock abortedFailure()
+            if (!canRecordFailure(checkActive, isRunCurrent, null, commitRunIfCurrent)) {
+                return@withModelFileLock abortedFailure()
+            }
             probes.record(reportSpec, AiModelProbeOutcome.FAILED, reason)
             installFailure(reason, cause)
         }
@@ -519,8 +575,15 @@ class AiModelDownloadManager(
         }
     }
 
-    private fun seedDownloadStagingFromPart(spec: AiModelSpec, staging: File) {
+    private fun seedDownloadStagingFromPart(
+        spec: AiModelSpec,
+        staging: File,
+        isRunCurrent: () -> Boolean,
+        cancellation: AiModelDownloadCancellation?
+    ) {
+        if (!isRunCurrent() || cancellation?.isCancelled == true) return
         withModelFileLock(spec) {
+            if (!isRunCurrent() || cancellation?.isCancelled == true) return@withModelFileLock
             val shared = partFile(spec)
             if (!shared.isFile) return@withModelFileLock
             val length = shared.length()
@@ -590,6 +653,13 @@ class AiModelDownloadManager(
         data object Aborted : StageOutcome
 
         data object StorageFailed : StageOutcome
+    }
+
+    private enum class RecoveryOutcome {
+        None,
+        Recovered,
+        Failed,
+        Aborted
     }
 
     /**
@@ -684,15 +754,21 @@ class AiModelDownloadManager(
         ensureActive: () -> Unit
     ): StageOutcome {
         fun stale(): Boolean = !isRunCurrent() || cancellation?.isCancelled == true
-        fun failureProbe(): StageOutcome = if (commitRunIfCurrent()) {
+        fun failureProbe(): StageOutcome {
+            val active = try {
+                ensureActive()
+                true
+            } catch (cancelled: CancellationException) {
+                Timber.i(cancelled, "Skipping failure probe for a cancelled transaction")
+                false
+            }
+            if (!active || stale() || !commitRunIfCurrent()) return StageOutcome.Aborted
             probes.record(
                 probeFailureSpec,
                 AiModelProbeOutcome.FAILED,
                 AiModelFailureReason.STORAGE_FAILURE
             )
-            StageOutcome.StorageFailed
-        } else {
-            StageOutcome.Aborted
+            return StageOutcome.StorageFailed
         }
 
         val finalFile = modelFile(spec)
@@ -705,41 +781,90 @@ class AiModelDownloadManager(
         var probeSnapshot: AiModelProbeSnapshot? = null
         var committedFinal = false
 
-        fun restoreProbeSnapshot() {
-            if (!probeDirty) return
-            probeSnapshot?.let { probes.restore(spec, it) }
-            probeDirty = false
-        }
-
-        fun cleanupAfterFailure() {
-            if (committedFinal) return
-            restoreProbeSnapshot()
-            when {
-                promoted -> rollbackPromotedModel(
-                    staging = staging,
-                    finalFile = finalFile,
-                    backup = backup,
-                    backupMovedOriginal = backupMovedOriginal
+        fun persistRecoveryMarkerLocked(removeFinal: Boolean, backupFile: File?): Boolean {
+            val snapshot = probeSnapshot ?: return false
+            return probes.writeRecovery(
+                spec,
+                AiModelRecoveryState(
+                    backupFileName = backupFile?.name,
+                    removeFinal = removeFinal,
+                    probeSnapshot = snapshot
                 )
-                backup != null -> restoreBackupLocked(
-                    finalFile = finalFile,
-                    backup = backup,
-                    backupMovedOriginal = backupMovedOriginal,
-                    finalModified = promoteAttempted
-                )
-                promoteAttempted -> deleteFinalFile(finalFile)
-            }
-        }
-
-        fun rollbackCurrentTransaction() {
-            restoreProbeSnapshot()
-            rollbackPromotedModel(
-                staging = staging,
-                finalFile = finalFile,
-                backup = backup,
-                backupMovedOriginal = backupMovedOriginal
             )
         }
+
+        fun performRollbackLocked(): Boolean {
+            if (committedFinal) return true
+            val dirty = probeDirty
+            val backupFile = backup
+            if (promoted) {
+                moveFinalBackToStagingLocked(staging, finalFile)
+            }
+            var modelRestored = true
+            if (backupFile != null) {
+                modelRestored = restoreOldModelLocked(
+                    finalFile = finalFile,
+                    backup = backupFile,
+                    backupMovedOriginal = backupMovedOriginal,
+                    finalModified = promoted || promoteAttempted,
+                    keepBackup = dirty
+                )
+            } else if (promoted || promoteAttempted) {
+                modelRestored = deleteFinalFile(finalFile)
+            }
+            val snapshot = probeSnapshot
+            if (!dirty) {
+                if (!modelRestored && snapshot != null) {
+                    persistRecoveryMarkerLocked(
+                        removeFinal = backupFile == null,
+                        backupFile = backupFile
+                    )
+                }
+                return modelRestored
+            }
+            var markerWritten = snapshot != null &&
+                persistRecoveryMarkerLocked(
+                    removeFinal = backupFile == null,
+                    backupFile = backupFile
+                )
+            if (!modelRestored) {
+                // Never leave a new success journal beside an unrestored model.
+                probes.clear(spec)
+                if (!markerWritten && snapshot != null) {
+                    markerWritten = persistRecoveryMarkerLocked(
+                        removeFinal = backupFile == null,
+                        backupFile = backupFile
+                    )
+                }
+                return false
+            }
+            val probeRestored = snapshot != null && restoreProbeSnapshotResult(spec, snapshot)
+            if (!probeRestored) {
+                probes.clear(spec)
+                if (!markerWritten && snapshot != null) {
+                    persistRecoveryMarkerLocked(
+                        removeFinal = backupFile == null,
+                        backupFile = backupFile
+                    )
+                }
+                return false
+            }
+            if (!probes.clearRecovery(spec)) {
+                return false
+            }
+            if (backupFile != null && backupFile.exists()) {
+                if (!deleteBackupFile(backupFile) && backupFile.exists()) {
+                    persistRecoveryMarkerLocked(removeFinal = false, backupFile = backupFile)
+                    return false
+                }
+            }
+            backup = null
+            probeDirty = false
+            return true
+        }
+
+        fun rollbackOutcome(onSuccess: StageOutcome): StageOutcome =
+            if (performRollbackLocked()) onSuccess else StageOutcome.StorageFailed
 
         try {
             ensureActive()
@@ -789,71 +914,71 @@ class AiModelDownloadManager(
                 }
             }
             ensureActive()
-            if (stale()) {
-                restoreBackupLocked(
-                    finalFile = finalFile,
-                    backup = backup,
-                    backupMovedOriginal = backupMovedOriginal,
-                    finalModified = false
-                )
-                return StageOutcome.Aborted
-            }
+            if (stale()) return rollbackOutcome(StageOutcome.Aborted)
             promoteAttempted = true
             ensureActive()
             if (!promote(staging, finalFile)) {
-                restoreBackupAfterFailedPromotion(
-                    finalFile = finalFile,
-                    backup = backup,
-                    backupMovedOriginal = backupMovedOriginal
-                )
+                if (!performRollbackLocked()) return StageOutcome.StorageFailed
                 return failureProbe()
             }
             promoted = true
             afterPromoteHook?.invoke()
             ensureActive()
             if (stale() || !commitRunIfCurrent()) {
-                rollbackPromotedModel(
-                    staging = staging,
-                    finalFile = finalFile,
-                    backup = backup,
-                    backupMovedOriginal = backupMovedOriginal
-                )
-                return StageOutcome.Aborted
+                return rollbackOutcome(StageOutcome.Aborted)
             }
 
             ensureActive()
+            if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
             probeWriteStarted = true
             probeDirty = true
             beforeSuccessProbeRecordHook?.invoke()
             ensureActive()
+            if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
             val recorded = probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
             if (!recorded) {
-                rollbackCurrentTransaction()
-                return StageOutcome.StorageFailed
+                return rollbackOutcome(StageOutcome.StorageFailed)
             }
             ensureActive()
             // State confirmation after probe persistence, still with the old backup in place.
             if (stale() || !commitRunIfCurrent()) {
-                rollbackCurrentTransaction()
-                return StageOutcome.Aborted
+                return rollbackOutcome(StageOutcome.Aborted)
             }
+
+            ensureActive()
+            if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
             deleteStaleFilesLocked(
                 spec = spec,
-                keepNames = setOfNotNull(finalFile.name, backup?.name, PROBE_FILE_NAME)
+                keepNames = setOfNotNull(
+                    finalFile.name,
+                    backup?.name,
+                    PROBE_FILE_NAME,
+                    RECOVERY_FILE_NAME
+                )
             )
+            ensureActive()
+            if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
 
             val oldBackup = backup
             if (oldBackup != null) {
                 ensureActive()
+                if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
                 beforeBackupDeleteHook?.invoke()
+                // Final linearization checks run before the backup is removed; once it is gone the
+                // transaction is irrevocable and later cancellation must not pretend to roll back.
+                ensureActive()
+                if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
                 val deleted = deleteBackupFile(oldBackup)
                 if (!deleted && oldBackup.exists()) {
-                    rollbackCurrentTransaction()
-                    return StageOutcome.StorageFailed
+                    return rollbackOutcome(StageOutcome.StorageFailed)
                 }
                 backup = null
+                committedFinal = true
+            } else {
+                ensureActive()
+                if (stale() || !commitRunIfCurrent()) return rollbackOutcome(StageOutcome.Aborted)
+                committedFinal = true
             }
-            committedFinal = true
             afterBackupDeleteHook?.let { hook ->
                 runCatching { hook() }.onFailure {
                     Timber.w(it, "After-commit backup cleanup hook failed")
@@ -861,93 +986,95 @@ class AiModelDownloadManager(
             }
             return StageOutcome.Committed(finalFile)
         } catch (cancelled: CancellationException) {
-            cleanupAfterFailure()
+            if (!committedFinal) performRollbackLocked()
             throw cancelled
         } catch (error: Throwable) {
+            if (committedFinal) {
+                Timber.w(error, "After-commit cleanup failed after the backup was removed")
+                return StageOutcome.Committed(finalFile)
+            }
             Timber.e(error, "Model promotion failed")
             val preserveProbe = probeWriteStarted
-            cleanupAfterFailure()
+            if (!performRollbackLocked()) return StageOutcome.StorageFailed
             return if (preserveProbe) StageOutcome.StorageFailed else failureProbe()
         }
     }
 
-    private fun rollbackPromotedModel(
-        staging: File,
-        finalFile: File,
-        backup: File?,
-        backupMovedOriginal: Boolean
-    ) {
-        // The staging path is unique to this transaction, so moving the new bytes back can never
-        // touch another attempt's resumable or promoted file.
-        if (finalFile.exists()) {
-            if (staging.exists() && !staging.delete()) {
-                Timber.w("Could not replace the rolled-back staging file %s", staging.name)
-            }
-            if (!finalFile.renameTo(staging)) {
-                val copied = try {
-                    finalFile.copyTo(staging, overwrite = true).isFile
-                } catch (e: IOException) {
-                    Timber.e(e, "Could not preserve the rolled-back model bytes")
-                    false
-                } catch (e: SecurityException) {
-                    Timber.e(e, "Could not preserve the rolled-back model bytes")
-                    false
-                }
-                if (copied) {
-                    deleteFinalFile(finalFile)
-                } else {
-                    deleteFinalFile(finalFile)
-                }
-            }
+    private fun moveFinalBackToStagingLocked(staging: File, finalFile: File) {
+        if (!finalFile.exists()) return
+        if (staging.exists() && !staging.delete()) {
+            Timber.w("Could not replace the rolled-back staging file %s", staging.name)
         }
-        restoreBackupLocked(
-            finalFile = finalFile,
-            backup = backup,
-            backupMovedOriginal = backupMovedOriginal,
-            finalModified = true
-        )
-    }
-
-    private fun restoreBackupAfterFailedPromotion(
-        finalFile: File,
-        backup: File?,
-        backupMovedOriginal: Boolean
-    ) {
-        if (backup != null) {
-            restoreBackupLocked(
-                finalFile = finalFile,
-                backup = backup,
-                backupMovedOriginal = backupMovedOriginal,
-                finalModified = true
-            )
-            return
+        if (finalFile.renameTo(staging)) return
+        try {
+            finalFile.copyTo(staging, overwrite = true)
+        } catch (e: IOException) {
+            Timber.e(e, "Could not preserve the rolled-back model bytes")
+        } catch (e: SecurityException) {
+            Timber.e(e, "Could not preserve the rolled-back model bytes")
         }
         deleteFinalFile(finalFile)
     }
 
-    private fun restoreBackupLocked(
+    private fun restoreProbeSnapshotResult(spec: AiModelSpec, snapshot: AiModelProbeSnapshot): Boolean {
+        return try {
+            beforeProbeRestoreHook?.invoke()
+            probes.restore(spec, snapshot)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Timber.w(error, "Could not restore the probe journal of %s", spec.id)
+            false
+        }
+    }
+
+    private fun restoreOldModelLocked(
         finalFile: File,
         backup: File?,
         backupMovedOriginal: Boolean,
-        finalModified: Boolean
+        finalModified: Boolean,
+        keepBackup: Boolean
     ): Boolean {
         if (backup == null) return true
         if (!finalModified && !backupMovedOriginal) {
-            if (backup.exists() && !backup.delete()) {
-                Timber.w("Could not delete the redundant backup %s", backup.name)
+            if (keepBackup) return true
+            return deleteBackupFile(backup)
+        }
+        backupRestoreOverride?.let { override ->
+            val restored = try {
+                override(backup, finalFile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Timber.w(error, "Backup restore override failed for %s", finalFile.name)
+                false
             }
-            return true
+            if (!restored) return false
+            return if (keepBackup) {
+                finalFile.isFile
+            } else {
+                !backup.exists() || deleteBackupFile(backup)
+            }
+        }
+        if (keepBackup) {
+            return try {
+                backup.copyTo(finalFile, overwrite = true).isFile
+            } catch (e: IOException) {
+                Timber.e(e, "Could not restore the previous model file %s", finalFile.name)
+                false
+            } catch (e: SecurityException) {
+                Timber.e(e, "Could not restore the previous model file %s", finalFile.name)
+                false
+            }
         }
         if (finalFile.exists() && !finalFile.delete()) {
             Timber.w("Could not remove the current model file before restoring %s", finalFile.name)
+            return false
         }
         if (backup.renameTo(finalFile)) return true
         return try {
             if (backup.copyTo(finalFile, overwrite = true).isFile) {
-                if (!backup.delete()) {
-                    Timber.w("Could not delete the restored backup %s", backup.name)
-                }
-                true
+                deleteBackupFile(backup)
             } else {
                 Timber.e("Could not restore the previous model file %s", finalFile.name)
                 false
@@ -961,6 +1088,54 @@ class AiModelDownloadManager(
         }
     }
 
+    private fun recoverPendingTransactionLocked(spec: AiModelSpec): Boolean? {
+        val read = probes.readRecovery(spec)
+        if (read.isFailure) {
+            Timber.w(
+                read.exceptionOrNull(),
+                "Pending recovery marker of %s could not be read",
+                spec.id
+            )
+            return false
+        }
+        val state = read.getOrNull() ?: return null
+        val finalFile = modelFile(spec)
+        val backupFile = state.backupFileName?.let { File(modelDir(spec), it) }
+        var modelRestored = true
+        if (backupFile != null) {
+            if (!backupFile.isFile) {
+                Timber.e("Pending recovery backup %s is missing for %s", backupFile.name, spec.id)
+                return false
+            }
+            modelRestored = restoreOldModelLocked(
+                finalFile = finalFile,
+                backup = backupFile,
+                backupMovedOriginal = true,
+                finalModified = true,
+                keepBackup = true
+            )
+        } else if (state.removeFinal) {
+            modelRestored = deleteFinalFile(finalFile)
+        }
+        if (!modelRestored) {
+            probes.clear(spec)
+            return false
+        }
+        val probeRestored = restoreProbeSnapshotResult(spec, state.probeSnapshot)
+        if (!probeRestored) {
+            probes.clear(spec)
+            return false
+        }
+        if (!probes.clearRecovery(spec)) return false
+        if (backupFile != null && backupFile.exists()) {
+            if (!deleteBackupFile(backupFile) && backupFile.exists()) {
+                probes.writeRecovery(spec, state)
+                return false
+            }
+        }
+        return true
+    }
+
     private fun deleteBackupFile(backup: File): Boolean = try {
         !backup.exists() || backup.delete()
     } catch (e: SecurityException) {
@@ -968,14 +1143,18 @@ class AiModelDownloadManager(
         false
     }
 
-    private fun deleteFinalFile(finalFile: File) {
-        if (!finalFile.exists()) return
-        try {
-            if (!finalFile.delete()) {
+    private fun deleteFinalFile(finalFile: File): Boolean {
+        if (!finalFile.exists()) return true
+        return try {
+            if (finalFile.delete()) {
+                true
+            } else {
                 Timber.w("Could not remove the failed model file %s", finalFile.name)
+                !finalFile.exists()
             }
         } catch (e: SecurityException) {
             Timber.w(e, "Could not remove the failed model file %s", finalFile.name)
+            false
         }
     }
 
@@ -1006,20 +1185,25 @@ class AiModelDownloadManager(
     ) {
         if (!staging.exists()) return
         val target = partFile(spec)
-        // A stale transaction must never overwrite another run's shared resume cache, and content
-        // that was not verified must not enter that cache unless the owning run is still current
-        // and legitimately pausing a partial transfer.
-        val allowed = currentRun || (verified && !target.exists())
+        val length = if (staging.isFile) staging.length() else -1L
+        // Only verified content may back the reusable cache. While unverified, a current run may
+        // publish only a legitimate short prefix (strictly smaller than the pinned model) for
+        // Range resume; an unverified full-length or unprovable file is discarded. A stale run
+        // never overwrites another run's shared cache and only publishes verified bytes when no
+        // competing partial file exists.
+        val allowed = if (verified) {
+            currentRun || !target.exists()
+        } else {
+            currentRun && length in 1L until spec.byteSize
+        }
         if (!allowed) {
-            if (staging.length() > 0L || staging.exists()) {
-                if (!staging.delete()) {
-                    Timber.w("Could not discard the staging file %s", staging.name)
-                }
+            if (staging.exists() && !staging.delete()) {
+                Timber.w("Could not discard the staging file %s", staging.name)
             }
             return
         }
-        if (staging.length() <= 0L) {
-            if (!staging.delete()) {
+        if (length <= 0L) {
+            if (staging.exists() && !staging.delete()) {
                 Timber.w("Could not delete the empty staging file %s", staging.name)
             }
             return
@@ -1108,6 +1292,23 @@ class AiModelDownloadManager(
         else -> AiModelFailureReason.TRANSPORT
     }
 
+    private fun canRecordFailure(
+        ensureActive: () -> Unit,
+        isRunCurrent: () -> Boolean,
+        cancellation: AiModelDownloadCancellation?,
+        commitRunIfCurrent: () -> Boolean
+    ): Boolean {
+        val active = try {
+            ensureActive()
+            true
+        } catch (cancelled: CancellationException) {
+            Timber.i(cancelled, "Skipping failure probe for a cancelled transaction")
+            false
+        }
+        if (!active || cancellation?.isCancelled == true || !isRunCurrent()) return false
+        return commitRunIfCurrent()
+    }
+
     private fun installFailure(
         reason: AiModelFailureReason,
         cause: Throwable? = null
@@ -1133,6 +1334,12 @@ class AiModelDownloadManager(
         private const val DOWNLOAD_STAGING_PREFIX = ".download-"
         private const val IMPORT_STAGING_PREFIX = ".import-"
         private const val PROBE_FILE_NAME = ".probe.properties"
+        private const val RECOVERY_FILE_NAME = ".recovery.properties"
         private val MODEL_FILE_LOCKS = ConcurrentHashMap<String, ReentrantLock>()
+        private val NOT_PROBED_RESULT = AiModelProbeResult(
+            outcome = AiModelProbeOutcome.NOT_PROBED,
+            failureReason = null,
+            probedAtMillis = 0L
+        )
     }
 }

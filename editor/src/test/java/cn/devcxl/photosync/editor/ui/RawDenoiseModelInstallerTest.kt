@@ -400,7 +400,7 @@ class RawDenoiseModelInstallerTest {
             if (System.currentTimeMillis() > deadline) {
                 throw AssertionError("Installer did not finish in time")
             }
-            Thread.sleep(5)
+            Thread.onSpinWait()
         }
         // Let the queued UI progress/dismiss callbacks drain on the test UI executor.
         uiExecutor.submit { }.get(5, TimeUnit.SECONDS)

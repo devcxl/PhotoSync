@@ -1706,6 +1706,428 @@ class AiModelDownloadManagerTest {
     }
 
     @Test
+    fun shouldRetainBackupAndMarker_whenProbeRestoreFails_untilRetrySucceeds() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=111\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        File(manager.modelDir(spec), ".probe.properties").writeBytes(oldProbeBytes)
+        var current = true
+        var failRestore = true
+        manager.beforeBackupDeleteHook = { current = false }
+        manager.beforeProbeRestoreHook = {
+            if (failRestore) {
+                failRestore = false
+                throw IOException("probe restore failed")
+            }
+        }
+
+        val result = runBlocking {
+            manager.download(
+                spec = spec,
+                forceRedownload = true,
+                isRunCurrent = { current },
+                commitRunIfCurrent = { current }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertFalse(File(manager.modelDir(spec), ".probe.properties").exists())
+        assertEquals(AiModelProbeOutcome.FAILED, manager.lastProbeResult(spec).outcome)
+        assertEquals(AiModelFailureReason.SOURCE_GONE, manager.lastProbeResult(spec).failureReason)
+        assertTrue(manager.hasPendingRecovery(spec))
+        val backup = manager.modelDir(spec).listFiles()?.firstOrNull { it.name.contains(".bak-") }
+        assertTrue(checkNotNull(backup).isFile)
+
+        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(
+            File(manager.modelDir(spec), ".probe.properties")
+                .readBytes()
+                .contentEquals(oldProbeBytes)
+        )
+        assertFalse(checkNotNull(backup).exists())
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+
+        current = true
+        val next = runBlocking { manager.download(spec, forceRedownload = true) }
+        assertTrue(next.isSuccess)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+    }
+
+    @Test
+    fun shouldRetainBackupAndMarker_whenBackupRestoreFails_untilRetrySucceeds() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=222\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        File(manager.modelDir(spec), ".probe.properties").writeBytes(oldProbeBytes)
+        var current = true
+        var failRestore = true
+        manager.beforeBackupDeleteHook = { current = false }
+        manager.backupRestoreOverride = { backup, finalFile ->
+            if (failRestore) {
+                failRestore = false
+                false
+            } else {
+                backup.copyTo(finalFile, overwrite = true).isFile
+            }
+        }
+
+        val result = runBlocking {
+            manager.download(
+                spec = spec,
+                forceRedownload = true,
+                isRunCurrent = { current },
+                commitRunIfCurrent = { current }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+        assertFalse(manager.modelFile(spec).exists())
+        assertTrue(manager.modelDir(spec).listFiles()?.any { it.name.contains(".bak-") } == true)
+        assertTrue(manager.hasPendingRecovery(spec))
+        assertFalse(File(manager.modelDir(spec), ".probe.properties").exists())
+        assertEquals(AiModelProbeOutcome.FAILED, manager.lastProbeResult(spec).outcome)
+
+        assertTrue(manager.retryPendingRecovery(spec))
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(
+            File(manager.modelDir(spec), ".probe.properties")
+                .readBytes()
+                .contentEquals(oldProbeBytes)
+        )
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+    }
+
+    @Test
+    fun shouldKeepOldProbeAndModel_whenSnapshotInspectionThrowsAccessError() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=SUCCEEDED\nprobedAt=333\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val probeFile = File(manager.modelDir(spec), ".probe.properties").apply {
+            writeBytes(oldProbeBytes)
+        }
+        manager.beforeProbeSnapshotHook = { throw SecurityException("probe access denied") }
+
+        val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(probeFile.readBytes().contentEquals(oldProbeBytes))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+    }
+
+    @Test
+    fun shouldNotTouchProtectedPart_whenStaleAWasWaitingForTheFileLock() {
+        val half = payload.size / 2
+        val bPartBytes = payload.copyOfRange(0, half)
+        val spec = spec(listOf(primary))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(mapOf(primary to Mirror(payload))),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val blockerInside = CountDownLatch(1)
+        val releaseBlocker = CountDownLatch(1)
+        val blocker = Thread {
+            manager.withModelFileLockForTesting(spec) {
+                manager.partFile(spec).apply {
+                    parentFile?.mkdirs()
+                    writeBytes(bPartBytes)
+                }
+                blockerInside.countDown()
+                releaseBlocker.await(5, TimeUnit.SECONDS)
+            }
+        }
+        blocker.start()
+        assertTrue(blockerInside.await(5, TimeUnit.SECONDS))
+        val lockAttempted = CountDownLatch(1)
+        manager.beforeFileLockAttemptHook = { lockAttempted.countDown() }
+        val aCurrent = AtomicBoolean(true)
+        val resultA = AtomicReference<Result<File>?>()
+        val workerA = Thread {
+            resultA.set(
+                runBlocking {
+                    manager.download(spec, isRunCurrent = { aCurrent.get() })
+                }
+            )
+        }
+        try {
+            workerA.start()
+            assertTrue("A must reach the model file lock", lockAttempted.await(5, TimeUnit.SECONDS))
+            awaitWaitingForModelFileLock(
+                manager = manager,
+                spec = spec,
+                thread = workerA,
+                message = "A must be queued on the model file lock"
+            )
+            aCurrent.set(false)
+            releaseBlocker.countDown()
+            blocker.join(5_000)
+            workerA.join(5_000)
+            assertFalse(blocker.isAlive)
+            assertFalse(workerA.isAlive)
+        } finally {
+            manager.beforeFileLockAttemptHook = null
+            aCurrent.set(false)
+            releaseBlocker.countDown()
+        }
+        assertTrue(checkNotNull(resultA.get()).isFailure)
+        assertTrue(manager.partFile(spec).readBytes().contentEquals(bPartBytes))
+        assertFalse(manager.modelFile(spec).exists())
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+
+        val bSource = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val managerB = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = bSource,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val resultB = runBlocking { managerB.download(spec) }
+        assertTrue(resultB.isSuccess)
+        assertEquals(listOf(primary to half.toLong()), bSource.requests)
+        assertTrue(managerB.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, managerB.lastProbeResult(spec).outcome)
+        assertFalse(managerB.partFile(spec).exists())
+    }
+
+    @Test
+    fun shouldNotPublishUnverifiedFullFile_whenCancelledBeforeVerification() {
+        val spec = spec(listOf(primary))
+        val jobRef = AtomicReference<Job?>()
+        val body = object : InputStream() {
+            private val delegate = ByteArrayInputStream(payload)
+            override fun read(): Int = read(ByteArray(1), 0, 1)
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val read = delegate.read(buffer, offset, length)
+                if (read > 0 && delegate.available() == 0) {
+                    jobRef.get()?.cancel()
+                }
+                return read
+            }
+        }
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(
+                mapOf(primary to Mirror(payload, bodyOverride = { body }))
+            ),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        var caught: Throwable? = null
+        try {
+            runBlocking {
+                jobRef.set(currentCoroutineContext()[Job])
+                manager.download(spec)
+            }
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertFalse(manager.modelFile(spec).exists())
+        assertFalse(manager.partFile(spec).exists())
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldPublishShortPartialAndResume_whenCancelledMidTransfer() {
+        val half = payload.size / 2
+        val spec = spec(listOf(primary))
+        val cancellation = AiModelDownloadCancellation()
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(
+                mapOf(
+                    primary to Mirror(
+                        payload,
+                        bodyOverride = { CancellingBody(payload, half, cancellation) }
+                    )
+                )
+            ),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        val cancelled = runBlocking { manager.download(spec, cancellation = cancellation) }
+
+        assertTrue(cancelled.isFailure)
+        assertEquals(half.toLong(), manager.partFile(spec).length())
+        val resumeSource = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val resumed = runBlocking {
+            AiModelDownloadManager(
+                modelsRootDir = tempDir,
+                http = resumeSource,
+                ioDispatcher = Dispatchers.Unconfined
+            ).download(spec)
+        }
+        assertTrue(resumed.isSuccess)
+        assertEquals(listOf(primary to half.toLong()), resumeSource.requests)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+        assertFalse(manager.partFile(spec).exists())
+    }
+
+    @Test
+    fun shouldNotRecordFailureProbe_whenCancelledDuringLastMirrorFailure() {
+        val spec = spec(listOf(primary, secondary))
+        val jobRef = AtomicReference<Job?>()
+        val source = FakeHttpSource(
+            mapOf(
+                primary to Mirror(payload, statusCode = 404),
+                secondary to Mirror(
+                    payload,
+                    failure = IOException("last mirror failed"),
+                    onOpen = { jobRef.get()?.cancel() }
+                )
+            )
+        )
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        var caught: Throwable? = null
+        try {
+            runBlocking {
+                jobRef.set(currentCoroutineContext()[Job])
+                manager.download(spec)
+            }
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertFalse(manager.modelFile(spec).exists())
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldRollbackWithoutCommitOrFailureProbe_whenCancelledInBackupDeleteHook() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=444\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val jobRef = AtomicReference<Job?>()
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        File(manager.modelDir(spec), ".probe.properties").writeBytes(oldProbeBytes)
+        manager.beforeBackupDeleteHook = { jobRef.get()?.cancel() }
+
+        var caught: Throwable? = null
+        try {
+            runBlocking {
+                jobRef.set(currentCoroutineContext()[Job])
+                manager.download(spec, forceRedownload = true)
+            }
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(
+            File(manager.modelDir(spec), ".probe.properties")
+                .readBytes()
+                .contentEquals(oldProbeBytes)
+        )
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldRollbackWithoutCommitOrFailureProbe_whenRunInvalidatedInBackupDeleteHook() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=555\n".toByteArray()
+        val spec = spec(listOf(primary))
+        var current = true
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        File(manager.modelDir(spec), ".probe.properties").writeBytes(oldProbeBytes)
+        manager.beforeBackupDeleteHook = { current = false }
+
+        val result = runBlocking {
+            manager.download(
+                spec = spec,
+                forceRedownload = true,
+                isRunCurrent = { current },
+                commitRunIfCurrent = { current }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(
+            File(manager.modelDir(spec), ".probe.properties")
+                .readBytes()
+                .contentEquals(oldProbeBytes)
+        )
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldKeepCommittedNewModelAndProbe_whenCancelledAfterBackupDelete() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val oldProbeBytes = "outcome=FAILED\nreason=SOURCE_GONE\nprobedAt=666\n".toByteArray()
+        val spec = spec(listOf(primary))
+        val jobRef = AtomicReference<Job?>()
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        File(manager.modelDir(spec), ".probe.properties").writeBytes(oldProbeBytes)
+        manager.afterBackupDeleteHook = { jobRef.get()?.cancel() }
+
+        try {
+            runBlocking {
+                jobRef.set(currentCoroutineContext()[Job])
+                manager.download(spec, forceRedownload = true)
+            }
+        } catch (_: CancellationException) {
+            // The backup is already gone, so the commit is irreversible and stays consistent.
+        }
+
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+        assertFalse(manager.hasPendingRecovery(spec))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
     fun shouldKeepCommittedModelAndProbe_whenExceptionOccursAfterBackupDelete() {
         val oldBytes = ByteArray(payload.size) { 7 }
         val spec = spec(listOf(primary))
