@@ -79,9 +79,7 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
         get() = _canvasRect
         set(value) {
             canvasRectAssigned = true
-            if (_canvasRect == value) return
-            _canvasRect = value
-            refreshProjection()
+            updateCanvasRect(value)
         }
 
     override var brushMode: InpaintBrushMode = InpaintBrushMode.PAINT
@@ -126,6 +124,7 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     private var brushCentre: InpaintStrokePoint? = null
     private var lastSampleX: Float = 0.0f
     private var lastSampleY: Float = 0.0f
+    private var touchSequenceValid: Boolean = false
 
     init {
         setWillNotDraw(false)
@@ -135,8 +134,21 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!canvasRectAssigned) {
-            _canvasRect = CanvasRect(0f, 0f, w.toFloat(), h.toFloat())
+            updateCanvasRect(CanvasRect(0f, 0f, w.toFloat(), h.toFloat()))
+        } else {
+            refreshProjection()
         }
+    }
+
+    /**
+     * Applies a new canvas rectangle and discards any in-flight stroke/pinch while invalidating the
+     * old touch sequence, so stale MOVE/UP events cannot commit or project into the new rectangle.
+     */
+    private fun updateCanvasRect(rect: CanvasRect) {
+        if (_canvasRect == rect) return
+        touchSequenceValid = false
+        onGestureCancelled()
+        _canvasRect = rect
         refreshProjection()
     }
 
@@ -158,14 +170,34 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (canvasRect.isEmpty) return false
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> onPointerDown(event)
+        if (canvasRect.isEmpty) {
+            if (touchSequenceValid) {
+                touchSequenceValid = false
+                onGestureCancelled()
+            }
+            return false
+        }
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val handled = onPointerDown(event)
+            touchSequenceValid = handled
+            return handled
+        }
+        if (!touchSequenceValid) return false
+        return when (action) {
             MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
             MotionEvent.ACTION_MOVE -> onPointerMove(event)
             MotionEvent.ACTION_POINTER_UP -> onPointerUp(event)
-            MotionEvent.ACTION_UP -> onPointerRelease(event)
-            MotionEvent.ACTION_CANCEL -> onGestureCancelled()
+            MotionEvent.ACTION_UP -> {
+                val handled = onPointerRelease(event)
+                touchSequenceValid = false
+                handled
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                val handled = onGestureCancelled()
+                touchSequenceValid = false
+                handled
+            }
             else -> true
         }
     }

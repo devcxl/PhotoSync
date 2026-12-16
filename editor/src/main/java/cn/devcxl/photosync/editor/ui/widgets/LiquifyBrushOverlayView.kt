@@ -75,9 +75,7 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         get() = _canvasRect
         set(value) {
             canvasRectAssigned = true
-            if (_canvasRect == value) return
-            _canvasRect = value
-            refreshProjection()
+            updateCanvasRect(value)
         }
 
     /** Brush radius in normalized horizontal frame units. */
@@ -115,6 +113,7 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     private var lastTapUpTimeMs: Long = 0L
     private var lastTapX: Float = 0.0f
     private var lastTapY: Float = 0.0f
+    private var touchSequenceValid: Boolean = false
 
     private val doubleTapSlopPx: Float
         get() = DOUBLE_TAP_SLOP_DP * resources.displayMetrics.density
@@ -127,8 +126,21 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!canvasRectAssigned) {
-            _canvasRect = CanvasRect(0f, 0f, w.toFloat(), h.toFloat())
+            updateCanvasRect(CanvasRect(0f, 0f, w.toFloat(), h.toFloat()))
+        } else {
+            refreshProjection()
         }
+    }
+
+    /**
+     * Applies a new canvas rectangle and rolls back any in-flight stroke while invalidating the
+     * old touch sequence, so stale MOVE/UP events cannot land on the new rectangle.
+     */
+    private fun updateCanvasRect(rect: CanvasRect) {
+        if (_canvasRect == rect) return
+        touchSequenceValid = false
+        onGestureCancelled()
+        _canvasRect = rect
         refreshProjection()
     }
 
@@ -150,15 +162,35 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (canvasRect.isEmpty) return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> return onPointerDown(event)
-            MotionEvent.ACTION_POINTER_DOWN -> return onExtraPointerDown(event)
-            MotionEvent.ACTION_MOVE -> return onPointerMove(event)
-            MotionEvent.ACTION_POINTER_UP -> return onPointerUp(event)
-            MotionEvent.ACTION_UP -> return onPointerRelease(event)
-            MotionEvent.ACTION_CANCEL -> return onGestureCancelled()
-            else -> return true
+        if (canvasRect.isEmpty) {
+            if (touchSequenceValid) {
+                touchSequenceValid = false
+                onGestureCancelled()
+            }
+            return false
+        }
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val handled = onPointerDown(event)
+            touchSequenceValid = handled
+            return handled
+        }
+        if (!touchSequenceValid) return false
+        return when (action) {
+            MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
+            MotionEvent.ACTION_MOVE -> onPointerMove(event)
+            MotionEvent.ACTION_POINTER_UP -> onPointerUp(event)
+            MotionEvent.ACTION_UP -> {
+                val handled = onPointerRelease(event)
+                touchSequenceValid = false
+                handled
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                val handled = onGestureCancelled()
+                touchSequenceValid = false
+                handled
+            }
+            else -> true
         }
     }
 
@@ -244,6 +276,7 @@ class LiquifyBrushOverlayView @JvmOverloads constructor(
         pinchActive = false
         arbiter.cancel()
         brushCentre = null
+        lastTapUpTimeMs = 0L
         invalidate()
         return true
     }

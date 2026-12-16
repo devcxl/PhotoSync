@@ -82,9 +82,7 @@ class BodyGuideOverlayView @JvmOverloads constructor(
         get() = _canvasRect
         set(value) {
             canvasRectAssigned = true
-            if (_canvasRect == value) return
-            _canvasRect = value
-            refreshProjection()
+            updateCanvasRect(value)
         }
 
     private val projection = OverlayProjection()
@@ -107,6 +105,7 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     private var startY: Float = 0.0f
     private var startGuideY: Float = 0.0f
     private var moved: Boolean = false
+    private var touchSequenceValid: Boolean = false
 
     init {
         setWillNotDraw(false)
@@ -116,8 +115,21 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!canvasRectAssigned) {
-            _canvasRect = CanvasRect(0f, 0f, w.toFloat(), h.toFloat())
+            updateCanvasRect(CanvasRect(0f, 0f, w.toFloat(), h.toFloat()))
+        } else {
+            refreshProjection()
         }
+    }
+
+    /**
+     * Applies a new canvas rectangle and seals/cancels any in-flight guide drag while invalidating
+     * the old touch sequence until a fresh ACTION_DOWN.
+     */
+    private fun updateCanvasRect(rect: CanvasRect) {
+        if (_canvasRect == rect) return
+        touchSequenceValid = false
+        finishDrag()
+        _canvasRect = rect
         refreshProjection()
     }
 
@@ -133,15 +145,32 @@ class BodyGuideOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (canvasRect.isEmpty) return false
-        if (event.pointerCount >= TWO_FINGERS) {
-            finishDrag()
+        if (canvasRect.isEmpty) {
+            if (touchSequenceValid) {
+                touchSequenceValid = false
+                finishDrag()
+            }
             return false
         }
-        return when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> onDown(event)
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val handled = onDown(event)
+            touchSequenceValid = handled
+            return handled
+        }
+        if (!touchSequenceValid) return false
+        if (event.pointerCount >= TWO_FINGERS) {
+            finishDrag()
+            touchSequenceValid = false
+            return false
+        }
+        return when (action) {
             MotionEvent.ACTION_MOVE -> onMove(event)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> onUp()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val handled = onUp()
+                touchSequenceValid = false
+                handled
+            }
             else -> dragging != null
         }
     }
