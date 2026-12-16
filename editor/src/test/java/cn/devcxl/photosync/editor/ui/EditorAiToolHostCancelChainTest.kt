@@ -1,6 +1,9 @@
 package cn.devcxl.photosync.editor.ui
 
 import java.io.InputStream
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 import android.app.Application
 import android.view.LayoutInflater
@@ -110,7 +113,47 @@ class EditorAiToolHostCancelChainTest {
         assertFalse(aiTools.isAiRunCurrent(runC))
     }
 
-    private fun createHost(): EditorAiToolHost {
+    @Test
+    fun shouldKeepNewRunWhenOldCancelCallbackIsStillRunning() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val cancelledRunIds = CopyOnWriteArrayList<Long>()
+        val aiTools = createHost { runId ->
+            cancelledRunIds += runId
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val runA = aiTools.showRawDenoiseProgress("RAW A", 10)
+        val cancelThread = Thread { binding.aiInferenceCancel.performClick() }
+        cancelThread.start()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val startNanos = System.nanoTime()
+        val runB = aiTools.showRawDenoiseProgress("RAW B", 20)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue("new show must not wait for old cancel, took ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertEquals("RAW B", binding.aiInferenceLabel.text.toString())
+        assertEquals(20, binding.aiInferenceProgress.progress)
+        assertTrue(aiTools.isAiRunCurrent(runB))
+        assertFalse(aiTools.isAiRunCurrent(runA))
+
+        release.countDown()
+        cancelThread.join(5_000)
+        assertFalse(cancelThread.isAlive)
+        assertEquals(listOf(runA), cancelledRunIds)
+        assertTrue(aiTools.isAiRunCurrent(runB))
+        assertEquals("RAW B", binding.aiInferenceLabel.text.toString())
+        assertEquals(20, binding.aiInferenceProgress.progress)
+
+        binding.aiInferenceCancel.performClick()
+        assertEquals(listOf(runA, runB), cancelledRunIds)
+        assertFalse(aiTools.isAiRunCurrent(runB))
+    }
+
+    private fun createHost(
+        onRawDenoiseCancel: (Long) -> Unit = { _ -> rawDenoiseCancelCount++ }
+    ): EditorAiToolHost {
         val context = ContextThemeWrapper(
             application,
             androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
@@ -145,7 +188,7 @@ class EditorAiToolHostCancelChainTest {
             panelProvider = { error("panel is not used by this cancellation test") },
             onPreviewGraph = {},
             workspaceController = workspace,
-            onRawDenoiseCancel = { rawDenoiseCancelCount++ }
+            onRawDenoiseCancel = onRawDenoiseCancel
         )
         host = created
         return created

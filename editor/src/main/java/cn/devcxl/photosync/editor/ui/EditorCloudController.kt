@@ -101,11 +101,12 @@ internal class EditorCloudController(
     fun isEnabled(): Boolean = providers.isCloudEnabled()
 
     /** Cancels a running generation; a committed layer is never touched. */
-    fun cancel() {
-        val runId = progressRunId
+    fun cancel(runId: Long? = null) {
+        if (runId != null && progressRunId != runId) return
+        val activeRunId = progressRunId
         if (job?.isActive == true) {
             job?.cancel()
-            if (runId != null) host.hideProgress(runId)
+            if (activeRunId != null) host.hideProgress(activeRunId)
         }
         job = null
         progressRunId = null
@@ -177,6 +178,7 @@ internal class EditorCloudController(
         job = scope.launch {
             val runId = host.showProgress(R.string.editor_cloud_progress_preparing, 0)
             progressRunId = runId
+            host.setProgressCancelHandler(runId) { cancel(runId) }
             try {
                 // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building
                 // the command must never block the drawer.

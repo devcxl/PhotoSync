@@ -55,12 +55,13 @@ internal class RawDenoiseModelInstaller(
     fun isBusy(): Boolean = job?.isActive == true
 
     /** Cancels an in-flight download/import; the panel's switch stays unchanged. */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null && activeRunId != runId) return
+        if (runId == null || activeRunId == runId) activeRunId = null
         val active = cancellation
         if (active != null) active.cancel() else job?.cancel()
         installStarted = false
         pendingReady = null
-        activeRunId = null
     }
 
     /**
@@ -104,6 +105,7 @@ internal class RawDenoiseModelInstaller(
                 context.getString(R.string.editor_subject_model_downloading)
             )
             activeRunId = runId
+            inferenceBar.setCancelHandler(runId) { cancel(runId) }
             val result = downloads.download(
                 spec = spec,
                 onProgress = { ratio ->
@@ -112,7 +114,10 @@ internal class RawDenoiseModelInstaller(
                 },
                 cancellation = downloadCancellation,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
-                runStateLock = inferenceBar.runStateLock
+                runStateLock = inferenceBar.runStateLock,
+                commitRunIfCurrent = {
+                    inferenceBar.commitRunIfCurrent(runId) && !downloadCancellation.isCancelled
+                }
             )
             if (cancellation === downloadCancellation) cancellation = null
             currentCoroutineContext().ensureActive()
@@ -140,11 +145,13 @@ internal class RawDenoiseModelInstaller(
                 context.getString(R.string.editor_subject_model_importing)
             )
             activeRunId = runId
+            inferenceBar.setCancelHandler(runId) { cancel(runId) }
             val result = downloads.importLocal(
                 spec = spec,
                 input = input,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
-                runStateLock = inferenceBar.runStateLock
+                runStateLock = inferenceBar.runStateLock,
+                commitRunIfCurrent = { inferenceBar.commitRunIfCurrent(runId) }
             )
             currentCoroutineContext().ensureActive()
             if (result.isSuccess) {

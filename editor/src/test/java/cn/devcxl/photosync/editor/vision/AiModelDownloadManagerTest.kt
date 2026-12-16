@@ -6,6 +6,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +18,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 
 /**
  * Seam under test: [AiModelDownloadManager] — HTTP status classification, ordered mirror fallback,
@@ -842,6 +847,161 @@ class AiModelDownloadManagerTest {
         assertTrue(isOnnxModelFileName("MODEL.ONNX"))
         assertFalse(isOnnxModelFileName("model.tflite"))
         assertFalse(isOnnxModelFileName(null))
+    }
+
+
+    @Test
+    fun shouldNotBlockNewShowOrApplyStalePromotion_whenCancelledFromAnotherThreadDuringPromote() {
+        val spec = spec(listOf(primary))
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(mapOf(primary to Mirror(payload))),
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { AiModelTransferHelper.sha256Of(it) }
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val barHost = RecordingBarHost()
+        val cancelCount = AtomicReference(0)
+        val bar = AiInferenceBarController(barHost) { cancelCount.set(1) }
+        val runA = bar.show("run A", initialProgress = 10)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        manager.afterPromoteHook = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val resultRef = AtomicReference<Result<File>?>()
+        val worker = Thread {
+            resultRef.set(
+                runBlocking {
+                    manager.download(
+                        spec = spec,
+                        forceRedownload = true,
+                        isRunCurrent = { bar.isRunCurrent(runA) },
+                        commitRunIfCurrent = { bar.commitRunIfCurrent(runA) }
+                    )
+                }
+            )
+        }
+        worker.start()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val startNanos = System.nanoTime()
+        val runB = bar.show("run B", initialProgress = 20)
+        val showElapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+        assertTrue("new show must not wait on promote IO, took ${showElapsedMs}ms", showElapsedMs < 2_000L)
+        assertEquals(runB, bar.activeRunId)
+        assertTrue(bar.isRunning)
+        assertEquals("run B", barHost.labelText.toString())
+        assertEquals(20, barHost.progressValue)
+
+        release.countDown()
+        worker.join(5_000)
+        assertFalse(worker.isAlive)
+        val result = checkNotNull(resultRef.get())
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(manager.partFile(spec).isFile)
+        assertTrue(manager.partFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertTrue(
+            manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
+        )
+        assertEquals(runB, bar.activeRunId)
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertEquals(20, bar.progress)
+        assertEquals(0, cancelCount.get())
+    }
+
+    @Test
+    fun shouldNotBlockCancelOrApplyStalePromotion_whenCancelledFromAnotherThreadDuringPromote() {
+        val spec = spec(listOf(primary))
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(mapOf(primary to Mirror(payload))),
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { AiModelTransferHelper.sha256Of(it) }
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val barHost = RecordingBarHost()
+        val cancelCount = AtomicReference(0)
+        val bar = AiInferenceBarController(barHost) { cancelCount.set(1) }
+        val runA = bar.show("run A", initialProgress = 10)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        manager.afterPromoteHook = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val resultRef = AtomicReference<Result<File>?>()
+        val worker = Thread {
+            resultRef.set(
+                runBlocking {
+                    manager.download(
+                        spec = spec,
+                        forceRedownload = true,
+                        isRunCurrent = { bar.isRunCurrent(runA) },
+                        commitRunIfCurrent = { bar.commitRunIfCurrent(runA) }
+                    )
+                }
+            )
+        }
+        worker.start()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val cancelStart = System.nanoTime()
+        val cancelThread = Thread { bar.cancel() }
+        cancelThread.start()
+        cancelThread.join(1_000)
+        val cancelElapsedMs = (System.nanoTime() - cancelStart) / 1_000_000L
+        assertFalse("cancel must complete while promote is blocked", cancelThread.isAlive)
+        assertTrue("cancel must not wait on promote IO, took ${cancelElapsedMs}ms", cancelElapsedMs < 2_000L)
+        assertEquals(1, cancelCount.get())
+        assertFalse(bar.isVisible)
+
+        release.countDown()
+        worker.join(5_000)
+        assertFalse(worker.isAlive)
+        val result = checkNotNull(resultRef.get())
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertTrue(
+            manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
+        )
+        assertFalse(bar.isVisible)
+    }
+
+    private class RecordingBarHost : AiInferenceBarController.Host {
+        var barVisible = false
+        var labelText: CharSequence = ""
+        var progressValue = -1
+        var failedState = false
+
+        override fun setVisible(visible: Boolean) {
+            barVisible = visible
+        }
+
+        override fun setLabel(label: CharSequence) {
+            labelText = label
+        }
+
+        override fun setProgress(percent: Int) {
+            progressValue = percent
+        }
+
+        override fun setFailed(failed: Boolean) {
+            failedState = failed
+        }
     }
 
     private fun spec(

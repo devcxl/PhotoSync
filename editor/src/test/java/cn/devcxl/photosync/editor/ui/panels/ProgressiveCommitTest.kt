@@ -236,6 +236,32 @@ class ProgressiveCommitTest {
     }
 
     @Test
+    fun shouldNotRequestMemoryPressure_whenRunBecomesStaleOnOutOfMemory() = runBlocking {
+        val active = AtomicInteger(1)
+        val pressure = AtomicInteger(0)
+        val runner = runner(
+            batches = InpaintBatchPlanner.of(tiles(4), batchTiles = 4),
+            execute = { _, _ ->
+                active.set(0)
+                Result.failure(outOfMemory())
+            },
+            onCommit = {},
+            onMemoryPressure = { pressure.incrementAndGet() },
+            isRunActive = { active.get() == 1 }
+        )
+
+        var caught: Throwable? = null
+        try {
+            runner.run()
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertEquals(0, pressure.get())
+    }
+
+    @Test
     fun shouldNotExposeCommittedBatch_whenRunInvalidatedInsideCommitCallback() = runBlocking {
         val active = AtomicInteger(1)
         val runner = runner(

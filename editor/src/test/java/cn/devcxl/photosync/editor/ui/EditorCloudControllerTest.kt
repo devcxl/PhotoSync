@@ -429,6 +429,8 @@ class EditorCloudControllerTest {
 
         override fun isProgressRunCurrent(runId: Long): Boolean = runId == activeRunId
 
+        override fun setProgressCancelHandler(runId: Long, handler: () -> Unit) = Unit
+
         override fun updateProgress(runId: Long, labelRes: Int, percent: Int) = Unit
 
         override fun hideProgress(runId: Long) {

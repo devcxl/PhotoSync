@@ -132,7 +132,7 @@ internal class InpaintProgressiveRunner(
                     },
                     onFailure = { error ->
                         if (isMemoryFailure(error) && !halved && chunk.size > 1) {
-                            onMemoryPressure()
+                            requestMemoryPressure()
                             halved = true
                             chunkSize = maxOf(1, batch.size / 2)
                         } else {
@@ -188,7 +188,13 @@ internal class InpaintProgressiveRunner(
     private fun clearSessionIfRecoverable(error: Throwable) {
         val reason = (error as? MiGanInpaintException)?.reason
         if (reason == MiGanFailureReason.MODEL_MISSING) return
-        onMemoryPressure()
+        requestMemoryPressure()
+    }
+
+    private fun requestMemoryPressure() {
+        withCommitLock {
+            if (isRunActive()) onMemoryPressure()
+        }
     }
 
     private fun isMemoryFailure(error: Throwable): Boolean {

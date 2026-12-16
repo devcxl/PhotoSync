@@ -1,5 +1,9 @@
 package cn.devcxl.photosync.editor.ui.panels
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -333,6 +337,59 @@ class AiInferenceBarControllerTest {
         assertEquals(runB, controller.activeRunId)
         assertEquals("run B failed", host.labelText.toString())
         assertTrue(host.failedState)
+    }
+
+    @Test
+    fun shouldNotBlockNewShowAndCancelOnlyCapturedRun_whenOldCancelHandlerIsSlow() {
+        val host = FakeHost()
+        val fallbackCalls = AtomicInteger(0)
+        val controller = AiInferenceBarController(host) { fallbackCalls.incrementAndGet() }
+        val runA = controller.show("run A", initialProgress = 10)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val handlerA = AtomicInteger(0)
+        val handlerB = AtomicInteger(0)
+        controller.setCancelHandler(runA) {
+            handlerA.incrementAndGet()
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val cancelThread = Thread { controller.cancel() }
+        cancelThread.start()
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val startNanos = System.nanoTime()
+        val runB = controller.show("run B", initialProgress = 20)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue(
+            "new show must not wait for the old cancel handler, took ${elapsedMs}ms",
+            elapsedMs < 2_000L
+        )
+        assertEquals(runB, controller.activeRunId)
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isRunning)
+        assertEquals("run B", host.labelText.toString())
+        assertEquals(20, host.progressValue)
+
+        release.countDown()
+        cancelThread.join(5_000)
+        assertFalse(cancelThread.isAlive)
+        assertEquals(1, handlerA.get())
+        assertEquals(0, handlerB.get())
+        assertEquals(0, fallbackCalls.get())
+        assertEquals(runB, controller.activeRunId)
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isRunning)
+        assertEquals("run B", host.labelText.toString())
+        assertEquals(20, host.progressValue)
+
+        controller.setCancelHandler(runB) { handlerB.incrementAndGet() }
+        controller.cancel()
+        assertEquals(1, handlerB.get())
+        assertEquals(1, handlerA.get())
+        assertFalse(controller.isVisible)
+        assertFalse(host.barVisible)
     }
 
     @Test

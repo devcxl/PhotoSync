@@ -42,7 +42,7 @@ internal class SubjectInferenceRunner(
      *
      * @return The persisted mask reference and its composite, or `null` after a localized failure.
      */
-    suspend fun run(modelFile: File): Result? {
+    suspend fun run(modelFile: File, onCancel: (() -> Unit)? = null): Result? {
         val source = sourceProvider()
         val image = source?.let { composites.subjectImage(it) }
         if (image == null) {
@@ -50,6 +50,7 @@ internal class SubjectInferenceRunner(
             return null
         }
         val runId = inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
+        if (onCancel != null) inferenceBar.setCancelHandler(runId, onCancel)
         inferenceBar.updateProgress(runId, PROGRESS_INFERENCE_START)
         val segmented = withContext(Dispatchers.Default) { segmenter.segment(image, modelFile) }
         currentCoroutineContext().ensureActive()
@@ -79,13 +80,16 @@ internal class SubjectInferenceRunner(
 
     private fun failInference(runId: Long?) {
         val message = context.getString(R.string.editor_subject_inference_failed)
-        if (runId != null) {
-            if (!inferenceBar.isRunCurrent(runId)) return
-            inferenceBar.fail(runId, message)
-        } else {
-            inferenceBar.fail(message)
+        inferenceBar.withRunStateLock {
+            if (runId != null) {
+                if (!inferenceBar.isRunCurrent(runId)) return@withRunStateLock
+                inferenceBar.fail(runId, message)
+            } else {
+                if (inferenceBar.hasActiveRun()) return@withRunStateLock
+                inferenceBar.fail(message)
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
     private companion object {

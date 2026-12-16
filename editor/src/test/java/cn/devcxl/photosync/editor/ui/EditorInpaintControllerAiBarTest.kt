@@ -10,6 +10,8 @@ import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -19,6 +21,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -33,6 +37,8 @@ import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.InpaintBatchCommit
+import cn.devcxl.photosync.editor.vision.MiGanFailureReason
+import cn.devcxl.photosync.editor.vision.MiGanInpaintException
 
 /**
  * Seam under test: the real [EditorInpaintController] wired to a real
@@ -136,6 +142,42 @@ class EditorInpaintControllerAiBarTest {
         bar.dismiss(runB)
         assertFalse(bar.isVisible)
         assertFalse(barHost.barVisible)
+    }
+
+    @Test
+    fun shouldIgnoreStaleFailureWithoutToastOrPrompt_andKeepNewRun() {
+        val inpaint = controller()
+        val runA = inpaint.onInpaintInferenceStarted()
+        bar.onActionClicked()
+        val runB = bar.show("run B", initialProgress = 20)
+        ShadowToast.reset()
+        ShadowDialog.reset()
+
+        inpaint.onInpaintFailed(runA, IllegalStateException("late failure"))
+        assertNull(ShadowToast.getLatestToast())
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertEquals(runB, bar.activeRunId)
+
+        inpaint.onInpaintFailed(
+            runA,
+            MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+        )
+        assertNull(ShadowToast.getLatestToast())
+        assertNull(ShadowDialog.getLatestDialog())
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertEquals(runB, bar.activeRunId)
+
+        inpaint.onInpaintFailed(runB, IllegalStateException("current failure"))
+
+        assertTrue(bar.isFailed)
+        assertEquals(runB, bar.activeRunId)
+        assertEquals(
+            application.getString(R.string.editor_inpaint_failed),
+            ShadowToast.getTextOfLatestToast()
+        )
+        assertNotNull(ShadowToast.getLatestToast())
     }
 
     @Test

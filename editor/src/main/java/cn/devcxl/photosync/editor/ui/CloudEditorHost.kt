@@ -42,6 +42,9 @@ internal interface EditorCloudHost {
     /** True when [runId] is still the active, non-cancelled inference run. */
     fun isProgressRunCurrent(runId: Long): Boolean
 
+    /** Binds the cancellation action for [runId] to this cloud generation task. */
+    fun setProgressCancelHandler(runId: Long, handler: () -> Unit)
+
     /** Shows a localized message. */
     fun showToast(messageRes: Int)
 

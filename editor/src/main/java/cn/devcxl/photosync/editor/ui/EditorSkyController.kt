@@ -73,6 +73,8 @@ internal class EditorSkyController(
     private var customAssets: List<SkyCustomAsset> = emptyList()
     private var hasSky: Boolean = true
     private var lastMaskRef: String = ""
+    @Volatile
+    private var activeRunId: Long? = null
 
     init {
         refreshAssets()
@@ -85,9 +87,20 @@ internal class EditorSkyController(
     fun lastSegmentationHasSky(): Boolean = hasSky
 
     /** Stops the running segmentation or import; the graph is left as it was. */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null && activeRunId != runId) return
+        if (runId == null || activeRunId == runId) activeRunId = null
         job?.cancel()
         job = null
+    }
+
+    private fun registerCancel(runId: Long) {
+        activeRunId = runId
+        inferenceBar.setCancelHandler(runId) { cancel(runId) }
+    }
+
+    private fun clearRun(runId: Long) {
+        if (activeRunId == runId) activeRunId = null
     }
 
     /** Handles a sky chip tap. */
@@ -165,34 +178,39 @@ internal class EditorSkyController(
         job?.cancel()
         job = scope.launch {
             val runId = inferenceBar.show(context.getString(R.string.editor_sky_importing))
-            val imported = withContext(Dispatchers.IO) {
-                SkyImportPipeline.import(
-                    input,
-                    customStore,
-                    EditorSettings(context).previewCacheJpegQuality
+            registerCancel(runId)
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    SkyImportPipeline.import(
+                        input,
+                        customStore,
+                        EditorSettings(context).previewCacheJpegQuality
+                    )
+                }
+                currentCoroutineContext().ensureActive()
+                if (!inferenceBar.isRunCurrent(runId)) return@launch
+                if (imported == null) {
+                    inferenceBar.fail(runId, context.getString(R.string.editor_sky_import_failed))
+                    Toast.makeText(
+                        context,
+                        R.string.editor_sky_import_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+                inferenceBar.dismiss(runId)
+                refreshAssets()
+                Toast.makeText(context, R.string.editor_sky_imported, Toast.LENGTH_SHORT).show()
+                val graph = undoController.currentGraph
+                val sky = graph.sky.copy(
+                    assetType = SkyAssetType.CUSTOM,
+                    assetIdOrRelPath = imported.relativePath,
+                    assetSha256 = imported.sha256
                 )
+                select(sky)
+            } finally {
+                clearRun(runId)
             }
-            currentCoroutineContext().ensureActive()
-            if (!inferenceBar.isRunCurrent(runId)) return@launch
-            if (imported == null) {
-                inferenceBar.fail(runId, context.getString(R.string.editor_sky_import_failed))
-                Toast.makeText(
-                    context,
-                    R.string.editor_sky_import_failed,
-                    Toast.LENGTH_SHORT
-                ).show()
-                return@launch
-            }
-            inferenceBar.dismiss(runId)
-            refreshAssets()
-            Toast.makeText(context, R.string.editor_sky_imported, Toast.LENGTH_SHORT).show()
-            val graph = undoController.currentGraph
-            val sky = graph.sky.copy(
-                assetType = SkyAssetType.CUSTOM,
-                assetIdOrRelPath = imported.relativePath,
-                assetSha256 = imported.sha256
-            )
-            select(sky)
         }
     }
 
@@ -213,38 +231,44 @@ internal class EditorSkyController(
         val runId = inferenceBar.show(
             context.getString(R.string.editor_sky_segmentation_label)
         )
-        val mask = withContext(Dispatchers.Default) { segment() }
-        currentCoroutineContext().ensureActive()
-        if (!inferenceBar.isRunCurrent(runId)) return false
-        if (mask == null) {
-            inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
-            Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT)
-                .show()
-            return false
-        }
-        inferenceBar.dismiss(runId)
-        hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
-        if (!hasSky) {
-            // The gentle hint is the whole action: a < 3 % sky must not paint over the frame, and a
-            // leftover un-masked group must not survive as a half-applied edit.
-            if (undoController.currentGraph.sky != SkyOps()) commit(SkyOps())
-            Toast.makeText(context, R.string.editor_sky_no_sky_hint, Toast.LENGTH_SHORT).show()
+        registerCancel(runId)
+        try {
+            val mask = withContext(Dispatchers.Default) { segment() }
+            currentCoroutineContext().ensureActive()
+            if (!inferenceBar.isRunCurrent(runId)) return false
+            if (mask == null) {
+                inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
+                Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT)
+                    .show()
+                return false
+            }
+            inferenceBar.dismiss(runId)
+            hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
+            if (!hasSky) {
+                // The gentle hint is the whole action: a < 3 % sky must not paint over the frame,
+                // and a leftover un-masked group must not survive as a half-applied edit.
+                if (undoController.currentGraph.sky != SkyOps()) commit(SkyOps())
+                Toast.makeText(context, R.string.editor_sky_no_sky_hint, Toast.LENGTH_SHORT)
+                    .show()
+                onUiRefresh()
+                return false
+            }
+            val payload = SkyMaskCodec.encode(mask) ?: run {
+                inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
+                return false
+            }
+            val reference = assetStore.write(photoId, AiAssetKind.SKY_MASK, payload) ?: run {
+                inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
+                return false
+            }
+            lastMaskRef = reference.relativePath
+            val graph = undoController.currentGraph
+            commit(sky.copy(maskRef = reference.relativePath))
             onUiRefresh()
-            return false
+            return true
+        } finally {
+            clearRun(runId)
         }
-        val payload = SkyMaskCodec.encode(mask) ?: run {
-            inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
-            return false
-        }
-        val reference = assetStore.write(photoId, AiAssetKind.SKY_MASK, payload) ?: run {
-            inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
-            return false
-        }
-        lastMaskRef = reference.relativePath
-        val graph = undoController.currentGraph
-        commit(sky.copy(maskRef = reference.relativePath))
-        onUiRefresh()
-        return true
     }
 
     private fun segment(): SkyMask? {

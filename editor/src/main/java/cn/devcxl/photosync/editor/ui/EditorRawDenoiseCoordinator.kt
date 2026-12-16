@@ -232,14 +232,15 @@ internal class EditorRawDenoiseCoordinator(
     }
 
     /** Cancels the running inference and hides the bar; the cached frame stays valid. */
-    fun cancel() {
-        val runId = progressRunId
+    fun cancel(runId: Long? = null) {
+        if (runId != null && progressRunId != runId) return
+        val activeRunId = progressRunId
         progressRunId = null
         generation++
         job?.cancel()
         job = null
         activeKey = null
-        if (runId != null) host.hideProgress(runId)
+        if (activeRunId != null) host.hideProgress(activeRunId)
     }
 
     /** Drops the cache and cancels everything; the activity calls this from `onDestroy`. */

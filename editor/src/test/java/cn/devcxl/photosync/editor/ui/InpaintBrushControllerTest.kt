@@ -1,5 +1,8 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -236,20 +240,34 @@ class InpaintBrushControllerTest {
         withTimeout(5_000) { firstStarted.await() }
         host.runCurrent = false
         releaseFirst.complete(Unit)
-        withTimeout(5_000) { while (host.withCurrentCalls < 1) delay(1) }
-        awaitIdle(controller)
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
 
         assertEquals(0, canvas.clearCalls)
         assertEquals(1, canvas.strokeLayer.strokeCount)
 
         host.runCurrent = true
         assertTrue(controller.confirmInpaint())
-        withTimeout(5_000) { while (host.withCurrentCalls < 2) delay(1) }
-        awaitIdle(controller)
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
 
         assertEquals(2, host.inferenceStarted)
         assertEquals(1, canvas.clearCalls)
         assertTrue(canvas.strokeLayer.isEmpty)
+    }
+
+    @Test
+    fun shouldNotReportStaleFailure_whenTheRunIsNoLongerCurrent() = runBlocking {
+        host.runCurrent = false
+        val controller = controller(PartialFailureExecutor())
+        canvas.strokeLayer.add(stroke())
+
+        assertTrue(controller.confirmInpaint())
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
+
+        assertEquals(0, host.failures)
+        assertEquals(1, canvas.strokeLayer.strokeCount)
     }
 
     @Test
@@ -259,7 +277,8 @@ class InpaintBrushControllerTest {
         canvas.strokeLayer.add(stroke())
 
         assertTrue(controller.confirmInpaint())
-        withTimeout(5_000) { while (host.withCurrentCalls < 1) delay(1) }
+        assertNotNull(host.withCurrentCompleted.poll(5, TimeUnit.SECONDS))
+        assertFalse(controller.isInferring)
 
         assertEquals(1, host.inferenceFinished)
         assertEquals(0, canvas.clearCalls)
@@ -462,8 +481,9 @@ class InpaintBrushControllerTest {
         var lastFailure: Throwable? = null
         var noStrokes = 0
         var cleared = 0
+        @Volatile
         var runCurrent = true
-        var withCurrentCalls = 0
+        val withCurrentCompleted = LinkedBlockingQueue<Unit>()
 
         override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) = Unit
 
@@ -487,8 +507,11 @@ class InpaintBrushControllerTest {
         override fun isInferenceRunCurrent(runId: Long): Boolean = runCurrent
 
         override fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T? {
-            withCurrentCalls++
-            return if (runCurrent) block() else null
+            return try {
+                if (runCurrent) block() else null
+            } finally {
+                withCurrentCompleted.offer(Unit)
+            }
         }
 
         override fun onInpaintFailed(runId: Long?, cause: Throwable) {

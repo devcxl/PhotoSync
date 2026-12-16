@@ -43,6 +43,8 @@ internal class SubjectModelInstaller(
     private val spec = AiModelCatalog.MODNET_PORTRAIT
     private var job: Job? = null
     private var cancellation: AiModelDownloadCancellation? = null
+    @Volatile
+    private var activeRunId: Long? = null
 
     /** Absolute path of the installed model, whether or not it exists yet. */
     fun modelFile(): File = downloads.modelFile(spec)
@@ -56,7 +58,9 @@ internal class SubjectModelInstaller(
      * A download receives the cooperative pause flag first so it can return a resumable result and
      * keep the `.part`; if only an import is running, the job itself is cancelled.
      */
-    fun cancel() {
+    fun cancel(runId: Long? = null) {
+        if (runId != null && activeRunId != runId) return
+        if (runId == null || activeRunId == runId) activeRunId = null
         val active = cancellation
         if (active != null) active.cancel() else job?.cancel()
     }
@@ -99,14 +103,18 @@ internal class SubjectModelInstaller(
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_subject_model_importing)
             )
+            activeRunId = runId
+            inferenceBar.setCancelHandler(runId) { cancel(runId) }
             inferenceBar.updateProgress(runId, IMPORT_PROGRESS)
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(spec),
                 input = input,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
-                runStateLock = inferenceBar.runStateLock
+                runStateLock = inferenceBar.runStateLock,
+                commitRunIfCurrent = { inferenceBar.commitRunIfCurrent(runId) }
             )
             currentCoroutineContext().ensureActive()
+            clearRun(runId)
             if (result.isSuccess) {
                 if (!inferenceBar.isRunCurrent(runId)) return@launchWork
                 inferenceBar.dismiss(runId)
@@ -127,15 +135,21 @@ internal class SubjectModelInstaller(
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_subject_model_downloading)
             )
+            activeRunId = runId
+            inferenceBar.setCancelHandler(runId) { cancel(runId) }
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
             }, cancellation = token,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
-                runStateLock = inferenceBar.runStateLock
+                runStateLock = inferenceBar.runStateLock,
+                commitRunIfCurrent = {
+                    inferenceBar.commitRunIfCurrent(runId) && !token.isCancelled
+                }
             )
-            cancellation = null
+            if (cancellation === token) cancellation = null
             currentCoroutineContext().ensureActive()
+            clearRun(runId)
             if (result.isSuccess) {
                 if (!inferenceBar.isRunCurrent(runId)) return@launchWork
                 inferenceBar.dismiss(runId)
@@ -146,6 +160,10 @@ internal class SubjectModelInstaller(
                 onFailed()
             }
         }
+    }
+
+    private fun clearRun(runId: Long) {
+        if (activeRunId == runId) activeRunId = null
     }
 
     private fun failureMessage(): CharSequence {

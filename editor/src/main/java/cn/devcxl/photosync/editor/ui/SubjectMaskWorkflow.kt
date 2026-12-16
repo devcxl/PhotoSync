@@ -7,6 +7,7 @@ import android.content.Context
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -267,7 +268,15 @@ internal class SubjectMaskWorkflow(
         mode: SubjectBackgroundMode = graph.subject.bgMode,
         color: Int = graph.subject.bgColorArgb
     ) {
-        val result = inference.run(modelFile) ?: run {
+        val activeJob = currentCoroutineContext()[Job]
+        val onCancel: () -> Unit = {
+            if (job === activeJob) {
+                cancel()
+            } else {
+                activeJob?.cancel()
+            }
+        }
+        val result = inference.run(modelFile, onCancel) ?: run {
             awaitingMask = false
             return
         }

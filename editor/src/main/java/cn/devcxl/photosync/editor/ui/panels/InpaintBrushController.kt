@@ -166,6 +166,8 @@ internal class InpaintBrushController(
 
     private var inferenceJob: Job? = null
     private var lastVisibleStrokes: List<InpaintStroke> = emptyList()
+    @Volatile
+    private var currentInferenceRunId: Long? = null
 
     /** Wires the real overlay and panel listeners and pushes the current state into both. */
     fun attach(overlay: InpaintBrushOverlayView, panelView: InpaintPanelView) {
@@ -360,6 +362,7 @@ internal class InpaintBrushController(
         isInferring = true
         panel.setBusy(true)
         val runId = host.onInpaintInferenceStarted()
+        currentInferenceRunId = runId
         inferenceJob = scope.launch {
             var outcome: Result<Unit>? = null
             try {
@@ -384,6 +387,7 @@ internal class InpaintBrushController(
             } finally {
                 isInferring = false
                 panel.setBusy(false)
+                if (currentInferenceRunId == runId) currentInferenceRunId = null
                 host.onInpaintInferenceFinished(runId)
             }
             finish(runId, outcome)
@@ -391,8 +395,10 @@ internal class InpaintBrushController(
         return true
     }
 
-    /** Cancels the run in flight; the surviving strokes stay in place. */
-    fun cancelInference() {
+    /** Cancels the run in flight (optionally only when [runId] matches); strokes stay in place. */
+    fun cancelInference(runId: Long? = null) {
+        if (runId != null && currentInferenceRunId != runId) return
+        if (runId == null || currentInferenceRunId == runId) currentInferenceRunId = null
         inferenceJob?.cancel()
         inferenceJob = null
     }
@@ -409,9 +415,10 @@ internal class InpaintBrushController(
                 }
             },
             onFailure = { error ->
-                if (!host.isInferenceRunCurrent(runId)) return
-                Timber.e(error, "Inpainting failed")
-                host.onInpaintFailed(runId, error)
+                host.withCurrentInferenceRun(runId) {
+                    Timber.e(error, "Inpainting failed")
+                    host.onInpaintFailed(runId, error)
+                }
             }
         )
     }

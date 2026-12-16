@@ -119,6 +119,11 @@ internal class EditorInpaintController(
 
     private var installJob: Job? = null
     private var installCancellation: AiModelDownloadCancellation? = null
+    @Volatile
+    private var installRunId: Long? = null
+
+    /** Per-run cancel hook set by [EditorInpaintToolHost] for the brush inference run. */
+    internal var onInpaintInferenceCancel: ((Long) -> Unit)? = null
 
     /** The initial values `EditorInpaintToolHost` pushes into the brush panel. */
     val initialBrushDiameterPx: Int
@@ -160,8 +165,20 @@ internal class EditorInpaintController(
 
     /** Stops a model download/import; an in-flight inference is owned by the brush controller. */
     fun cancel() {
+        installRunId = null
         val cancellation = installCancellation
         if (cancellation != null) cancellation.cancel() else installJob?.cancel()
+    }
+
+    private fun cancelInstallRun(runId: Long) {
+        if (installRunId != runId) return
+        installRunId = null
+        val cancellation = installCancellation
+        if (cancellation != null) cancellation.cancel() else installJob?.cancel()
+    }
+
+    private fun clearInstallRun(runId: Long) {
+        if (installRunId == runId) installRunId = null
     }
 
     /**
@@ -180,13 +197,17 @@ internal class EditorInpaintController(
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_inpaint_model_importing)
             )
+            installRunId = runId
+            inferenceBar.setCancelHandler(runId) { cancelInstallRun(runId) }
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
                 input = input,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
-                runStateLock = inferenceBar.runStateLock
+                runStateLock = inferenceBar.runStateLock,
+                commitRunIfCurrent = { inferenceBar.commitRunIfCurrent(runId) }
             )
             currentCoroutineContext().ensureActive()
+            clearInstallRun(runId)
             result.fold(
                 onSuccess = {
                     if (!inferenceBar.isRunCurrent(runId)) return@fold
@@ -206,8 +227,12 @@ internal class EditorInpaintController(
     override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) =
         onCanvasTransform(transform)
 
-    override fun onInpaintInferenceStarted(): Long =
-        inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
+    override fun onInpaintInferenceStarted(): Long {
+        val runId = inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
+        val cancel = onInpaintInferenceCancel
+        if (cancel != null) inferenceBar.setCancelHandler(runId) { cancel(runId) }
+        return runId
+    }
 
     override fun onInpaintInferenceProgress(runId: Long, percent: Int) {
         if (!inferenceBar.isRunCurrent(runId)) return
@@ -230,30 +255,36 @@ internal class EditorInpaintController(
         }
 
     override fun onInpaintFailed(runId: Long?, cause: Throwable) {
-        if (runId != null && !inferenceBar.isRunCurrent(runId)) return
-        when (cause) {
-            is InpaintUserMessageException -> {
-                val message = context.getString(
-                    cause.messageRes,
-                    *cause.messageArgs.toTypedArray()
-                )
-                failInference(runId, message)
-                showToast(cause.messageRes, *cause.messageArgs.toTypedArray())
+        inferenceBar.withRunStateLock {
+            if (runId == null) {
+                if (inferenceBar.hasActiveRun()) return@withRunStateLock
+            } else if (!inferenceBar.isRunCurrent(runId)) {
+                return@withRunStateLock
             }
-            is MiGanInpaintException -> when (cause.reason) {
-                MiGanFailureReason.MODEL_MISSING -> {
-                    failInference(runId, context.getString(R.string.editor_inpaint_failed))
-                    promptModelInstall()
+            when (cause) {
+                is InpaintUserMessageException -> {
+                    val message = context.getString(
+                        cause.messageRes,
+                        *cause.messageArgs.toTypedArray()
+                    )
+                    failInference(runId, message)
+                    showToast(cause.messageRes, *cause.messageArgs.toTypedArray())
+                }
+                is MiGanInpaintException -> when (cause.reason) {
+                    MiGanFailureReason.MODEL_MISSING -> {
+                        failInference(runId, context.getString(R.string.editor_inpaint_failed))
+                        promptModelInstall()
+                    }
+                    else -> {
+                        failInference(runId, context.getString(R.string.editor_inpaint_failed))
+                        showToast(R.string.editor_inpaint_failed)
+                    }
                 }
                 else -> {
+                    Timber.e(cause, "Inpainting failed")
                     failInference(runId, context.getString(R.string.editor_inpaint_failed))
                     showToast(R.string.editor_inpaint_failed)
                 }
-            }
-            else -> {
-                Timber.e(cause, "Inpainting failed")
-                failInference(runId, context.getString(R.string.editor_inpaint_failed))
-                showToast(R.string.editor_inpaint_failed)
             }
         }
     }
@@ -340,7 +371,11 @@ internal class EditorInpaintController(
                     settings.setMeasuredInpaintTileMs(tier, variantKey, averageMs)
                 }
             },
-            onMemoryPressure = sessions::onMemoryPressure,
+            onMemoryPressure = {
+                inferenceBar.withRunStateLock {
+                    if (inferenceBar.isRunCurrent(runId)) sessions.onMemoryPressure()
+                }
+            },
             onBatchStarted = { batch, total ->
                 if (inferenceBar.isRunCurrent(runId)) {
                     inferenceBar.updateLabel(
@@ -538,15 +573,21 @@ internal class EditorInpaintController(
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_inpaint_model_downloading)
             )
+            installRunId = runId
+            inferenceBar.setCancelHandler(runId) { cancelInstallRun(runId) }
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
             }, cancellation = token,
                 isRunCurrent = { inferenceBar.isRunCurrent(runId) },
-                runStateLock = inferenceBar.runStateLock
+                runStateLock = inferenceBar.runStateLock,
+                commitRunIfCurrent = {
+                    inferenceBar.commitRunIfCurrent(runId) && !token.isCancelled
+                }
             )
-            installCancellation = null
+            if (installCancellation === token) installCancellation = null
             currentCoroutineContext().ensureActive()
+            clearInstallRun(runId)
             result.fold(
                 onSuccess = {
                     if (!inferenceBar.isRunCurrent(runId)) return@fold

@@ -58,11 +58,11 @@ internal class EditorAiToolHost(
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
     workspaceController: EditorWorkspaceController,
-    private val onRawDenoiseCancel: () -> Unit = {}
+    private val onRawDenoiseCancel: (Long) -> Unit = {}
 ) {
 
     private val inferenceBar: AiInferenceBarController =
-        workspaceController.createAiInferenceBar(::cancelAiJobs)
+        workspaceController.createAiInferenceBar { }
 
     private lateinit var subjectController: EditorSubjectController
     private lateinit var skyController: EditorSkyController
@@ -226,8 +226,11 @@ internal class EditorAiToolHost(
     }
 
     /** Shows the shared inference bar for the RAW-denoise run and returns its run id. */
-    fun showRawDenoiseProgress(label: CharSequence, percent: Int): Long =
-        inferenceBar.show(label, percent)
+    fun showRawDenoiseProgress(label: CharSequence, percent: Int): Long {
+        val runId = inferenceBar.show(label, percent)
+        inferenceBar.setCancelHandler(runId) { onRawDenoiseCancel(runId) }
+        return runId
+    }
 
     /** Updates the shared inference bar of [runId] for the RAW-denoise run. */
     fun updateRawDenoiseProgress(runId: Long, label: CharSequence, percent: Int) {
@@ -282,16 +285,6 @@ internal class EditorAiToolHost(
         if (tool == EditorTool.AI_ERASE) inpaintTools.onToolOpened()
         if (tool == EditorTool.AI_SKY) skyController.refreshAssets()
         if (tool == EditorTool.AI_CLOUD) cloud.refresh()
-    }
-
-    private fun cancelAiJobs() {
-        onRawDenoiseCancel()
-        rawDenoiseInstaller.cancel()
-        inpaintTools.brush.cancelInference()
-        inpaintTools.cancelInstall()
-        subjectController.cancel()
-        skyController.cancel()
-        cloud.cancel()
     }
 
     private fun postPassABitmap() =

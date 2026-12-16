@@ -85,6 +85,9 @@ internal class EditorCloudHostBridge(
     override fun isProgressRunCurrent(runId: Long): Boolean =
         inferenceBar.isRunCurrent(runId)
 
+    override fun setProgressCancelHandler(runId: Long, handler: () -> Unit) =
+        inferenceBar.setCancelHandler(runId, handler)
+
     override fun showToast(messageRes: Int) {
         Toast.makeText(context, messageRes, Toast.LENGTH_SHORT).show()
     }

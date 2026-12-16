@@ -147,7 +147,8 @@ class RawDenoiseModelInstallerTest {
         installer.download()
         awaitNotBusy(installer)
 
-        assertEquals(1, cancelCount)
+        assertTrue(bar.isCancelRequested)
+        assertFalse(bar.isVisible)
         assertEquals(0, readyCalls.get())
         assertFalse(downloads.modelFile(spec).exists())
         assertFalse(downloads.isInstalled(spec))
@@ -274,7 +275,7 @@ class RawDenoiseModelInstallerTest {
         assertTrue(digestEntered.await(5, TimeUnit.SECONDS))
         assertTrue(bar.isVisible)
         onUi { bar.onActionClicked() }
-        assertEquals(1, cancelCount)
+        assertTrue(bar.isCancelRequested)
         assertFalse(bar.isVisible)
         val runB = onUi { bar.show("run B", initialProgress = 15) }
         releaseDigest.countDown()

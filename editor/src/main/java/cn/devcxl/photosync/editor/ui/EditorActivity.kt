@@ -329,7 +329,7 @@ class EditorActivity : AppCompatActivity(),
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
             workspaceController = workspaceController,
-            onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() }
+            onRawDenoiseCancel = { runId -> rawDenoiseCoordinator.cancel(runId) }
         )
         EditorSyncPhotoPill(
             binding = binding,

@@ -70,6 +70,10 @@ internal class AiInferenceBarController(
     private var latestRunId = 0L
     private var cancelledRunId: Long? = null
     private var closedRunId: Long? = null
+    private var activeCancelHandler: (() -> Unit)? = null
+
+    /** Optional run-id-aware fallback invoked when the cancelled run registered no handler. */
+    internal var onRunCancelRequested: ((Long) -> Unit)? = null
 
     /** Lock shared with atomic commit sections so run invalidation cannot interleave. */
     internal val runStateLock: Any
@@ -80,6 +84,26 @@ internal class AiInferenceBarController(
 
     /** True when [runId] is still the latest, neither cancelled nor explicitly closed run. */
     fun isRunCurrent(runId: Long): Boolean = synchronized(lock) { accepts(runId) }
+
+    /**
+     * Atomically verifies [runId] is still current and returns `true` as the commit linearization
+     * point for a short final side effect (model promotion/probe); no lock is held afterwards.
+     */
+    fun commitRunIfCurrent(runId: Long): Boolean = synchronized(lock) {
+        accepts(runId) && isVisible && !isFailed
+    }
+
+    /**
+     * Binds [handler] to [runId] so cancelling this run only cancels its own task and cannot
+     * affect a newer run that starts before the handler executes.
+     */
+    fun setCancelHandler(runId: Long, handler: () -> Unit) {
+        synchronized(lock) {
+            if (runId == activeRunId && accepts(runId)) {
+                activeCancelHandler = handler
+            }
+        }
+    }
 
     /** True while a run currently owns the bar, either running or showing a failure. */
     fun hasActiveRun(): Boolean = synchronized(lock) { isVisible && activeRunId != null }
@@ -96,6 +120,7 @@ internal class AiInferenceBarController(
             cancelledRunId = null
             closedRunId = null
             activeRunId = runId
+            activeCancelHandler = null
             isCancelRequested = false
             isFailed = false
             isVisible = true
@@ -188,6 +213,7 @@ internal class AiInferenceBarController(
             latestRunId = runId
             cancelledRunId = null
             closedRunId = null
+            activeCancelHandler = null
             isCancelRequested = false
             showFailureFor(runId, label)
         }
@@ -210,15 +236,22 @@ internal class AiInferenceBarController(
 
     /** Cancels the running inference exactly once and hides the bar immediately. */
     fun cancel() {
-        val cancelled = synchronized(lock) {
+        val cancellation = synchronized(lock) {
             val runId = activeRunId ?: return
             if (!isRunning || isCancelRequested) return
+            val handler = activeCancelHandler
+            activeCancelHandler = null
             isCancelRequested = true
             cancelledRunId = runId
             closeVisible()
-            true
+            handler to runId
         }
-        if (cancelled) onCancelRequested()
+        val (handler, runId) = cancellation
+        when {
+            handler != null -> handler.invoke()
+            onRunCancelRequested != null -> onRunCancelRequested?.invoke(runId)
+            else -> onCancelRequested()
+        }
     }
 
     private fun accepts(runId: Long): Boolean =
@@ -228,6 +261,7 @@ internal class AiInferenceBarController(
             runId != closedRunId
 
     private fun showFailureFor(runId: Long, label: CharSequence) {
+        activeCancelHandler = null
         activeRunId = runId
         isVisible = true
         isFailed = true
@@ -239,6 +273,7 @@ internal class AiInferenceBarController(
     }
 
     private fun closeVisible() {
+        activeCancelHandler = null
         activeRunId = null
         isVisible = false
         isFailed = false
