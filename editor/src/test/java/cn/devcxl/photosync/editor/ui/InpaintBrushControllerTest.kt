@@ -236,6 +236,7 @@ class InpaintBrushControllerTest {
         withTimeout(5_000) { firstStarted.await() }
         host.runCurrent = false
         releaseFirst.complete(Unit)
+        withTimeout(5_000) { while (host.withCurrentCalls < 1) delay(1) }
         awaitIdle(controller)
 
         assertEquals(0, canvas.clearCalls)
@@ -243,6 +244,7 @@ class InpaintBrushControllerTest {
 
         host.runCurrent = true
         assertTrue(controller.confirmInpaint())
+        withTimeout(5_000) { while (host.withCurrentCalls < 2) delay(1) }
         awaitIdle(controller)
 
         assertEquals(2, host.inferenceStarted)
@@ -257,7 +259,7 @@ class InpaintBrushControllerTest {
         canvas.strokeLayer.add(stroke())
 
         assertTrue(controller.confirmInpaint())
-        withTimeout(5_000) { while (controller.isInferring) delay(5) }
+        withTimeout(5_000) { while (host.withCurrentCalls < 1) delay(1) }
 
         assertEquals(1, host.inferenceFinished)
         assertEquals(0, canvas.clearCalls)
@@ -461,6 +463,7 @@ class InpaintBrushControllerTest {
         var noStrokes = 0
         var cleared = 0
         var runCurrent = true
+        var withCurrentCalls = 0
 
         override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) = Unit
 
@@ -482,6 +485,11 @@ class InpaintBrushControllerTest {
         }
 
         override fun isInferenceRunCurrent(runId: Long): Boolean = runCurrent
+
+        override fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T? {
+            withCurrentCalls++
+            return if (runCurrent) block() else null
+        }
 
         override fun onInpaintFailed(runId: Long?, cause: Throwable) {
             failureRunIds += runId

@@ -7,6 +7,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.security.MessageDigest
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -231,7 +232,7 @@ class AiModelDownloadManagerTest {
 
         assertEquals(AiModelFailureReason.TRANSPORT, failureReason(cancelled))
         assertEquals(half.toLong(), manager(source).partFile(spec).length())
-        assertEquals(AiModelProbeOutcome.CANCELLED, manager(source).lastProbeResult(spec).outcome)
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager(source).lastProbeResult(spec).outcome)
 
         val resumed = runBlocking { manager(source).download(spec) }
         assertTrue(resumed.isSuccess)
@@ -253,6 +254,7 @@ class AiModelDownloadManagerTest {
         assertEquals(AiModelFailureReason.TRANSPORT, failureReason(result))
         assertTrue(manager.partFile(spec).length() >= 1024L)
         assertTrue(manager.partFile(spec).length() < payload.size.toLong())
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
     }
 
     @Test
@@ -433,6 +435,196 @@ class AiModelDownloadManagerTest {
         assertTrue(result.isFailure)
         assertFalse(manager.modelFile(spec).exists())
         assertFalse(manager.isInstalled(spec))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+
+    @Test
+    fun shouldNotRecordTerminalProbe_whenRunStopsCurrentBeforeLastMirrorFailure() {
+        var current = true
+        val spec = spec(listOf(primary, secondary))
+        val source = FakeHttpSource(
+            mapOf(
+                primary to Mirror(payload, statusCode = 404),
+                secondary to Mirror(payload, statusCode = 404, onOpen = {
+                    current = false
+                })
+            )
+        )
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        val result = runBlocking { manager.download(spec, isRunCurrent = { current }) }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldNotRecordProbeOrDeletePart_whenIncompatibleAcceptInvalidatesRun() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            variantCompatibility = AiModelVariantCompatibility { _, _ ->
+                current = false
+                false
+            }
+        )
+
+        val result = runBlocking { manager.download(spec, isRunCurrent = { current }) }
+
+        assertTrue(result.isFailure)
+        assertFalse(manager.modelFile(spec).exists())
+        assertTrue(manager.partFile(spec).isFile)
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldNotRecordProbe_whenDownloadCoroutineIsCancelled() {
+        val spec = spec(listOf(primary))
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { throw CancellationException("cancelled during verify") }
+        )
+
+        var caught: Throwable? = null
+        try {
+            runBlocking { manager.download(spec) }
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertFalse(manager.modelFile(spec).exists())
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldAbortBeforeReplacingOldModel_whenRunInvalidatesBeforePromote() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { AiModelTransferHelper.sha256Of(it) }
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.beforePromoteHook = { current = false }
+
+        val result = runBlocking {
+            manager.download(spec, forceRedownload = true, isRunCurrent = { current })
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertTrue(
+            manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
+        )
+    }
+
+    @Test
+    fun shouldRollbackPromotedReplacementToOldModel_whenRunInvalidatesAfterPromote() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { AiModelTransferHelper.sha256Of(it) }
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.afterPromoteHook = { current = false }
+
+        val result = runBlocking {
+            manager.download(spec, forceRedownload = true, isRunCurrent = { current })
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertTrue(manager.partFile(spec).isFile)
+        assertTrue(manager.partFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertTrue(
+            manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
+        )
+    }
+
+    @Test
+    fun shouldRemovePromotedNewModel_whenRunInvalidatesAfterPromoteWithNoOldFile() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { AiModelTransferHelper.sha256Of(it) }
+        )
+        manager.afterPromoteHook = { current = false }
+
+        val result = runBlocking {
+            manager.download(spec, isRunCurrent = { current })
+        }
+
+        assertTrue(result.isFailure)
+        assertFalse(manager.modelFile(spec).exists())
+        assertFalse(manager.isInstalled(spec))
+        assertTrue(manager.partFile(spec).isFile)
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldRollbackImportAndRestoreOldModel_whenRunInvalidatesAfterPromote() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(emptyMap()),
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { AiModelTransferHelper.sha256Of(it) }
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.afterPromoteHook = { current = false }
+
+        val result = runBlocking {
+            manager.importLocal(
+                spec = spec,
+                input = ByteArrayInputStream(payload),
+                isRunCurrent = { current }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertFalse(
+            manager.modelDir(spec).listFiles()?.any { it.name.startsWith(".import-") } == true
+        )
         assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
     }
 

@@ -103,7 +103,8 @@ internal class SubjectModelInstaller(
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(spec),
                 input = input,
-                isRunCurrent = { inferenceBar.isRunCurrent(runId) }
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) },
+                runStateLock = inferenceBar.runStateLock
             )
             currentCoroutineContext().ensureActive()
             if (result.isSuccess) {
@@ -129,7 +130,10 @@ internal class SubjectModelInstaller(
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
-            }, cancellation = token, isRunCurrent = { inferenceBar.isRunCurrent(runId) })
+            }, cancellation = token,
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) },
+                runStateLock = inferenceBar.runStateLock
+            )
             cancellation = null
             currentCoroutineContext().ensureActive()
             if (result.isSuccess) {

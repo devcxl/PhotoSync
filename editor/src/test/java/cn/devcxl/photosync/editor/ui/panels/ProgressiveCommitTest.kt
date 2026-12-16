@@ -236,6 +236,27 @@ class ProgressiveCommitTest {
     }
 
     @Test
+    fun shouldNotExposeCommittedBatch_whenRunInvalidatedInsideCommitCallback() = runBlocking {
+        val active = AtomicInteger(1)
+        val runner = runner(
+            batches = InpaintBatchPlanner.of(tiles(2), batchTiles = 2),
+            execute = { chunk, _ -> Result.success(chunk.map { outcome(it, elapsedMs = 100L) }) },
+            onCommit = { active.set(0) },
+            isRunActive = { active.get() == 1 }
+        )
+
+        var caught: Throwable? = null
+        try {
+            runner.run()
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertTrue(runner.committedBatches.isEmpty())
+    }
+
+    @Test
     fun shouldNotCommitOrExposeBatch_whenRunStopsBeingActiveBeforeCommit() = runBlocking {
         val active = AtomicInteger(1)
         val commits = mutableListOf<InpaintBatchCommit>()

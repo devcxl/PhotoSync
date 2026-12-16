@@ -51,6 +51,7 @@ class AiModelDownloadManager(
 ) {
 
     private val probes = AiModelProbeStore(modelsRootDir)
+    private val localRunLock = Any()
 
     /** The per-model directory under `<modelsRoot>/<model-id>/`. */
     fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
@@ -107,32 +108,56 @@ class AiModelDownloadManager(
         onProgress: (Float) -> Unit = {},
         forceRedownload: Boolean = false,
         cancellation: AiModelDownloadCancellation? = null,
-        isRunCurrent: () -> Boolean = { true }
+        isRunCurrent: () -> Boolean = { true },
+        runStateLock: Any? = null
     ): Result<File> = withContext(ioDispatcher) {
         if (!spec.isDownloadable) {
             return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
         if (!isRunCurrent()) return@withContext abortedFailure()
         if (!forceRedownload) {
-            val cached = verifiedFileOnDisk(spec, isRunCurrent)
-            if (!isRunCurrent()) return@withContext abortedFailure()
+            val cached = verifiedFileOnDisk(spec, isRunCurrent, cancellation, runStateLock)
+            if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                return@withContext abortedFailure()
+            }
             if (cached != null) {
                 onProgress(1f)
                 return@withContext Result.success(cached)
             }
         }
-        if (!isRunCurrent()) return@withContext abortedFailure()
-        if (!ensureModelDir(spec)) {
-            probes.record(spec, AiModelProbeOutcome.FAILED, AiModelFailureReason.STORAGE_FAILURE)
+        if (!isRunCurrent() || cancellation?.isCancelled == true) {
+            return@withContext abortedFailure()
+        }
+        val dirOutcome = withRunLock(runStateLock) {
+            when {
+                !isRunCurrent() || cancellation?.isCancelled == true -> DirOutcome.ABORTED
+                ensureModelDir(spec) -> DirOutcome.READY
+                else -> {
+                    probes.record(spec, AiModelProbeOutcome.FAILED, AiModelFailureReason.STORAGE_FAILURE)
+                    DirOutcome.FAILED
+                }
+            }
+        }
+        if (dirOutcome == DirOutcome.ABORTED) return@withContext abortedFailure()
+        if (dirOutcome == DirOutcome.FAILED) {
             return@withContext installFailure(AiModelFailureReason.STORAGE_FAILURE)
         }
-        if (!forceRedownload) discardInvalidFinalFile(spec)
+        if (!forceRedownload) {
+            val discarded = withRunLock(runStateLock) {
+                if (!isRunCurrent() || cancellation?.isCancelled == true) return@withRunLock false
+                discardInvalidFinalFile(spec)
+                true
+            }
+            if (!discarded) return@withContext abortedFailure()
+        }
         val failures = mutableListOf<AiModelFailureReason>()
         var wasCancelled = false
         try {
             for (url in spec.mirrorUrls) {
                 currentCoroutineContext().ensureActive()
-                if (!isRunCurrent()) return@withContext abortedFailure()
+                if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                    return@withContext abortedFailure()
+                }
                 if (cancellation?.isCancelled == true) {
                     wasCancelled = true
                     break
@@ -153,27 +178,39 @@ class AiModelDownloadManager(
                             Timber.w("Model mirror %s produced an invalid file (%s)", url, failure)
                             continue
                         }
-                        if (!variantCompatibility.accepts(partFile(spec), spec.variantHint)) {
+                        val compatible = variantCompatibility.accepts(
+                            partFile(spec),
+                            spec.variantHint
+                        )
+                        if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                            return@withContext abortedFailure()
+                        }
+                        if (!compatible) {
                             failures += AiModelFailureReason.INCOMPATIBLE
                             partFile(spec).delete()
                             Timber.w("Model mirror %s served a file with an unexpected signature", url)
                             continue
                         }
-                        if (!isRunCurrent() || cancellation?.isCancelled == true) {
-                            return@withContext abortedFailure()
-                        }
-                        if (!promotePartFile(spec)) {
-                            probes.record(
-                                spec,
-                                AiModelProbeOutcome.FAILED,
-                                AiModelFailureReason.STORAGE_FAILURE
+                        when (
+                            val promotion = promoteVerifiedFile(
+                                spec = spec,
+                                source = partFile(spec),
+                                probeFailureSpec = spec,
+                                isRunCurrent = isRunCurrent,
+                                cancellation = cancellation,
+                                runStateLock = runStateLock
                             )
-                            return@withContext installFailure(AiModelFailureReason.STORAGE_FAILURE)
+                        ) {
+                            is PromotionOutcome.Committed -> {
+                                return@withContext Result.success(promotion.file)
+                            }
+                            PromotionOutcome.Aborted -> return@withContext abortedFailure()
+                            PromotionOutcome.Failed -> {
+                                return@withContext installFailure(
+                                    AiModelFailureReason.STORAGE_FAILURE
+                                )
+                            }
                         }
-                        if (!isRunCurrent()) return@withContext abortedFailure()
-                        deleteStaleFiles(spec)
-                        probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
-                        return@withContext Result.success(modelFile(spec))
                     }
                     TransferOutcome.CANCELLED -> {
                         wasCancelled = true
@@ -182,21 +219,20 @@ class AiModelDownloadManager(
                     is TransferOutcome.Failed -> failures += outcome.reason
                 }
             }
-            val reason = if (wasCancelled) {
-                AiModelFailureReason.TRANSPORT
-            } else {
-                aggregateFailures(failures)
+            if (wasCancelled) {
+                return@withContext installFailure(AiModelFailureReason.TRANSPORT)
             }
-            probes.record(
-                spec,
-                if (wasCancelled) AiModelProbeOutcome.CANCELLED else AiModelProbeOutcome.FAILED,
-                reason
-            )
-            installFailure(reason)
+            val reason = aggregateFailures(failures)
+            withRunLock(runStateLock) {
+                if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                    return@withRunLock abortedFailure()
+                }
+                probes.record(spec, AiModelProbeOutcome.FAILED, reason)
+                installFailure(reason)
+            }
         } catch (e: CancellationException) {
-            // The coroutine was cancelled externally. The .part file is never deleted here, so a
-            // later attempt resumes, but a cancelled context cannot carry a Result back to the UI.
-            probes.record(spec, AiModelProbeOutcome.CANCELLED, AiModelFailureReason.TRANSPORT)
+            // The coroutine was cancelled externally; the retained .part stays resumable and a
+            // cancelled attempt must not write a terminal probe or install state.
             throw e
         } finally {
             runCatching { http.close() }
@@ -219,8 +255,9 @@ class AiModelDownloadManager(
         spec: AiModelSpec,
         input: InputStream,
         onProgress: (Float) -> Unit = {},
-        isRunCurrent: () -> Boolean = { true }
-    ): Result<File> = importLocalAny(listOf(spec), input, onProgress, isRunCurrent)
+        isRunCurrent: () -> Boolean = { true },
+        runStateLock: Any? = null
+    ): Result<File> = importLocalAny(listOf(spec), input, onProgress, isRunCurrent, runStateLock)
 
     /**
      * Imports one file that may match any of [candidates] (preferred order).
@@ -233,7 +270,8 @@ class AiModelDownloadManager(
         candidates: List<AiModelSpec>,
         input: InputStream,
         onProgress: (Float) -> Unit = {},
-        isRunCurrent: () -> Boolean = { true }
+        isRunCurrent: () -> Boolean = { true },
+        runStateLock: Any? = null
     ): Result<File> = withContext(ioDispatcher) {
         val pinned = candidates.filter { it.hasPinnedArtifact }
         if (pinned.isEmpty()) {
@@ -241,9 +279,13 @@ class AiModelDownloadManager(
         }
         if (!isRunCurrent()) return@withContext abortedFailure()
         val reportSpec = pinned.first()
-        fun fail(reason: AiModelFailureReason, cause: Throwable? = null): Result<File> {
+        fun fail(
+            reason: AiModelFailureReason,
+            cause: Throwable? = null
+        ): Result<File> = withRunLock(runStateLock) {
+            if (!isRunCurrent()) return@withRunLock abortedFailure()
             probes.record(reportSpec, AiModelProbeOutcome.FAILED, reason)
-            return installFailure(reason, cause)
+            installFailure(reason, cause)
         }
         if (!ensureModelsRoot()) {
             return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
@@ -275,24 +317,29 @@ class AiModelDownloadManager(
             val matched = candidatesOfSize.firstOrNull {
                 it.sha256.equals(digestHex, ignoreCase = true)
             } ?: return@withContext fail(AiModelFailureReason.CHECKSUM_MISMATCH)
-            if (!variantCompatibility.accepts(staging, matched.variantHint)) {
+            val compatible = variantCompatibility.accepts(staging, matched.variantHint)
+            currentCoroutineContext().ensureActive()
+            if (!isRunCurrent()) return@withContext abortedFailure()
+            if (!compatible) {
                 return@withContext fail(AiModelFailureReason.INCOMPATIBLE)
             }
             if (!isRunCurrent()) return@withContext abortedFailure()
-            if (!ensureModelDir(matched)) {
-                return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
+            when (
+                val promotion = promoteVerifiedFile(
+                    spec = matched,
+                    source = staging,
+                    probeFailureSpec = reportSpec,
+                    isRunCurrent = isRunCurrent,
+                    cancellation = null,
+                    runStateLock = runStateLock
+                )
+            ) {
+                is PromotionOutcome.Committed -> Result.success(promotion.file)
+                PromotionOutcome.Aborted -> abortedFailure()
+                PromotionOutcome.Failed -> installFailure(AiModelFailureReason.STORAGE_FAILURE)
             }
-            if (!isRunCurrent()) return@withContext abortedFailure()
-            if (!promoteStagedFile(staging, matched)) {
-                return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
-            }
-            if (!isRunCurrent()) return@withContext abortedFailure()
-            deleteStaleFiles(matched)
-            probes.record(matched, AiModelProbeOutcome.SUCCEEDED, null)
-            Result.success(modelFile(matched))
         } catch (e: IOException) {
             Timber.e(e, "Failed to copy the selected ONNX file into the model directory")
-            if (!isRunCurrent()) return@withContext abortedFailure()
             fail(AiModelFailureReason.STORAGE_FAILURE, e)
         } finally {
             if (staging.exists() && !staging.delete()) {
@@ -315,22 +362,31 @@ class AiModelDownloadManager(
         return directory.deleteRecursively()
     }
 
-    private fun verifiedFileOnDisk(spec: AiModelSpec, isRunCurrent: () -> Boolean): File? {
+    private fun verifiedFileOnDisk(
+        spec: AiModelSpec,
+        isRunCurrent: () -> Boolean,
+        cancellation: AiModelDownloadCancellation?,
+        runStateLock: Any?
+    ): File? {
         val file = modelFile(spec)
         if (!file.isFile) return null
-        if (!isRunCurrent()) return null
-        if (file.length() != spec.byteSize) {
-            if (!isRunCurrent()) return null
-            file.delete()
-            return null
+        if (!isRunCurrent() || cancellation?.isCancelled == true) return null
+        val length = file.length()
+        val digestMatches = length == spec.byteSize &&
+            digest(file).equals(spec.sha256, ignoreCase = true)
+        return withRunLock(runStateLock) {
+            if (!isRunCurrent() || cancellation?.isCancelled == true) return@withRunLock null
+            if (length != spec.byteSize) {
+                file.delete()
+                return@withRunLock null
+            }
+            if (!digestMatches) {
+                Timber.w("Cached model failed its SHA-256 check; deleting it")
+                file.delete()
+                return@withRunLock null
+            }
+            file
         }
-        if (!digest(file).equals(spec.sha256, ignoreCase = true)) {
-            if (!isRunCurrent()) return null
-            Timber.w("Cached model failed its SHA-256 check; deleting it")
-            file.delete()
-            return null
-        }
-        return file
     }
 
     private fun discardInvalidFinalFile(spec: AiModelSpec) {
@@ -391,10 +447,134 @@ class AiModelDownloadManager(
         return null
     }
 
-    private fun promotePartFile(spec: AiModelSpec): Boolean = promote(partFile(spec), modelFile(spec))
+    /** Test seam observed inside the promotion critical section before/after the file swap. */
+    internal var beforePromoteHook: (() -> Unit)? = null
 
-    private fun promoteStagedFile(staging: File, spec: AiModelSpec): Boolean =
-        promote(staging, modelFile(spec))
+    /** Test seam observed inside the promotion critical section after the file swap. */
+    internal var afterPromoteHook: (() -> Unit)? = null
+
+    private enum class DirOutcome { READY, FAILED, ABORTED }
+
+    private sealed interface PromotionOutcome {
+        data class Committed(val file: File) : PromotionOutcome
+
+        data object Aborted : PromotionOutcome
+
+        data object Failed : PromotionOutcome
+    }
+
+    /**
+     * Atomically re-checks the run, swaps [source] into place, validates again and records the
+     * probe while holding [runStateLock] (or the manager's local lock). An invalidation observed
+     * inside the critical section rolls the new file back to [source] and restores any replaced
+     * old model file, leaving probe/install state untouched.
+     */
+    private fun promoteVerifiedFile(
+        spec: AiModelSpec,
+        source: File,
+        probeFailureSpec: AiModelSpec,
+        isRunCurrent: () -> Boolean,
+        cancellation: AiModelDownloadCancellation?,
+        runStateLock: Any?
+    ): PromotionOutcome = withRunLock(runStateLock) {
+        fun stale(): Boolean = !isRunCurrent() || cancellation?.isCancelled == true
+        if (stale()) return@withRunLock PromotionOutcome.Aborted
+        beforePromoteHook?.invoke()
+        if (stale()) return@withRunLock PromotionOutcome.Aborted
+        val finalFile = modelFile(spec)
+        val parent = finalFile.parentFile
+        if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+            if (stale()) return@withRunLock PromotionOutcome.Aborted
+            probes.record(
+                probeFailureSpec,
+                AiModelProbeOutcome.FAILED,
+                AiModelFailureReason.STORAGE_FAILURE
+            )
+            return@withRunLock PromotionOutcome.Failed
+        }
+        var backup: File? = null
+        var backupMovedOriginal = false
+        if (finalFile.exists()) {
+            val candidate = File(
+                finalFile.parentFile,
+                "${finalFile.name}.bak-${System.nanoTime()}"
+            )
+            if (finalFile.renameTo(candidate)) {
+                backup = candidate
+                backupMovedOriginal = true
+            } else if (finalFile.copyTo(candidate, overwrite = true).isFile) {
+                backup = candidate
+            } else {
+                if (stale()) return@withRunLock PromotionOutcome.Aborted
+                probes.record(
+                    probeFailureSpec,
+                    AiModelProbeOutcome.FAILED,
+                    AiModelFailureReason.STORAGE_FAILURE
+                )
+                return@withRunLock PromotionOutcome.Failed
+            }
+        }
+        if (stale()) {
+            restoreBackup(finalFile, backup, backupMovedOriginal)
+            return@withRunLock PromotionOutcome.Aborted
+        }
+        if (!promote(source, finalFile)) {
+            restoreBackup(finalFile, backup, backupMovedOriginal)
+            if (stale()) return@withRunLock PromotionOutcome.Aborted
+            probes.record(
+                probeFailureSpec,
+                AiModelProbeOutcome.FAILED,
+                AiModelFailureReason.STORAGE_FAILURE
+            )
+            return@withRunLock PromotionOutcome.Failed
+        }
+        afterPromoteHook?.invoke()
+        if (stale()) {
+            rollbackPromotion(source, finalFile, backup, backupMovedOriginal)
+            return@withRunLock PromotionOutcome.Aborted
+        }
+        backup?.delete()
+        deleteStaleFiles(spec)
+        probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
+        PromotionOutcome.Committed(finalFile)
+    }
+
+    private fun rollbackPromotion(
+        source: File,
+        finalFile: File,
+        backup: File?,
+        backupMovedOriginal: Boolean
+    ) {
+        if (!promote(finalFile, source)) {
+            if (!finalFile.delete()) {
+                Timber.w("Could not remove a stale promoted model file %s", finalFile.name)
+            }
+        }
+        restoreBackup(finalFile, backup, backupMovedOriginal)
+    }
+
+    private fun restoreBackup(finalFile: File, backup: File?, movedOriginal: Boolean) {
+        if (backup == null) return
+        if (movedOriginal) {
+            if (!backup.renameTo(finalFile)) {
+                if (backup.copyTo(finalFile, overwrite = true).isFile) {
+                    backup.delete()
+                } else {
+                    Timber.e("Could not restore the previous model file %s", finalFile.name)
+                }
+            }
+            return
+        }
+        if (!finalFile.isFile) {
+            if (!backup.renameTo(finalFile) && !backup.copyTo(finalFile, overwrite = true).isFile) {
+                Timber.e("Could not restore the backed-up model file %s", finalFile.name)
+            } else {
+                backup.delete()
+            }
+        } else {
+            backup.delete()
+        }
+    }
 
     private fun promote(source: File, finalFile: File): Boolean {
         val parent = finalFile.parentFile
@@ -412,6 +592,9 @@ class AiModelDownloadManager(
             false
         }
     }
+
+    private fun <T> withRunLock(runStateLock: Any?, block: () -> T): T =
+        synchronized(runStateLock ?: localRunLock, block)
 
     private fun deleteStaleFiles(spec: AiModelSpec) {
         modelDir(spec).listFiles()?.forEach { file ->

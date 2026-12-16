@@ -183,7 +183,8 @@ internal class EditorInpaintController(
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
                 input = input,
-                isRunCurrent = { inferenceBar.isRunCurrent(runId) }
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) },
+                runStateLock = inferenceBar.runStateLock
             )
             currentCoroutineContext().ensureActive()
             result.fold(
@@ -209,8 +210,11 @@ internal class EditorInpaintController(
         inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
 
     override fun onInpaintInferenceProgress(runId: Long, percent: Int) {
+        if (!inferenceBar.isRunCurrent(runId)) return
         // Reported from the inference dispatcher: the bar belongs to the main thread.
-        scope.launch { inferenceBar.updateProgress(runId, percent) }
+        scope.launch {
+            if (inferenceBar.isRunCurrent(runId)) inferenceBar.updateProgress(runId, percent)
+        }
     }
 
     override fun onInpaintInferenceFinished(runId: Long) {
@@ -219,6 +223,11 @@ internal class EditorInpaintController(
 
     override fun isInferenceRunCurrent(runId: Long): Boolean =
         inferenceBar.isRunCurrent(runId)
+
+    override fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T? =
+        inferenceBar.withRunStateLock {
+            if (inferenceBar.isRunCurrent(runId)) block() else null
+        }
 
     override fun onInpaintFailed(runId: Long?, cause: Throwable) {
         if (runId != null && !inferenceBar.isRunCurrent(runId)) return
@@ -333,26 +342,44 @@ internal class EditorInpaintController(
             },
             onMemoryPressure = sessions::onMemoryPressure,
             onBatchStarted = { batch, total ->
-                inferenceBar.updateLabel(
-                    runId,
-                    context.getString(R.string.editor_inpaint_batch_progress, batch.index + 1, total)
-                )
+                if (inferenceBar.isRunCurrent(runId)) {
+                    inferenceBar.updateLabel(
+                        runId,
+                        context.getString(
+                            R.string.editor_inpaint_batch_progress,
+                            batch.index + 1,
+                            total
+                        )
+                    )
+                }
             },
-            onProgress = { percent -> onProgress(percent.coerceIn(0, 100)) },
-            isRunActive = { inferenceBar.isRunCurrent(runId) }
+            onProgress = { percent ->
+                inferenceBar.withRunStateLock {
+                    if (inferenceBar.isRunCurrent(runId)) {
+                        onProgress(percent.coerceIn(0, 100))
+                    }
+                }
+            },
+            isRunActive = { inferenceBar.isRunCurrent(runId) },
+            runStateLock = inferenceBar.runStateLock
         )
         return try {
             when (val outcome = runner.run()) {
                 is InpaintProgressiveOutcome.Completed -> Result.success(Unit)
                 is InpaintProgressiveOutcome.Failed -> {
                     val remaining = batches.batches.drop(outcome.failedBatch - 1)
-                    onRemainingCoverageChanged(sourceCores(remaining, region))
+                    notifyRemainingCoverage(runId, remaining, region, onRemainingCoverageChanged)
                     Result.failure(partialFailure(outcome))
                 }
             }
         } catch (cancelled: CancellationException) {
             val committed = runner.committedBatches.lastOrNull()?.batchIndex ?: -1
-            onRemainingCoverageChanged(sourceCores(batches.batches.drop(committed + 1), region))
+            notifyRemainingCoverage(
+                runId,
+                batches.batches.drop(committed + 1),
+                region,
+                onRemainingCoverageChanged
+            )
             throw cancelled
         }
     }
@@ -387,14 +414,16 @@ internal class EditorInpaintController(
         commit: InpaintBatchCommit,
         region: InpaintWorkRegion
     ) {
-        if (!inferenceBar.isRunCurrent(runId)) {
-            throw CancellationException("Inpaint run is no longer current")
+        inferenceBar.withRunStateLock {
+            if (!inferenceBar.isRunCurrent(runId)) {
+                throw CancellationException("Inpaint run is no longer current")
+            }
+            if (commit.patches.isEmpty()) return@withRunStateLock
+            val patches = commit.patches.map { patch ->
+                patch.copy(bbox = region.toSourceBBox(patch.bbox))
+            }
+            commitPatches(runId, patches)
         }
-        if (commit.patches.isEmpty()) return
-        val patches = commit.patches.map { patch ->
-            patch.copy(bbox = region.toSourceBBox(patch.bbox))
-        }
-        commitPatches(patches)
     }
 
     private fun sourceCores(
@@ -451,17 +480,37 @@ internal class EditorInpaintController(
         return layer.rasterize(region.width, region.height)
     }
 
-    private fun commitPatches(patches: List<InpaintPatchRef>) {
+    private fun commitPatches(runId: Long, patches: List<InpaintPatchRef>) {
         val graph = undoController.currentGraph
         // One undo step per batch, even if two batches land inside the coalescing window.
         undoController.onParameterRelease()
         val applied = undoController.onParameterDrag(
-            graph.copy(inpaint = graph.inpaint + patches),
-            EditParameterKey.AI_INPAINT
+            newGraph = graph.copy(inpaint = graph.inpaint + patches),
+            parameterKey = EditParameterKey.AI_INPAINT,
+            canCommit = { inferenceBar.isRunCurrent(runId) }
         )
+        if (!inferenceBar.isRunCurrent(runId)) {
+            throw CancellationException("Inpaint run is no longer current")
+        }
         undoController.onParameterRelease()
-        onGraphCommitted(applied, EditParameterKey.AI_INPAINT)
-        onPatchesApplied()
+        if (inferenceBar.isRunCurrent(runId)) {
+            onGraphCommitted(applied, EditParameterKey.AI_INPAINT)
+        }
+        if (inferenceBar.isRunCurrent(runId)) {
+            onPatchesApplied()
+        }
+    }
+
+    internal fun notifyRemainingCoverage(
+        runId: Long,
+        remainingBatches: List<InpaintBatch>,
+        region: InpaintWorkRegion,
+        onRemainingCoverageChanged: (List<InpaintPixelRect>) -> Unit
+    ) {
+        inferenceBar.withRunStateLock {
+            if (!inferenceBar.isRunCurrent(runId)) return@withRunStateLock
+            onRemainingCoverageChanged(sourceCores(remainingBatches, region))
+        }
     }
 
     private fun promptModelInstall() {
@@ -492,7 +541,10 @@ internal class EditorInpaintController(
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
-            }, cancellation = token, isRunCurrent = { inferenceBar.isRunCurrent(runId) })
+            }, cancellation = token,
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) },
+                runStateLock = inferenceBar.runStateLock
+            )
             installCancellation = null
             currentCoroutineContext().ensureActive()
             result.fold(

@@ -77,6 +77,11 @@ internal class InpaintBrushController(
         fun isInferenceRunCurrent(runId: Long): Boolean
 
         /**
+         * Runs [block] atomically only while [runId] is still current; returns `null` when stale.
+         */
+        fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T?
+
+        /**
          * The run ended in a recoverable failure; the surviving strokes are kept for a retry.
          *
          * [runId] is `null` when the attempt failed before its inference bar started, such as an
@@ -396,11 +401,12 @@ internal class InpaintBrushController(
         if (outcome == null) return
         outcome.fold(
             onSuccess = {
-                if (!host.isInferenceRunCurrent(runId)) return
-                canvas.clearStrokes()
-                lastVisibleStrokes = emptyList()
-                clearPaintedBounds()
-                refreshWorkload()
+                host.withCurrentInferenceRun(runId) {
+                    canvas.clearStrokes()
+                    lastVisibleStrokes = emptyList()
+                    clearPaintedBounds()
+                    refreshWorkload()
+                }
             },
             onFailure = { error ->
                 if (!host.isInferenceRunCurrent(runId)) return

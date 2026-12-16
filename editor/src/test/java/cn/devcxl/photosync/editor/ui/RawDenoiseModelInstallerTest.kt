@@ -105,6 +105,58 @@ class RawDenoiseModelInstallerTest {
     }
 
     @Test
+    fun shouldRollbackPromotedModelAndKeepNewRun_whenNewRunStartsInsidePromotion() {
+        val readyCalls = AtomicInteger()
+        val created = createInstaller(
+            digest = { spec.sha256 },
+            http = FakeModelHttpSource(modelBytes)
+        )
+        val installer = created.first
+        val downloads = created.second
+        downloads.afterPromoteHook = { bar.show("run B", initialProgress = 30) }
+        installer.requestInstall { readyCalls.incrementAndGet() }
+
+        installer.download()
+        awaitNotBusy(installer)
+
+        assertEquals(0, readyCalls.get())
+        assertFalse(downloads.modelFile(spec).exists())
+        assertFalse(downloads.isInstalled(spec))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, downloads.lastProbeResult(spec).outcome)
+        assertTrue(downloads.partFile(spec).isFile)
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertEquals("run B", host.labelTexts.last().toString())
+        assertEquals(30, bar.progress)
+        assertEquals(30, host.progressValue)
+        assertTrue(host.barVisible)
+    }
+
+    @Test
+    fun shouldRollbackPromotedModel_whenCancelledInsidePromotion() {
+        val readyCalls = AtomicInteger()
+        val created = createInstaller(
+            digest = { spec.sha256 },
+            http = FakeModelHttpSource(modelBytes)
+        )
+        val installer = created.first
+        val downloads = created.second
+        downloads.afterPromoteHook = { bar.onActionClicked() }
+        installer.requestInstall { readyCalls.incrementAndGet() }
+
+        installer.download()
+        awaitNotBusy(installer)
+
+        assertEquals(1, cancelCount)
+        assertEquals(0, readyCalls.get())
+        assertFalse(downloads.modelFile(spec).exists())
+        assertFalse(downloads.isInstalled(spec))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, downloads.lastProbeResult(spec).outcome)
+        assertFalse(bar.isVisible)
+        assertFalse(host.barVisible)
+    }
+
+    @Test
     fun shouldDispatchDownloadProgressOnTheScopeDispatcher_notTheIoThread() {
         val ready = CountDownLatch(1)
         val created = createInstaller(digest = { spec.sha256 })

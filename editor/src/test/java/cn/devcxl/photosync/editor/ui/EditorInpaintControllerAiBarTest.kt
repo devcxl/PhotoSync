@@ -26,6 +26,7 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.InpaintBBox
 import cn.devcxl.photosync.editor.domain.InpaintPatchRef
+import cn.devcxl.photosync.editor.domain.InpaintPixelRect
 import cn.devcxl.photosync.editor.domain.InpaintWorkRegion
 import cn.devcxl.photosync.editor.domain.WarpDisplacementField
 import cn.devcxl.photosync.editor.render.EditorSource
@@ -138,6 +139,103 @@ class EditorInpaintControllerAiBarTest {
     }
 
     @Test
+    fun shouldNotCommitGraphWhenNewRunStartsInsideParameterGuard() {
+        val undo = EditorUndoController(EditGraph())
+        val committedGraphs = mutableListOf<EditGraph>()
+        val patchesApplied = mutableListOf<Unit>()
+        val inpaint = controller(
+            undoController = undo,
+            onGraphCommitted = { graph, _ -> committedGraphs += graph },
+            onPatchesApplied = { patchesApplied += Unit }
+        )
+        val runA = inpaint.onInpaintInferenceStarted()
+        val commit = batchCommit()
+        val region = InpaintWorkRegion(0, 0, 100, 100, 100, 100)
+        undo.parameterGuard = { _, _ ->
+            bar.show("run B", initialProgress = 20)
+            true
+        }
+
+        var caught: Throwable? = null
+        try {
+            inpaint.commitBatch(runA, commit, region)
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertTrue(undo.currentGraph.inpaint.isEmpty())
+        assertEquals(0, undo.undoDepth)
+        assertTrue(committedGraphs.isEmpty())
+        assertTrue(patchesApplied.isEmpty())
+        val runB = checkNotNull(bar.activeRunId)
+
+        undo.parameterGuard = null
+        inpaint.commitBatch(runB, commit, region)
+
+        assertEquals(1, undo.currentGraph.inpaint.size)
+        assertEquals(1, undo.undoDepth)
+        assertEquals(1, committedGraphs.size)
+        assertEquals(1, patchesApplied.size)
+    }
+
+    @Test
+    fun shouldRollbackUndoSnapshotWhenNewRunStartsInsideStepPushed() {
+        val undo = EditorUndoController(EditGraph())
+        val committedGraphs = mutableListOf<EditGraph>()
+        val patchesApplied = mutableListOf<Unit>()
+        val inpaint = controller(
+            undoController = undo,
+            onGraphCommitted = { graph, _ -> committedGraphs += graph },
+            onPatchesApplied = { patchesApplied += Unit }
+        )
+        val runA = inpaint.onInpaintInferenceStarted()
+        val commit = batchCommit()
+        val region = InpaintWorkRegion(0, 0, 100, 100, 100, 100)
+        undo.onStepPushed = {
+            undo.onStepPushed = null
+            bar.show("run B", initialProgress = 20)
+        }
+
+        var caught: Throwable? = null
+        try {
+            inpaint.commitBatch(runA, commit, region)
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertTrue(undo.currentGraph.inpaint.isEmpty())
+        assertEquals(0, undo.undoDepth)
+        assertTrue(committedGraphs.isEmpty())
+        assertTrue(patchesApplied.isEmpty())
+        val runB = checkNotNull(bar.activeRunId)
+
+        inpaint.commitBatch(runB, commit, region)
+
+        assertEquals(1, undo.currentGraph.inpaint.size)
+        assertEquals(1, undo.undoDepth)
+        assertEquals(1, committedGraphs.size)
+        assertEquals(1, patchesApplied.size)
+    }
+
+    @Test
+    fun shouldIgnoreRemainingCoverageForStaleRunAndNotifyCurrentRun() {
+        val inpaint = controller()
+        val runA = inpaint.onInpaintInferenceStarted()
+        bar.onActionClicked()
+        val runB = bar.show("run B", initialProgress = 20)
+        val notified = mutableListOf<List<InpaintPixelRect>>()
+        val region = InpaintWorkRegion(0, 0, 100, 100, 100, 100)
+
+        inpaint.notifyRemainingCoverage(runA, emptyList(), region) { notified += it }
+        assertTrue(notified.isEmpty())
+
+        inpaint.notifyRemainingCoverage(runB, emptyList(), region) { notified += it }
+        assertEquals(1, notified.size)
+    }
+
+    @Test
     fun shouldNotCommitStaleBatchOrModifyGraph_andAllowCurrentRunToCommit() {
         val undo = EditorUndoController(EditGraph())
         val committedGraphs = mutableListOf<EditGraph>()
@@ -151,20 +249,7 @@ class EditorInpaintControllerAiBarTest {
         bar.onActionClicked()
         assertEquals(1, cancelCount)
         val runB = bar.show("run B", initialProgress = 20)
-        val commit = InpaintBatchCommit(
-            batchIndex = 0,
-            totalBatches = 1,
-            tiles = emptyList(),
-            patches = listOf(
-                InpaintPatchRef(
-                    bbox = InpaintBBox(0.1f, 0.1f, 0.2f, 0.2f),
-                    patchRelPath = "edits/1/patch.png",
-                    maskRelPath = "edits/1/mask.png",
-                    sha256 = "deadbeef"
-                )
-            ),
-            averageTileMs = 10L
-        )
+        val commit = batchCommit()
         val region = InpaintWorkRegion(0, 0, 100, 100, 100, 100)
 
         var caught: Throwable? = null
@@ -185,6 +270,21 @@ class EditorInpaintControllerAiBarTest {
         assertEquals(1, committedGraphs.size)
         assertEquals(1, patchesApplied.size)
     }
+
+    private fun batchCommit(): InpaintBatchCommit = InpaintBatchCommit(
+        batchIndex = 0,
+        totalBatches = 1,
+        tiles = emptyList(),
+        patches = listOf(
+            InpaintPatchRef(
+                bbox = InpaintBBox(0.1f, 0.1f, 0.2f, 0.2f),
+                patchRelPath = "edits/1/patch.png",
+                maskRelPath = "edits/1/mask.png",
+                sha256 = "deadbeef"
+            )
+        ),
+        averageTileMs = 10L
+    )
 
     private fun controller(
         undoController: EditorUndoController = EditorUndoController(EditGraph()),
