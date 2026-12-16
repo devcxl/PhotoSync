@@ -173,11 +173,12 @@ internal class EditorSkyController(
                     EditorSettings(context).previewCacheJpegQuality
                 )
             }
-            inferenceBar.dismiss()
             if (imported == null) {
+                inferenceBar.fail(context.getString(R.string.editor_sky_import_failed))
                 Toast.makeText(context, R.string.editor_sky_import_failed, Toast.LENGTH_SHORT).show()
                 return@launch
             }
+            inferenceBar.dismiss()
             refreshAssets()
             Toast.makeText(context, R.string.editor_sky_imported, Toast.LENGTH_SHORT).show()
             val graph = undoController.currentGraph
@@ -207,11 +208,12 @@ internal class EditorSkyController(
         inferenceBar.show(context.getString(R.string.editor_sky_segmentation_label))
         val mask = withContext(Dispatchers.Default) { segment() }
         currentCoroutineContext().ensureActive()
-        inferenceBar.dismiss()
         if (mask == null) {
+            inferenceBar.fail(context.getString(R.string.editor_sky_apply_failed))
             Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT).show()
             return false
         }
+        inferenceBar.dismiss()
         hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
         if (!hasSky) {
             // The gentle hint is the whole action: a < 3 % sky must not paint over the frame, and a
@@ -221,8 +223,14 @@ internal class EditorSkyController(
             onUiRefresh()
             return false
         }
-        val payload = SkyMaskCodec.encode(mask) ?: return false
-        val reference = assetStore.write(photoId, AiAssetKind.SKY_MASK, payload) ?: return false
+        val payload = SkyMaskCodec.encode(mask) ?: run {
+            inferenceBar.fail(context.getString(R.string.editor_sky_apply_failed))
+            return false
+        }
+        val reference = assetStore.write(photoId, AiAssetKind.SKY_MASK, payload) ?: run {
+            inferenceBar.fail(context.getString(R.string.editor_sky_apply_failed))
+            return false
+        }
         lastMaskRef = reference.relativePath
         val graph = undoController.currentGraph
         commit(sky.copy(maskRef = reference.relativePath))

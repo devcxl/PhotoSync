@@ -143,12 +143,12 @@ class EditorActivity : AppCompatActivity(),
             sourceSize = { previewSession.source?.let { source -> source.width to source.height } }
         )
         overlaySync.syncBrush()
-        initActionHosts()
         onBackPressedDispatcher.addCallback(this, workspaceBackCallback)
         workspaceController = EditorWorkspaceController(
             binding = binding,
             host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost()
         ).also { it.bind() }
+        initActionHosts()
         panel.selectGroup(EditorGroup.TONE)
         loadInitialPhotoAndEditState()
     }
@@ -274,6 +274,9 @@ class EditorActivity : AppCompatActivity(),
 
         override fun onDenoiseFailed(reason: RawDenoiseFailure) {
             if (reason == RawDenoiseFailure.CANCELLED) return
+            if (::aiTools.isInitialized) {
+                aiTools.showRawDenoiseFailure(getString(R.string.editor_raw_denoise_failed))
+            }
             Toast.makeText(
                 this@EditorActivity,
                 R.string.editor_raw_denoise_failed,
@@ -318,6 +321,7 @@ class EditorActivity : AppCompatActivity(),
             launchImport = modelImport::launch,
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
+            workspaceController = workspaceController,
             onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() }
         )
         EditorSyncPhotoPill(

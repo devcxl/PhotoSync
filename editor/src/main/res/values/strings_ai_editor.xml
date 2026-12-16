@@ -4,4 +4,7 @@
     <string name="editor_tab_ai" translatable="false">AI</string>
     <string name="editor_ai_inference_running">正在运行端侧 AI 推理…</string>
     <string name="editor_ai_inference_cancel">取消</string>
+    <string name="editor_ai_inference_close">收起</string>
+    <string name="editor_ai_inference_failed">AI 推理失败</string>
+    <string name="editor_ai_inference_failed_badge" translatable="false">!</string>
 </resources>

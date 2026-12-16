@@ -80,6 +80,8 @@ internal class EditorCloudHostBridge(
 
     override fun hideProgress() = inferenceBar.dismiss()
 
+    override fun showFailure(labelRes: Int) = inferenceBar.fail(context.getString(labelRes))
+
     override fun showToast(messageRes: Int) {
         Toast.makeText(context, messageRes, Toast.LENGTH_SHORT).show()
     }

@@ -46,8 +46,7 @@ internal class SubjectInferenceRunner(
         val source = sourceProvider()
         val image = source?.let { composites.subjectImage(it) }
         if (image == null) {
-            Toast.makeText(context, R.string.editor_subject_inference_failed, Toast.LENGTH_SHORT)
-                .show()
+            failInference()
             return null
         }
         inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
@@ -57,16 +56,12 @@ internal class SubjectInferenceRunner(
         inferenceBar.updateProgress(PROGRESS_INFERENCE_DONE)
         val mask = segmented.getOrElse { error ->
             Timber.e(error, "MODNet subject segmentation failed")
-            inferenceBar.dismiss()
-            Toast.makeText(context, R.string.editor_subject_inference_failed, Toast.LENGTH_SHORT)
-                .show()
+            failInference()
             return null
         }
         val reference = segmenter.saveMask(photoId, mask)
         if (reference == null) {
-            inferenceBar.dismiss()
-            Toast.makeText(context, R.string.editor_subject_inference_failed, Toast.LENGTH_SHORT)
-                .show()
+            failInference()
             return null
         }
         inferenceBar.updateLabel(context.getString(R.string.editor_subject_refine_label))
@@ -76,6 +71,12 @@ internal class SubjectInferenceRunner(
         currentCoroutineContext().ensureActive()
         inferenceBar.dismiss()
         return Result(reference.relativePath, composite)
+    }
+
+    private fun failInference() {
+        val message = context.getString(R.string.editor_subject_inference_failed)
+        inferenceBar.fail(message)
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 
     private companion object {

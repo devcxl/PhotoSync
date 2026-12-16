@@ -29,6 +29,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.widgets.SubjectPanelView
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 
 /**
  * Owns every AI tool of the editor: the shared inference bar, the subject cut-out, the erase brush
@@ -56,25 +57,12 @@ internal class EditorAiToolHost(
     launchImport: ((InputStream) -> Unit) -> Unit,
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
+    workspaceController: EditorWorkspaceController,
     private val onRawDenoiseCancel: () -> Unit = {}
 ) {
 
-    private val inferenceBar = AiInferenceBarController(
-        host = object : AiInferenceBarController.Host {
-            override fun setVisible(visible: Boolean) {
-                binding.aiInferenceBar.visibility = if (visible) View.VISIBLE else View.GONE
-            }
-
-            override fun setLabel(label: CharSequence) {
-                binding.aiInferenceLabel.text = label
-            }
-
-            override fun setProgress(percent: Int) {
-                binding.aiInferenceProgress.progress = percent
-            }
-        },
-        onCancelRequested = ::cancelAiJobs
-    )
+    private val inferenceBar: AiInferenceBarController =
+        workspaceController.createAiInferenceBar(::cancelAiJobs)
 
     private lateinit var subjectController: EditorSubjectController
     private lateinit var skyController: EditorSkyController
@@ -251,6 +239,9 @@ internal class EditorAiToolHost(
     /** Hides the shared inference bar after the RAW-denoise run finished. */
     fun hideRawDenoiseProgress() = inferenceBar.dismiss()
 
+    /** Shows the shared failure state after a RAW-denoise run did not complete. */
+    fun showRawDenoiseFailure(label: CharSequence) = inferenceBar.fail(label)
+
     /** True when the pinned TreeNet Light artifact passed its install check. */
     fun isRawDenoiseModelInstalled(): Boolean = rawDenoiseInstaller.isInstalled()
 
@@ -264,11 +255,11 @@ internal class EditorAiToolHost(
     fun release() {
         binding.subjectPanel.root.gradingListener = null
         cloud.release()
-        inferenceBar.dismiss()
         rawDenoiseInstaller.cancel()
         inpaintTools.release()
         subjectController.release()
         skyController.cancel()
+        inferenceBar.dismiss()
     }
 
     /** Convenience for the activity's tool-change hook. */

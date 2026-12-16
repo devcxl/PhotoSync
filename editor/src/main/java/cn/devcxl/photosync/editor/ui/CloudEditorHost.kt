@@ -36,6 +36,9 @@ internal interface EditorCloudHost {
     /** Hides the progress bar. */
     fun hideProgress()
 
+    /** Shows the shared failure state of the progress bar with a sign-out/dismiss action. */
+    fun showFailure(labelRes: Int)
+
     /** Shows a localized message. */
     fun showToast(messageRes: Int)
 

@@ -407,6 +407,8 @@ class EditorCloudControllerTest {
         var progressVisible: Boolean = false
             private set
 
+        val failures = mutableListOf<Int>()
+
         override fun currentPostPassABitmap(): Bitmap = bitmap
 
         override fun paintedMaskBitmap(): Bitmap = painted
@@ -421,6 +423,10 @@ class EditorCloudControllerTest {
 
         override fun hideProgress() {
             progressVisible = false
+        }
+
+        override fun showFailure(labelRes: Int) {
+            failures += labelRes
         }
 
         override fun showToast(messageRes: Int) {

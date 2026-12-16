@@ -99,10 +99,10 @@ internal class RawDenoiseModelInstaller(
                 },
                 cancellation = cancellation
             )
-            inferenceBar.dismiss()
             if (result.isSuccess) {
+                inferenceBar.dismiss()
                 finishInstall()
-            } else {
+            } else if (!inferenceBar.isCancelRequested) {
                 showFailure(result.exceptionOrNull())
             }
         }
@@ -113,10 +113,10 @@ internal class RawDenoiseModelInstaller(
         job = scope.launch {
             inferenceBar.show(context.getString(R.string.editor_subject_model_importing))
             val result = downloads.importLocal(spec, input)
-            inferenceBar.dismiss()
             if (result.isSuccess) {
+                inferenceBar.dismiss()
                 finishInstall()
-            } else {
+            } else if (!inferenceBar.isCancelRequested) {
                 showFailure(result.exceptionOrNull())
             }
         }
@@ -137,6 +137,7 @@ internal class RawDenoiseModelInstaller(
         } else {
             context.getString(R.string.editor_subject_model_unavailable)
         }
+        inferenceBar.fail(message)
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         installStarted = false
         pendingReady = null

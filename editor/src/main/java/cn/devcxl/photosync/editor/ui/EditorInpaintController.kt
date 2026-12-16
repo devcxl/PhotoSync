@@ -182,12 +182,15 @@ internal class EditorInpaintController(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
                 input = input
             )
-            inferenceBar.dismiss()
             result.fold(
-                onSuccess = { confirmPendingRun() },
+                onSuccess = {
+                    inferenceBar.dismiss()
+                    confirmPendingRun()
+                },
                 onFailure = { error ->
+                    if (inferenceBar.isCancelRequested) return@fold
                     Timber.e(error, "The local MI-GAN model was rejected")
-                    showInstallFailure(error)
+                    inferenceBar.fail(showInstallFailure(error))
                     promptModelInstall()
                 }
             )
@@ -211,17 +214,29 @@ internal class EditorInpaintController(
     }
 
     override fun onInpaintFailed(cause: Throwable) {
+        if (inferenceBar.isCancelRequested) return
         when (cause) {
-            is InpaintUserMessageException -> showToast(
-                cause.messageRes,
-                *cause.messageArgs.toTypedArray()
-            )
+            is InpaintUserMessageException -> {
+                val message = context.getString(
+                    cause.messageRes,
+                    *cause.messageArgs.toTypedArray()
+                )
+                inferenceBar.fail(message)
+                showToast(cause.messageRes, *cause.messageArgs.toTypedArray())
+            }
             is MiGanInpaintException -> when (cause.reason) {
-                MiGanFailureReason.MODEL_MISSING -> promptModelInstall()
-                else -> showToast(R.string.editor_inpaint_failed)
+                MiGanFailureReason.MODEL_MISSING -> {
+                    inferenceBar.fail(context.getString(R.string.editor_inpaint_failed))
+                    promptModelInstall()
+                }
+                else -> {
+                    inferenceBar.fail(context.getString(R.string.editor_inpaint_failed))
+                    showToast(R.string.editor_inpaint_failed)
+                }
             }
             else -> {
                 Timber.e(cause, "Inpainting failed")
+                inferenceBar.fail(context.getString(R.string.editor_inpaint_failed))
                 showToast(R.string.editor_inpaint_failed)
             }
         }
@@ -420,7 +435,6 @@ internal class EditorInpaintController(
     }
 
     private fun promptModelInstall() {
-        inferenceBar.dismiss()
         val spec = AiModelCatalog.MI_GAN_PIPELINE
         val state = AiModelInstallUi.idle(
             spec = spec,
@@ -448,12 +462,15 @@ internal class EditorInpaintController(
                 scope.launch { inferenceBar.updateProgress(percent) }
             }, cancellation = token)
             installCancellation = null
-            inferenceBar.dismiss()
             result.fold(
-                onSuccess = { confirmPendingRun() },
+                onSuccess = {
+                    inferenceBar.dismiss()
+                    confirmPendingRun()
+                },
                 onFailure = { error ->
+                    if (inferenceBar.isCancelRequested) return@fold
                     Timber.e(error, "The MI-GAN model download failed")
-                    showInstallFailure(error)
+                    inferenceBar.fail(showInstallFailure(error))
                     promptModelInstall()
                 }
             )
@@ -476,9 +493,11 @@ internal class EditorInpaintController(
     private fun failure(reason: MiGanFailureReason, message: String): Result<Unit> =
         Result.failure(MiGanInpaintException(reason, message))
 
-    private fun showInstallFailure(error: Throwable) {
+    private fun showInstallFailure(error: Throwable): CharSequence {
         val reason = (error as? AiModelInstallException)?.reason
-        showToast(AiModelFailureUiCopy.of(reason).messageRes)
+        val messageRes = AiModelFailureUiCopy.of(reason).messageRes
+        showToast(messageRes)
+        return context.getString(messageRes)
     }
 
     private fun showToast(messageRes: Int, vararg args: Any) {

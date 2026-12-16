@@ -98,10 +98,11 @@ internal class SubjectModelInstaller(
                 candidates = AiModelCatalog.importCandidates(spec),
                 input = input
             )
-            inferenceBar.dismiss()
             if (result.isSuccess) {
+                inferenceBar.dismiss()
                 onReady(result.getOrThrow())
-            } else {
+            } else if (!inferenceBar.isCancelRequested) {
+                inferenceBar.fail(failureMessage())
                 Timber.e(result.exceptionOrNull(), "The local MODNet model was rejected")
                 onFailed()
             }
@@ -119,13 +120,23 @@ internal class SubjectModelInstaller(
                 scope.launch { inferenceBar.updateProgress(percent) }
             }, cancellation = token)
             cancellation = null
-            inferenceBar.dismiss()
             if (result.isSuccess) {
+                inferenceBar.dismiss()
                 onReady(result.getOrThrow())
-            } else {
+            } else if (!inferenceBar.isCancelRequested) {
+                inferenceBar.fail(failureMessage())
                 Timber.e(result.exceptionOrNull(), "The MODNet model download failed")
                 onFailed()
             }
+        }
+    }
+
+    private fun failureMessage(): CharSequence {
+        val reason = downloads.lastProbeResult(spec).failureReason
+        return if (reason != null) {
+            context.getString(AiModelFailureUiCopy.of(reason).messageRes)
+        } else {
+            context.getString(R.string.editor_subject_model_unavailable)
         }
     }
 

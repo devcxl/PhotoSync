@@ -725,6 +725,33 @@
                     android:text="@string/editor_tab_ai"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
+
+                <ProgressBar
+                    android:id="@+id/railAiProgress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="32dp"
+                    android:layout_height="3dp"
+                    android:layout_marginTop="2dp"
+                    android:importantForAccessibility="no"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressBackgroundTint="@color/editor_text_muted"
+                    android:progressTint="@color/editor_accent_blue"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/railAiFailure"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginTop="2dp"
+                    android:background="@drawable/bg_editor_rail_failure"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:text="@string/editor_ai_inference_failed_badge"
+                    android:textColor="@color/editor_text_primary"
+                    android:textSize="9sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
                 <View
                     android:id="@+id/railAiDot"
                     android:layout_width="6dp"

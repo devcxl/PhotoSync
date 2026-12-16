@@ -178,6 +178,7 @@ internal class EditorCloudController(
             }
             if (command == null) {
                 host.hideProgress()
+                host.showFailure(R.string.editor_cloud_failed)
                 return@launch
             }
             val outcome = try {
@@ -206,22 +207,30 @@ internal class EditorCloudController(
                     // The user changed framing while the request was in flight; the result no longer
                     // belongs to the current canvas and must not be committed as if it did.
                     Timber.w("Discarding a cloud result produced for a different geometry")
+                    host.showFailure(R.string.editor_cloud_failed)
                     host.showToast(R.string.editor_cloud_failed)
                     return
                 }
                 commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
                 host.showToast(R.string.editor_cloud_applied)
             }
-            is CloudEditOutcome.Failed -> host.showToast(
+            is CloudEditOutcome.Failed -> {
                 if (outcome.error is CloudEditError.Cancelled) {
-                    R.string.editor_cloud_cancelled
+                    host.showToast(R.string.editor_cloud_cancelled)
                 } else {
-                    R.string.editor_cloud_failed
+                    host.showFailure(R.string.editor_cloud_failed)
+                    host.showToast(R.string.editor_cloud_failed)
                 }
-            )
+            }
             CloudEditOutcome.ConsentRequired -> host.showConsentDialog(::startGeneration)
-            CloudEditOutcome.ProviderUnavailable -> host.showToast(R.string.editor_cloud_failed)
-            is CloudEditOutcome.InvalidInput -> host.showToast(labelFor(outcome.issue))
+            CloudEditOutcome.ProviderUnavailable -> {
+                host.showFailure(R.string.editor_cloud_failed)
+                host.showToast(R.string.editor_cloud_failed)
+            }
+            is CloudEditOutcome.InvalidInput -> {
+                host.showFailure(labelFor(outcome.issue))
+                host.showToast(labelFor(outcome.issue))
+            }
         }
     }
 

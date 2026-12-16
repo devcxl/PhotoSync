@@ -16,6 +16,7 @@ class AiInferenceBarControllerTest {
         var labelText: CharSequence = ""
         var progressValue = -1
         var visibilityChanges = 0
+        var failedState = false
 
         override fun setVisible(visible: Boolean) {
             barVisible = visible
@@ -28,6 +29,10 @@ class AiInferenceBarControllerTest {
 
         override fun setProgress(percent: Int) {
             progressValue = percent
+        }
+
+        override fun setFailed(failed: Boolean) {
+            failedState = failed
         }
     }
 
@@ -112,6 +117,94 @@ class AiInferenceBarControllerTest {
 
         assertEquals(0, cancelCount)
         assertFalse(controller.isVisible)
+        assertFalse(controller.isFailed)
         assertFalse(host.barVisible)
+        assertEquals(0, controller.progress)
+        assertEquals(0, host.progressValue)
+        assertFalse(host.failedState)
+    }
+
+    @Test
+    fun shouldShowFailureWithZeroProgress_whenTheRunFails() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        controller.show("MODNet", initialProgress = 60)
+
+        controller.fail("MODNet failed")
+
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isFailed)
+        assertFalse(controller.isRunning)
+        assertEquals(0, controller.progress)
+        assertEquals(0, host.progressValue)
+        assertEquals("MODNet failed", host.labelText.toString())
+        assertTrue(host.barVisible)
+        assertTrue(host.failedState)
+    }
+
+    @Test
+    fun shouldIgnoreProgressAndLabelUpdates_whenFailed() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        controller.show("MODNet", initialProgress = 40)
+        controller.fail("MODNet failed")
+
+        controller.updateProgress(90)
+        controller.updateLabel("refine")
+
+        assertEquals(0, controller.progress)
+        assertEquals(0, host.progressValue)
+        assertEquals("MODNet failed", host.labelText.toString())
+    }
+
+    @Test
+    fun shouldDismissFailureWithoutCancelling_whenActionTapped() {
+        val host = FakeHost()
+        var cancelCount = 0
+        val controller = AiInferenceBarController(host) { cancelCount++ }
+        controller.show("MODNet")
+        controller.fail("MODNet failed")
+
+        controller.onActionClicked()
+        controller.onActionClicked()
+
+        assertEquals(0, cancelCount)
+        assertFalse(controller.isVisible)
+        assertFalse(controller.isFailed)
+        assertFalse(host.barVisible)
+        assertFalse(host.failedState)
+        assertEquals(0, host.progressValue)
+    }
+
+    @Test
+    fun shouldRouteActionToCancelOnce_whenActionTappedWhileRunning() {
+        val host = FakeHost()
+        var cancelCount = 0
+        val controller = AiInferenceBarController(host) { cancelCount++ }
+        controller.show("MI-GAN", initialProgress = 30)
+
+        controller.onActionClicked()
+        controller.onActionClicked()
+
+        assertEquals(1, cancelCount)
+        assertTrue(controller.isCancelRequested)
+        assertFalse(controller.isVisible)
+        assertFalse(host.barVisible)
+    }
+
+    @Test
+    fun shouldIgnoreLateFailure_whenTheRunWasCancelled() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        controller.show("MI-GAN")
+        controller.cancel()
+
+        controller.fail("late failure")
+
+        assertFalse(controller.isVisible)
+        assertFalse(controller.isFailed)
+        assertFalse(host.barVisible)
+        assertFalse(host.failedState)
+        assertEquals(0, controller.progress)
     }
 }
