@@ -78,7 +78,8 @@ internal class InpaintProgressiveRunner(
     private val onTileMeasured: (Long) -> Unit = {},
     private val onMemoryPressure: () -> Unit = {},
     private val onBatchStarted: (InpaintBatch, Int) -> Unit = { _, _ -> },
-    private val onProgress: (Int) -> Unit = {}
+    private val onProgress: (Int) -> Unit = { },
+    private val isRunActive: () -> Boolean = { true }
 ) {
 
     private val commits = mutableListOf<InpaintBatchCommit>()
@@ -93,6 +94,7 @@ internal class InpaintProgressiveRunner(
         var committedTiles = 0
         for (batch in batches.batches) {
             currentCoroutineContext().ensureActive()
+            ensureRunActive()
             onBatchStarted(batch, batches.count)
             val outcomes = ArrayList<MiGanTileOutcome>(batch.size)
             var chunkSize = batch.size
@@ -143,13 +145,19 @@ internal class InpaintProgressiveRunner(
                 patches = outcomes.map { it.patch },
                 averageTileMs = averageTileMs(outcomes)
             )
-            commits.add(commit)
+            currentCoroutineContext().ensureActive()
+            ensureRunActive()
             onBatchCommitted(commit)
+            commits.add(commit)
             if (commit.averageTileMs > 0L) onTileMeasured(commit.averageTileMs)
             committedTiles += batch.size
             onProgress(committedTiles * PERCENT_SCALE / totalTiles)
         }
         return InpaintProgressiveOutcome.Completed(commits.toList())
+    }
+
+    private fun ensureRunActive() {
+        if (!isRunActive()) throw CancellationException("Inpaint run is no longer current")
     }
 
     private fun averageTileMs(outcomes: List<MiGanTileOutcome>): Long {

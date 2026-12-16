@@ -110,7 +110,8 @@ internal class RawDenoiseModelInstaller(
                     val percent = (ratio * 100).toInt().coerceIn(0, 100)
                     scope.launch { inferenceBar.updateProgress(runId, percent) }
                 },
-                cancellation = downloadCancellation
+                cancellation = downloadCancellation,
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) }
             )
             if (cancellation === downloadCancellation) cancellation = null
             currentCoroutineContext().ensureActive()
@@ -138,7 +139,11 @@ internal class RawDenoiseModelInstaller(
                 context.getString(R.string.editor_subject_model_importing)
             )
             activeRunId = runId
-            val result = downloads.importLocal(spec, input)
+            val result = downloads.importLocal(
+                spec = spec,
+                input = input,
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) }
+            )
             currentCoroutineContext().ensureActive()
             if (result.isSuccess) {
                 if (!inferenceBar.isRunCurrent(runId)) {

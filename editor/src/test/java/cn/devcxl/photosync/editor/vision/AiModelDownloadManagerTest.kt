@@ -330,6 +330,113 @@ class AiModelDownloadManagerTest {
     }
 
     @Test
+    fun shouldAbortWithoutPromotingOrRecordingProbe_whenRunStopsCurrentDuringDownloadVerify() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { file ->
+                current = false
+                AiModelTransferHelper.sha256Of(file)
+            }
+        )
+
+        val result = runBlocking {
+            manager.download(spec, isRunCurrent = { current })
+        }
+
+        assertTrue(result.isFailure)
+        assertFalse(manager.modelFile(spec).exists())
+        assertFalse(manager.isInstalled(spec))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldKeepPreviousModelAndProbe_whenRunStopsCurrentDuringReplacementPromotion() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val replacement = payload.copyOf().also { it[0] = (it[0] + 1).toByte() }
+        val source = FakeHttpSource(mapOf(primary to Mirror(replacement)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { file ->
+                current = false
+                AiModelTransferHelper.sha256Of(file)
+            }
+        )
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+
+        val result = runBlocking {
+            manager.download(spec, forceRedownload = true, isRunCurrent = { current })
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldAbortDownloadWithoutRecordingProbe_whenCancelledDuringVerify() {
+        val spec = spec(listOf(primary))
+        val cancellation = AiModelDownloadCancellation()
+        val source = FakeHttpSource(mapOf(primary to Mirror(payload)))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = source,
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { file ->
+                cancellation.cancel()
+                AiModelTransferHelper.sha256Of(file)
+            }
+        )
+
+        val result = runBlocking {
+            manager.download(spec, cancellation = cancellation)
+        }
+
+        assertTrue(result.isFailure)
+        assertFalse(manager.modelFile(spec).exists())
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
+    fun shouldAbortImportWithoutPromotingOrRecordingProbe_whenRunStopsCurrentDuringVerify() {
+        var current = true
+        val spec = spec(listOf(primary))
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(emptyMap()),
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { file ->
+                current = false
+                AiModelTransferHelper.sha256Of(file)
+            }
+        )
+
+        val result = runBlocking {
+            manager.importLocal(
+                spec = spec,
+                input = ByteArrayInputStream(payload),
+                isRunCurrent = { current }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertFalse(manager.modelFile(spec).exists())
+        assertFalse(manager.isInstalled(spec))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+    }
+
+    @Test
     fun shouldAcceptALocalImport_whenTheBytesAndShaMatch() {
         val spec = spec(listOf(primary))
         val manager = manager(FakeHttpSource(emptyMap()))

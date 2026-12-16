@@ -182,7 +182,8 @@ internal class EditorInpaintController(
             )
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
-                input = input
+                input = input,
+                isRunCurrent = { inferenceBar.isRunCurrent(runId) }
             )
             currentCoroutineContext().ensureActive()
             result.fold(
@@ -306,6 +307,9 @@ internal class EditorInpaintController(
         val selection = inpainter.resolveModel().getOrElse { return Result.failure(it) }
         val batches = InpaintBatchPlanner.plan(plan)
         val variantKey = selection.variant.name
+        if (!inferenceBar.isRunCurrent(runId)) {
+            throw CancellationException("Inpaint run is no longer current")
+        }
         val runner = InpaintProgressiveRunner(
             batches = batches,
             executeBatch = { tiles, onTileProgress ->
@@ -320,10 +324,12 @@ internal class EditorInpaintController(
                 )
             },
             onBatchCommitted = { commit ->
-                commitBatch(commit, region)
+                commitBatch(runId, commit, region)
             },
             onTileMeasured = { averageMs ->
-                settings.setMeasuredInpaintTileMs(tier, variantKey, averageMs)
+                if (inferenceBar.isRunCurrent(runId)) {
+                    settings.setMeasuredInpaintTileMs(tier, variantKey, averageMs)
+                }
             },
             onMemoryPressure = sessions::onMemoryPressure,
             onBatchStarted = { batch, total ->
@@ -332,7 +338,8 @@ internal class EditorInpaintController(
                     context.getString(R.string.editor_inpaint_batch_progress, batch.index + 1, total)
                 )
             },
-            onProgress = { percent -> onProgress(percent.coerceIn(0, 100)) }
+            onProgress = { percent -> onProgress(percent.coerceIn(0, 100)) },
+            isRunActive = { inferenceBar.isRunCurrent(runId) }
         )
         return try {
             when (val outcome = runner.run()) {
@@ -375,7 +382,14 @@ internal class EditorInpaintController(
         ).map { outcome -> outcome.tiles }
     }
 
-    private fun commitBatch(commit: InpaintBatchCommit, region: InpaintWorkRegion) {
+    internal fun commitBatch(
+        runId: Long,
+        commit: InpaintBatchCommit,
+        region: InpaintWorkRegion
+    ) {
+        if (!inferenceBar.isRunCurrent(runId)) {
+            throw CancellationException("Inpaint run is no longer current")
+        }
         if (commit.patches.isEmpty()) return
         val patches = commit.patches.map { patch ->
             patch.copy(bbox = region.toSourceBBox(patch.bbox))
@@ -478,7 +492,7 @@ internal class EditorInpaintController(
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
                 scope.launch { inferenceBar.updateProgress(runId, percent) }
-            }, cancellation = token)
+            }, cancellation = token, isRunCurrent = { inferenceBar.isRunCurrent(runId) })
             installCancellation = null
             currentCoroutineContext().ensureActive()
             result.fold(

@@ -213,6 +213,44 @@ class InpaintBrushControllerTest {
     }
 
     @Test
+    fun shouldKeepStrokesAndAllowNewRun_whenPreviousRunIsSuperseded() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        var runs = 0
+        val executor = InpaintBrushController.InpaintExecutor { _, _, _, onProgress, _ ->
+            runs++
+            if (runs == 1) {
+                firstStarted.complete(Unit)
+                releaseFirst.await()
+                onProgress(40)
+                Result.success(Unit)
+            } else {
+                onProgress(100)
+                Result.success(Unit)
+            }
+        }
+        val controller = controller(executor)
+        canvas.strokeLayer.add(stroke())
+
+        assertTrue(controller.confirmInpaint())
+        withTimeout(5_000) { firstStarted.await() }
+        host.runCurrent = false
+        releaseFirst.complete(Unit)
+        awaitIdle(controller)
+
+        assertEquals(0, canvas.clearCalls)
+        assertEquals(1, canvas.strokeLayer.strokeCount)
+
+        host.runCurrent = true
+        assertTrue(controller.confirmInpaint())
+        awaitIdle(controller)
+
+        assertEquals(2, host.inferenceStarted)
+        assertEquals(1, canvas.clearCalls)
+        assertTrue(canvas.strokeLayer.isEmpty)
+    }
+
+    @Test
     fun shouldKeepTheStrokes_whenAStaleInferenceSuccessArrivesAfterCancellation() = runBlocking {
         host.runCurrent = false
         val controller = controller(SuccessExecutor())

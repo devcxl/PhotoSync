@@ -98,24 +98,30 @@ class AiModelDownloadManager(
      *   stays in place until the replacement passed both checks.
      * @param cancellation Optional user-controlled pause flag; the kept `.part` makes the next call
      *   resume.
+     * @param isRunCurrent Guard re-checked around verification, promotion and probe recording so a
+     *   cancelled or superseded caller cannot replace the installed model or persist a result.
      * @return The verified model file, or a failure carrying [AiModelInstallException].
      */
     suspend fun download(
         spec: AiModelSpec,
         onProgress: (Float) -> Unit = {},
         forceRedownload: Boolean = false,
-        cancellation: AiModelDownloadCancellation? = null
+        cancellation: AiModelDownloadCancellation? = null,
+        isRunCurrent: () -> Boolean = { true }
     ): Result<File> = withContext(ioDispatcher) {
         if (!spec.isDownloadable) {
             return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
+        if (!isRunCurrent()) return@withContext abortedFailure()
         if (!forceRedownload) {
-            val cached = verifiedFileOnDisk(spec)
+            val cached = verifiedFileOnDisk(spec, isRunCurrent)
+            if (!isRunCurrent()) return@withContext abortedFailure()
             if (cached != null) {
                 onProgress(1f)
                 return@withContext Result.success(cached)
             }
         }
+        if (!isRunCurrent()) return@withContext abortedFailure()
         if (!ensureModelDir(spec)) {
             probes.record(spec, AiModelProbeOutcome.FAILED, AiModelFailureReason.STORAGE_FAILURE)
             return@withContext installFailure(AiModelFailureReason.STORAGE_FAILURE)
@@ -126,13 +132,21 @@ class AiModelDownloadManager(
         try {
             for (url in spec.mirrorUrls) {
                 currentCoroutineContext().ensureActive()
+                if (!isRunCurrent()) return@withContext abortedFailure()
                 if (cancellation?.isCancelled == true) {
                     wasCancelled = true
                     break
                 }
                 when (val outcome = transfer(spec, url, onProgress, cancellation)) {
                     TransferOutcome.SUCCESS -> {
+                        if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                            return@withContext abortedFailure()
+                        }
                         val failure = verifyPartFile(spec)
+                        currentCoroutineContext().ensureActive()
+                        if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                            return@withContext abortedFailure()
+                        }
                         if (failure != null) {
                             failures += failure
                             partFile(spec).delete()
@@ -145,6 +159,9 @@ class AiModelDownloadManager(
                             Timber.w("Model mirror %s served a file with an unexpected signature", url)
                             continue
                         }
+                        if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                            return@withContext abortedFailure()
+                        }
                         if (!promotePartFile(spec)) {
                             probes.record(
                                 spec,
@@ -153,6 +170,7 @@ class AiModelDownloadManager(
                             )
                             return@withContext installFailure(AiModelFailureReason.STORAGE_FAILURE)
                         }
+                        if (!isRunCurrent()) return@withContext abortedFailure()
                         deleteStaleFiles(spec)
                         probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
                         return@withContext Result.success(modelFile(spec))
@@ -194,13 +212,15 @@ class AiModelDownloadManager(
      * pre-existing resumable `.part` of the model is not destroyed.
      *
      * @param onProgress Receives the completion ratio in `[0, 1]`; called on [ioDispatcher].
+     * @param isRunCurrent Guard re-checked around verification, promotion and probe recording.
      * @return The verified model file, or a failure carrying [AiModelInstallException].
      */
     suspend fun importLocal(
         spec: AiModelSpec,
         input: InputStream,
-        onProgress: (Float) -> Unit = {}
-    ): Result<File> = importLocalAny(listOf(spec), input, onProgress)
+        onProgress: (Float) -> Unit = {},
+        isRunCurrent: () -> Boolean = { true }
+    ): Result<File> = importLocalAny(listOf(spec), input, onProgress, isRunCurrent)
 
     /**
      * Imports one file that may match any of [candidates] (preferred order).
@@ -212,12 +232,14 @@ class AiModelDownloadManager(
     suspend fun importLocalAny(
         candidates: List<AiModelSpec>,
         input: InputStream,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        isRunCurrent: () -> Boolean = { true }
     ): Result<File> = withContext(ioDispatcher) {
         val pinned = candidates.filter { it.hasPinnedArtifact }
         if (pinned.isEmpty()) {
             return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
+        if (!isRunCurrent()) return@withContext abortedFailure()
         val reportSpec = pinned.first()
         fun fail(reason: AiModelFailureReason, cause: Throwable? = null): Result<File> {
             probes.record(reportSpec, AiModelProbeOutcome.FAILED, reason)
@@ -236,32 +258,41 @@ class AiModelDownloadManager(
             val bound = pinned.maxByOrNull { it.byteSize } ?: pinned.first()
             FileOutputStream(staging).use { output ->
                 AiModelTransferHelper.copyBounded(bound, input, output, onProgress)?.let { failure ->
+                    if (!isRunCurrent()) return@withContext abortedFailure()
                     return@withContext fail(failure)
                 }
             }
+            currentCoroutineContext().ensureActive()
+            if (!isRunCurrent()) return@withContext abortedFailure()
             val length = staging.length()
             val candidatesOfSize = pinned.filter { it.byteSize == length }
             if (candidatesOfSize.isEmpty()) {
                 return@withContext fail(AiModelFailureReason.SIZE_MISMATCH)
             }
             val digestHex = digest(staging)
+            currentCoroutineContext().ensureActive()
+            if (!isRunCurrent()) return@withContext abortedFailure()
             val matched = candidatesOfSize.firstOrNull {
                 it.sha256.equals(digestHex, ignoreCase = true)
             } ?: return@withContext fail(AiModelFailureReason.CHECKSUM_MISMATCH)
             if (!variantCompatibility.accepts(staging, matched.variantHint)) {
                 return@withContext fail(AiModelFailureReason.INCOMPATIBLE)
             }
+            if (!isRunCurrent()) return@withContext abortedFailure()
             if (!ensureModelDir(matched)) {
                 return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
             }
+            if (!isRunCurrent()) return@withContext abortedFailure()
             if (!promoteStagedFile(staging, matched)) {
                 return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
             }
+            if (!isRunCurrent()) return@withContext abortedFailure()
             deleteStaleFiles(matched)
             probes.record(matched, AiModelProbeOutcome.SUCCEEDED, null)
             Result.success(modelFile(matched))
         } catch (e: IOException) {
             Timber.e(e, "Failed to copy the selected ONNX file into the model directory")
+            if (!isRunCurrent()) return@withContext abortedFailure()
             fail(AiModelFailureReason.STORAGE_FAILURE, e)
         } finally {
             if (staging.exists() && !staging.delete()) {
@@ -284,14 +315,17 @@ class AiModelDownloadManager(
         return directory.deleteRecursively()
     }
 
-    private fun verifiedFileOnDisk(spec: AiModelSpec): File? {
+    private fun verifiedFileOnDisk(spec: AiModelSpec, isRunCurrent: () -> Boolean): File? {
         val file = modelFile(spec)
         if (!file.isFile) return null
+        if (!isRunCurrent()) return null
         if (file.length() != spec.byteSize) {
+            if (!isRunCurrent()) return null
             file.delete()
             return null
         }
         if (!digest(file).equals(spec.sha256, ignoreCase = true)) {
+            if (!isRunCurrent()) return null
             Timber.w("Cached model failed its SHA-256 check; deleting it")
             file.delete()
             return null
@@ -441,6 +475,10 @@ class AiModelDownloadManager(
     ): Result<File> = Result.failure(
         AiModelInstallException(reason, "AI model install failed: $reason", cause)
     )
+
+    /** Aborted because the caller run was cancelled or superseded; no probe/file side effects. */
+    private fun abortedFailure(): Result<File> =
+        installFailure(AiModelFailureReason.TRANSPORT)
 
     private sealed interface TransferOutcome {
 

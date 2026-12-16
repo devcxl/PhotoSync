@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui.panels
 import java.util.concurrent.atomic.AtomicInteger
 
 import ai.onnxruntime.OrtException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -235,6 +236,32 @@ class ProgressiveCommitTest {
     }
 
     @Test
+    fun shouldNotCommitOrExposeBatch_whenRunStopsBeingActiveBeforeCommit() = runBlocking {
+        val active = AtomicInteger(1)
+        val commits = mutableListOf<InpaintBatchCommit>()
+        val runner = runner(
+            batches = InpaintBatchPlanner.of(tiles(2), batchTiles = 2),
+            execute = { chunk, _ ->
+                active.set(0)
+                Result.success(chunk.map { outcome(it, elapsedMs = 100L) })
+            },
+            onCommit = commits::add,
+            isRunActive = { active.get() == 1 }
+        )
+
+        var caught: Throwable? = null
+        try {
+            runner.run()
+        } catch (cancelled: CancellationException) {
+            caught = cancelled
+        }
+
+        assertTrue(caught is CancellationException)
+        assertTrue(commits.isEmpty())
+        assertTrue(runner.committedBatches.isEmpty())
+    }
+
+    @Test
     fun shouldKeepTheCommittedBatch_whenTheRunIsCancelled() = runBlocking {
         val batches = InpaintBatchPlanner.of(tiles(4), batchTiles = 2)
         val secondBatchStarted = CompletableDeferred<Unit>()
@@ -268,7 +295,8 @@ class ProgressiveCommitTest {
         onMeasured: (Long) -> Unit = {},
         onMemoryPressure: () -> Unit = {},
         onBatchStarted: (cn.devcxl.photosync.editor.domain.InpaintBatch, Int) -> Unit = { _, _ -> },
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
+        isRunActive: () -> Boolean = { true }
     ): InpaintProgressiveRunner = InpaintProgressiveRunner(
         batches = batches,
         executeBatch = execute,
@@ -276,7 +304,8 @@ class ProgressiveCommitTest {
         onTileMeasured = onMeasured,
         onMemoryPressure = onMemoryPressure,
         onBatchStarted = onBatchStarted,
-        onProgress = onProgress
+        onProgress = onProgress,
+        isRunActive = isRunActive
     )
 
     private fun tiles(count: Int): List<InpaintTilePlan> = (0 until count).map { index ->

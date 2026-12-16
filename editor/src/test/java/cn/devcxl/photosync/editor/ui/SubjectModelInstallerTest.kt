@@ -1,7 +1,7 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.io.ByteArrayInputStream
 import java.io.File
-import java.io.RandomAccessFile
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -35,7 +35,10 @@ import org.robolectric.annotation.Config
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
 import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
+import cn.devcxl.photosync.editor.vision.AiModelProbeOutcome
 import cn.devcxl.photosync.editor.vision.AiModelSpec
+import cn.devcxl.photosync.editor.vision.ModelHttpResponse
+import cn.devcxl.photosync.editor.vision.ModelHttpSource
 
 /**
  * Seam under test: [SubjectModelInstaller] with a real [AiModelDownloadManager] and
@@ -51,6 +54,7 @@ class SubjectModelInstallerTest {
 
     private lateinit var context: Context
     private lateinit var filesDir: File
+    private lateinit var modelBytes: ByteArray
     private lateinit var uiExecutor: ExecutorService
     private lateinit var ioExecutor: ExecutorService
     private lateinit var uiDispatcher: kotlinx.coroutines.CoroutineDispatcher
@@ -67,6 +71,7 @@ class SubjectModelInstallerTest {
             androidx.appcompat.R.style.Theme_AppCompat
         )
         filesDir = temporaryFolder.newFolder("files")
+        modelBytes = ByteArray(spec.byteSize.toInt()) { index -> (index % 251).toByte() }
         uiExecutor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "test-ui") }
         ioExecutor = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "test-io") }
         uiDispatcher = uiExecutor.asCoroutineDispatcher()
@@ -91,6 +96,7 @@ class SubjectModelInstallerTest {
         val failedCalls = AtomicInteger()
         val downloads = AiModelDownloadManager(
             modelsRootDir = File(filesDir, AiModelCatalog.MODELS_DIR_NAME),
+            http = FakeModelHttpSource(modelBytes),
             ioDispatcher = ioDispatcher,
             digest = {
                 digestEntered.countDown()
@@ -98,9 +104,6 @@ class SubjectModelInstallerTest {
                 spec.sha256
             }
         )
-        val modelFile = downloads.modelFile(spec)
-        modelFile.parentFile?.mkdirs()
-        RandomAccessFile(modelFile, "rw").use { it.setLength(spec.byteSize) }
         val installer = SubjectModelInstaller(
             context = context,
             filesDir = filesDir,
@@ -115,14 +118,17 @@ class SubjectModelInstallerTest {
             onFailed = { failedCalls.incrementAndGet() }
         )
         assertTrue(digestEntered.await(5, TimeUnit.SECONDS))
-        val runA = checkNotNull(bar.activeRunId)
-        val runB = bar.show("run B", initialProgress = 25)
+        val runA = onUi { checkNotNull(bar.activeRunId) }
+        val runB = onUi { bar.show("run B", initialProgress = 25) }
         assertNotEquals(runA, runB)
         releaseDigest.countDown()
         awaitNotBusy(installer)
 
         assertEquals(0, readyCalls.get())
         assertEquals(0, failedCalls.get())
+        assertFalse(downloads.modelFile(spec).exists())
+        assertFalse(downloads.isInstalled(spec))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, downloads.lastProbeResult(spec).outcome)
         assertEquals(runB, bar.activeRunId)
         assertTrue(bar.isVisible)
         assertTrue(bar.isRunning)
@@ -133,6 +139,9 @@ class SubjectModelInstallerTest {
         assertTrue(host.barVisible)
     }
 
+    private fun <T> onUi(block: () -> T): T =
+        uiExecutor.submit(block).get(5, TimeUnit.SECONDS)
+
     private fun awaitNotBusy(installer: SubjectModelInstaller) {
         val deadline = System.currentTimeMillis() + 5_000
         while (installer.isBusy()) {
@@ -142,6 +151,15 @@ class SubjectModelInstallerTest {
             Thread.sleep(5)
         }
         uiExecutor.submit { }.get(5, TimeUnit.SECONDS)
+    }
+
+    private class FakeModelHttpSource(private val bytes: ByteArray) : ModelHttpSource {
+        override fun open(url: String, rangeStart: Long): ModelHttpResponse =
+            ModelHttpResponse(
+                statusCode = 200,
+                totalBytes = bytes.size.toLong(),
+                body = ByteArrayInputStream(bytes)
+            )
     }
 
     private class RecordingHost : AiInferenceBarController.Host {
