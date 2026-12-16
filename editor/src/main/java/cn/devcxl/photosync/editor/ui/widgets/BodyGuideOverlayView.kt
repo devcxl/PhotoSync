@@ -127,9 +127,33 @@ class BodyGuideOverlayView @JvmOverloads constructor(
      */
     private fun updateCanvasRect(rect: CanvasRect) {
         if (_canvasRect == rect) return
-        touchSequenceValid = false
-        finishDrag()
+        cancelGestureState()
         _canvasRect = rect
+        refreshProjection()
+    }
+
+    /**
+     * Safely cancels any in-flight guide drag, leaving the guide at its last applied value and
+     * sealing its undo step. Old touch events are ignored until a fresh ACTION_DOWN.
+     */
+    fun cancelActiveGesture() {
+        cancelGestureState()
+    }
+
+    /**
+     * Applies a new canvas rectangle and transform together, cancelling any in-flight guide drag
+     * when the rectangle actually changed.
+     *
+     * @param canvasRect New canvas rectangle in parent/window pixels.
+     * @param transform Canvas zoom/pan transform for the new rectangle.
+     */
+    fun applyCanvasGeometry(canvasRect: CanvasRect, transform: CanvasTransform) {
+        canvasRectAssigned = true
+        if (_canvasRect != canvasRect) {
+            cancelGestureState()
+            _canvasRect = canvasRect
+        }
+        canvasTransform = transform
         refreshProjection()
     }
 
@@ -146,9 +170,8 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (canvasRect.isEmpty) {
-            if (touchSequenceValid) {
-                touchSequenceValid = false
-                finishDrag()
+            if (touchSequenceValid || dragging != null) {
+                cancelGestureState()
             }
             return false
         }
@@ -160,8 +183,7 @@ class BodyGuideOverlayView @JvmOverloads constructor(
         }
         if (!touchSequenceValid) return false
         if (event.pointerCount >= TWO_FINGERS) {
-            finishDrag()
-            touchSequenceValid = false
+            cancelGestureState()
             return false
         }
         return when (action) {
@@ -211,6 +233,15 @@ class BodyGuideOverlayView @JvmOverloads constructor(
         dragging = null
         moved = false
         if (changed) listener?.onGuidesChangeFinished()
+    }
+
+    private fun cancelGestureState() {
+        touchSequenceValid = false
+        finishDrag()
+        startY = 0.0f
+        startGuideY = 0.0f
+        moved = false
+        invalidate()
     }
 
     private fun apply(guide: Guide, target: Float) {

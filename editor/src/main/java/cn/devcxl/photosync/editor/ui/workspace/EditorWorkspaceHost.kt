@@ -4,6 +4,7 @@ import java.io.InputStream
 
 import cn.devcxl.photosync.editor.domain.BaseLook
 import cn.devcxl.photosync.editor.render.CanvasRect
+import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 
@@ -24,15 +25,49 @@ interface EditorWorkspaceHost {
     fun applyWorkspaceLayout(layout: EditorWorkspaceLayout)
 
     /**
+     * Returns the width/height ratio of the frame currently rendered by the preview canvas.
+     *
+     * Used during a canvas resize to preserve the normalized image-space viewport centre. Hosts
+     * without a loaded preview can keep the neutral default of `1`.
+     */
+    fun previewImageAspect(): Float = 1f
+
+    /**
+     * Called on the main thread before a canvas resize applies its final sizes.
+     *
+     * Hosts cancel any in-flight canvas gestures, handle drags, uncommitted liquify/inpaint strokes
+     * and long-press compare with the same safety as second-finger preemption, without mutating the
+     * edit graph or undo history.
+     *
+     * @param previousRect Canvas rectangle before the resize.
+     * @param nextRect Canvas rectangle that is about to be applied.
+     */
+    fun onCanvasRectChangeStarted(previousRect: CanvasRect, nextRect: CanvasRect) {}
+
+    /**
      * Publishes the pixel canvas rectangle derived from [EditorWorkspaceLayout.canvasRect].
      *
      * The rectangle keeps its parent/window origin offset and is empty while the canvas is hidden
-     * in the single-window drawer state. Hosts can forward it to the GL viewport and gesture/transform
-     * continuity (resize continuity is reserved for ticket #76).
+     * in the single-window drawer state. Hosts forward it to the GL viewport and letterbox.
      *
      * @param canvasRect Canvas rectangle in pixels.
      */
     fun applyCanvasRect(canvasRect: CanvasRect) {}
+
+    /**
+     * Applies the resize-adapted canvas transform to the renderer viewport transform.
+     *
+     * The four overlays are updated separately by the workspace controller with this same
+     * transform so Before/After and every handle/brush projection stay aligned.
+     *
+     * @param transform Transform for the new canvas rectangle.
+     */
+    fun applyCanvasTransform(transform: CanvasTransform) {}
+
+    /**
+     * Requests the single redraw once every canvas/overlay geometry state is aligned.
+     */
+    fun requestCanvasRedraw() {}
 
     /**
      * Selects a category through workspace navigation (rail/tab chrome).

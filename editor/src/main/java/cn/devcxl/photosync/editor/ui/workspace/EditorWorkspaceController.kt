@@ -20,6 +20,7 @@ import androidx.core.view.WindowInsetsCompat
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.render.CanvasRect
+import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
@@ -69,6 +70,15 @@ class EditorWorkspaceController(
     var canvasRectPx: CanvasRect = CanvasRect.Empty
         private set
 
+    /**
+     * Current canvas zoom/pan transform, kept in sync with gestures and adapted across resizes.
+     *
+     * Resize preserves relative fit zoom and the normalized image-space viewport centre, clamped for
+     * the new rectangle; an empty canvas or unchanged rectangle never divides by zero or resets it.
+     */
+    var canvasTransform: CanvasTransform = CanvasTransform()
+        private set
+
     private val railItems: Map<EditorGroup, View> by lazy {
         mapOf(
             EditorGroup.PRESET to binding.railPreset,
@@ -105,6 +115,7 @@ class EditorWorkspaceController(
     private var lastViewWidthPx = -1
     private var lastViewHeightPx = -1
     private var bound = false
+    private var lastNonEmptyCanvasRect: CanvasRect? = null
 
     /**
      * Attaches window/layout observation, top bar interaction binding and rail navigation.
@@ -157,6 +168,18 @@ class EditorWorkspaceController(
         lastViewHeightPx = -1
         ViewCompat.requestApplyInsets(binding.root)
         refreshFromView(binding.root.width, binding.root.height)
+    }
+
+    /**
+     * Mirrors a two-finger canvas gesture transform into the resize-continuity state.
+     *
+     * Called by the host whenever the renderer transform changes so a following resize can
+     * preserve the current relative zoom and image-space viewport centre.
+     *
+     * @param transform Latest gesture transform.
+     */
+    fun onCanvasTransformChanged(transform: CanvasTransform) {
+        canvasTransform = transform
     }
 
     /**
@@ -499,13 +522,65 @@ class EditorWorkspaceController(
             scrollPositions[selectedGroup to selectedTool] = actual
             pendingScrollY = actual
         }
+        val previousCanvasRect = canvasRectPx
+        val nextCanvasRect = computeCanvasRectPx(computed)
+        val rectChanged = nextCanvasRect != previousCanvasRect
+        // Stage 1: cancel in-flight gestures before any final size is applied.
+        if (rectChanged) {
+            host.onCanvasRectChangeStarted(previousCanvasRect, nextCanvasRect)
+        }
+        // Stage 2: apply the final rail/drawer/canvas sizes once and read the new canvas rect.
         currentLayout = computed
         applyLayoutToViews(computed)
+        canvasRectPx = nextCanvasRect
         host.applyWorkspaceLayout(computed)
-        host.applyCanvasRect(canvasRectPx)
+        if (rectChanged) {
+            // Stage 3: update CanvasTransform and GL viewport/letterbox/preview geometry.
+            val nextTransform = resizeTransform(previousCanvasRect, nextCanvasRect)
+            canvasTransform = nextTransform
+            if (!nextCanvasRect.isEmpty) lastNonEmptyCanvasRect = nextCanvasRect
+            host.applyCanvasRect(nextCanvasRect)
+            host.applyCanvasTransform(nextTransform)
+            // Stage 4: update all four overlays' layout rect, canvasRect, projection and transform.
+            applyCanvasGeometryToOverlays(nextCanvasRect, nextTransform)
+            // Stage 5: request one redraw only after every surface/overlay state is aligned.
+            host.requestCanvasRedraw()
+        }
         if (preserveScroll) {
             binding.drawerContent.requestLayout()
         }
+    }
+
+    private fun computeCanvasRectPx(layout: EditorWorkspaceLayout): CanvasRect {
+        val density = density()
+        fun px(valueDp: Float): Int = Math.round(valueDp * density)
+        val left = px(layout.canvasRect.x)
+        val top = px(layout.canvasRect.y)
+        val width = if (layout.canvasVisible) px(layout.canvasRect.width) else 0
+        val height = px(layout.canvasRect.height)
+        return if (layout.canvasVisible && width > 0) {
+            CanvasRect(left.toFloat(), top.toFloat(), width.toFloat(), height.toFloat())
+        } else {
+            CanvasRect(left.toFloat(), top.toFloat(), 0f, height.toFloat())
+        }
+    }
+
+    private fun resizeTransform(
+        previousCanvasRect: CanvasRect,
+        nextCanvasRect: CanvasRect
+    ): CanvasTransform {
+        if (nextCanvasRect.isEmpty) return canvasTransform
+        val reference = if (previousCanvasRect.isEmpty) {
+            lastNonEmptyCanvasRect
+        } else {
+            previousCanvasRect
+        }
+        if (reference == null || reference.isEmpty) return canvasTransform.clamped()
+        return canvasTransform.resized(
+            oldCanvasRect = reference,
+            newCanvasRect = nextCanvasRect,
+            imageAspect = host.previewImageAspect()
+        )
     }
 
     private fun applyLayoutToViews(layout: EditorWorkspaceLayout) {
@@ -551,23 +626,6 @@ class EditorWorkspaceController(
             px(layout.railRect.width),
             px(layout.railRect.height)
         )
-        val canvasRectPx = if (layout.canvasVisible && canvasWidth > 0) {
-            CanvasRect(
-                x = canvasLeft.toFloat(),
-                y = canvasTop.toFloat(),
-                width = canvasWidth.toFloat(),
-                height = canvasHeight.toFloat()
-            )
-        } else {
-            CanvasRect(
-                x = canvasLeft.toFloat(),
-                y = canvasTop.toFloat(),
-                width = 0f,
-                height = canvasHeight.toFloat()
-            )
-        }
-        this.canvasRectPx = canvasRectPx
-        applyCanvasRectToOverlays(canvasRectPx)
         binding.canvasContainer.visibility =
             if (layout.canvasVisible) View.VISIBLE else View.GONE
         binding.bottomPanel.visibility =
@@ -580,16 +638,19 @@ class EditorWorkspaceController(
     }
 
     /**
-     * Gives all four tool overlays the exact same canvas rectangle as the GL surface container.
+     * Gives all four tool overlays the exact same canvas rectangle and transform as the GL surface.
      *
      * In the single-window drawer state the rectangle has zero width, which disables projection and
      * touch dispatch until the canvas state returns.
      */
-    private fun applyCanvasRectToOverlays(canvasRect: CanvasRect) {
-        binding.cropOverlayView.canvasRect = canvasRect
-        binding.liquifyBrushOverlayView.canvasRect = canvasRect
-        binding.bodyGuideOverlayView.canvasRect = canvasRect
-        binding.inpaintBrushOverlayView.canvasRect = canvasRect
+    private fun applyCanvasGeometryToOverlays(
+        canvasRect: CanvasRect,
+        transform: CanvasTransform
+    ) {
+        binding.cropOverlayView.applyCanvasGeometry(canvasRect, transform)
+        binding.liquifyBrushOverlayView.applyCanvasGeometry(canvasRect, transform)
+        binding.bodyGuideOverlayView.applyCanvasGeometry(canvasRect, transform)
+        binding.inpaintBrushOverlayView.applyCanvasGeometry(canvasRect, transform)
     }
 
     private fun density(): Float =

@@ -11,6 +11,7 @@ import cn.devcxl.photosync.editor.domain.BaseLook
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifySession
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.render.CanvasViewportTransform
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
@@ -37,13 +38,17 @@ internal class EditorRenderCoordinator(
     private val scope: CoroutineScope,
     private val isRaw: () -> Boolean,
     private val panelProvider: () -> EditorPanelController,
-    private val overlaySyncProvider: () -> EditorOverlaySync
+    private val overlaySyncProvider: () -> EditorOverlaySync,
+    private val redraw: EditorCanvasRedrawGate = EditorCanvasRedrawGate {
+        binding.glSurfaceView.requestRender()
+    }
 ) {
 
     private var stagedCloudKey: String? = null
     private var cloudJob: Job? = null
     private var stagedSkyKey: String? = null
     private var skyJob: Job? = null
+    private var pendingResizeCanvasRect: CanvasRect? = null
 
     /** Renders the current graph, optionally at the 1024px proxy resolution. */
     fun renderCurrentGraph(useProxy: Boolean) {
@@ -57,7 +62,7 @@ internal class EditorRenderCoordinator(
         overlaySyncProvider().sync(graph)
         panel.refresh()
         updateBaseLookPill(graph.baseLook)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
         if (!lutWarm) preloadLutAsync(graph)
     }
 
@@ -81,7 +86,7 @@ internal class EditorRenderCoordinator(
         previewSession.applyGraph(preview, useProxy = false)
         syncCloudLayer(graph)
         syncSkyLayer(graph)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
     }
 
     /** Mirrors a pinch/pan gesture into the renderer and every overlay. */
@@ -89,13 +94,40 @@ internal class EditorRenderCoordinator(
         renderer.canvasTransform =
             CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
         overlaySyncProvider().syncCanvasTransform(transform)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
+    }
+
+    /**
+     * Stages the resized canvas rectangle for the GL-thread geometry snapshot.
+     *
+     * The rectangle and the following transform are committed atomically in
+     * [applyResizeCanvasTransform] so the GL thread can never draw a new rectangle with the
+     * previous transform.
+     */
+    fun applyResizeCanvasRect(canvasRect: CanvasRect) {
+        pendingResizeCanvasRect = canvasRect
+    }
+
+    /**
+     * Commits the staged resize rectangle together with the resize-adapted transform to the
+     * renderer without requesting a redraw; the caller requests one frame after all four overlays
+     * share the same geometry.
+     */
+    fun applyResizeCanvasTransform(transform: CanvasTransform) {
+        val viewportTransform = CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
+        val pendingRect = pendingResizeCanvasRect
+        pendingResizeCanvasRect = null
+        if (pendingRect != null) {
+            renderer.updateCanvasGeometry(pendingRect, viewportTransform)
+        } else {
+            renderer.canvasTransform = viewportTransform
+        }
     }
 
     /** Re-stages the liquify grid after a stroke or a reset. */
     fun publishLiquifyMesh() {
         previewSession.applyLiquifyMesh(liquifySession.mesh)
-        binding.glSurfaceView.requestRender()
+        redraw.request()
     }
 
     /** Shows the `BaseLook` pill only for RAW sources that carry a linear buffer. */
@@ -128,7 +160,7 @@ internal class EditorRenderCoordinator(
         cloudJob = scope.launch {
             val pixels = withContext(Dispatchers.IO) { previewSession.decodeCloudLayer(graph) }
             previewSession.applyCloudLayer(pixels)
-            binding.glSurfaceView.requestRender()
+            redraw.request()
         }
     }
 
@@ -156,7 +188,7 @@ internal class EditorRenderCoordinator(
         skyJob = scope.launch {
             val layer = withContext(Dispatchers.IO) { previewSession.prepareSkyLayer(graph) }
             previewSession.applySkyLayer(layer)
-            binding.glSurfaceView.requestRender()
+            redraw.request()
         }
     }
 
@@ -167,7 +199,7 @@ internal class EditorRenderCoordinator(
         scope.launch {
             val loaded = withContext(Dispatchers.IO) { previewSession.preloadLut(graph) }
             if (loaded && undoController.currentGraph.color.lut?.id == graph.color.lut?.id) {
-                binding.glSurfaceView.requestRender()
+                redraw.request()
             }
         }
     }

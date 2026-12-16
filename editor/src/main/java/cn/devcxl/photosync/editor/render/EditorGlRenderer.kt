@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.render
 
+import kotlin.math.roundToInt
+
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -21,6 +23,21 @@ import cn.devcxl.photosync.editor.domain.SubjectOps
 import cn.devcxl.photosync.editor.domain.ToneShaderParams
 
 /**
+ * Geometry resolved on the GL thread for one consistent preview frame.
+ *
+ * [viewportWidth]/[viewportHeight] are the actual GL surface dimensions; [canvasRect] is the
+ * effective canvas rectangle using those dimensions and the published workspace origin; and
+ * [transform] is the canvas zoom/pan transform for that rectangle. Before/After and every draw
+ * request of the frame use this one snapshot so letterbox, GL viewport and overlays cannot drift.
+ */
+internal data class CanvasFrameGeometry(
+    val viewportWidth: Int,
+    val viewportHeight: Int,
+    val canvasRect: CanvasRect,
+    val transform: CanvasViewportTransform
+)
+
+/**
  * GLES 3.0 renderer for the editor preview canvas.
  *
  * Runs the physical four-pass preview pipeline owned by [PreviewPassPipeline]:
@@ -33,24 +50,73 @@ import cn.devcxl.photosync.editor.domain.ToneShaderParams
  * 4. **Pass D** ([EffectsOutputStage]) composites the subject cut-out, then applies tetrahedral 3D
  *    LUT, post-crop grain, vignette and `1/255` triangular dithering.
  */
-internal class EditorGlRenderer : GLSurfaceView.Renderer {
+internal class EditorGlRenderer(
+    private val applyGlViewport: (width: Int, height: Int) -> Unit = { width, height ->
+        GLES20.glViewport(0, 0, width, height)
+    }
+) : GLSurfaceView.Renderer {
 
     private val pipeline = PreviewPassPipeline()
     private val stateLock = Any()
-
-    private var viewportWidth: Int = 1
-    private var viewportHeight: Int = 1
+    private val geometryLock = Any()
 
     /**
-     * Canvas rectangle in pixels matching the hosting GLSurfaceView.
-     *
-     * The surface receives the final size in [onSurfaceChanged]; [updateCanvasRect] publishes the
-     * workspace rectangle (including its parent/window origin and zero width while hidden) so the
-     * viewport is never derived from full-window metrics or a hardcoded origin.
+     * Actual GL surface size; written on the GL thread only by [onSurfaceChanged] (or reset on a
+     * surface creation). Main-thread rectangle publication never mutates this.
      */
     @Volatile
-    var canvasRect: CanvasRect = CanvasRect(0f, 0f, 1f, 1f)
-        private set
+    private var viewportWidth: Int = 1
+
+    @Volatile
+    private var viewportHeight: Int = 1
+
+    @Volatile
+    private var hasSurface: Boolean = false
+
+    /**
+     * Latest workspace canvas rectangle published from the main thread, including its
+     * parent/window origin and zero width while the canvas is hidden.
+     *
+     * The rectangle is only a request: the GL thread snapshots it in [onSurfaceChanged] /
+     * [onDrawFrame] and applies the actual surface size exactly once, so a main-thread publish can
+     * never race with the GL viewport or surface dimensions.
+     */
+    val canvasRect: CanvasRect
+        get() = requestedGeometry.canvasRect
+
+    @Volatile
+    private var requestedGeometry: RequestedCanvasGeometry = RequestedCanvasGeometry(
+        canvasRect = CanvasRect(0f, 0f, 1f, 1f),
+        transform = CanvasViewportTransform()
+    )
+
+    /** Effective rectangle applied on the GL thread for the latest surface/geometry snapshot. */
+    @Volatile
+    private var glAppliedCanvasRect: CanvasRect = CanvasRect.Empty
+
+    @Volatile
+    private var glAppliedTransform: CanvasViewportTransform = CanvasViewportTransform()
+
+    /** Effective geometry applied on the GL surface, exposed for renderer/surface tests. */
+    internal val appliedCanvasRect: CanvasRect
+        get() = glAppliedCanvasRect
+
+    internal val appliedCanvasTransform: CanvasViewportTransform
+        get() = glAppliedTransform
+
+    internal val currentViewportSize: Pair<Int, Int>
+        get() = viewportWidth to viewportHeight
+
+    /**
+     * Test seam: when set, [onDrawFrame] stops after resolving geometry and invokes this callback
+     * instead of touching GLES20. Production keeps this null.
+     */
+    internal var frameDrawSeam: ((CanvasFrameGeometry) -> Unit)? = null
+
+    private data class RequestedCanvasGeometry(
+        val canvasRect: CanvasRect,
+        val transform: CanvasViewportTransform
+    )
 
     @Volatile
     private var prepassRevision: Int = 0
@@ -82,8 +148,13 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
     @Volatile
     private var skyStats: SkyRelightStats = SkyRelightStats.NEUTRAL
 
-    @Volatile
-    var canvasTransform: CanvasViewportTransform = CanvasViewportTransform()
+    var canvasTransform: CanvasViewportTransform
+        get() = requestedGeometry.transform
+        set(value) {
+            synchronized(geometryLock) {
+                requestedGeometry = requestedGeometry.copy(transform = value)
+            }
+        }
 
     /** FBO draw calls Pass C issued in the most recent frame; `0` when short-circuited. */
     @Volatile
@@ -98,45 +169,93 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         pipeline.init(preferEs3)
         applySourceMetadata(stagedSource)
+        hasSurface = false
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        viewportWidth = width.coerceAtLeast(1)
-        viewportHeight = height.coerceAtLeast(1)
-        val origin = canvasRect
-        canvasRect = CanvasRect(
-            x = origin.x,
-            y = origin.y,
-            width = viewportWidth.toFloat(),
-            height = viewportHeight.toFloat()
-        )
-        // The GLSurfaceView itself is laid out on the canvas rectangle, so the GL viewport is the
-        // surface-local origin; the canvas rectangle's window offset is applied by the view tree.
-        GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
+        val surfaceWidth = width.coerceAtLeast(1)
+        val surfaceHeight = height.coerceAtLeast(1)
+        val sizeChanged = !hasSurface ||
+            viewportWidth != surfaceWidth ||
+            viewportHeight != surfaceHeight
+        viewportWidth = surfaceWidth
+        viewportHeight = surfaceHeight
+        hasSurface = true
+        if (sizeChanged) {
+            // The GLSurfaceView itself is laid out on the canvas rectangle, so the GL viewport is
+            // the surface-local origin; the window offset is applied by the view tree. The
+            // framework already schedules the draw frame after onSurfaceChanged, so the renderer
+            // must not request a second one here.
+            applyGlViewport(surfaceWidth, surfaceHeight)
+        }
+        val requested = requestedGeometry
+        val published = requested.canvasRect
+        glAppliedCanvasRect = effectiveCanvasRect(published, surfaceWidth, surfaceHeight)
+        glAppliedTransform = requested.transform
     }
 
     /**
-     * Publishes the workspace canvas rectangle in pixels.
+     * Publishes the workspace canvas rectangle in pixels from the main thread.
      *
-     * An empty rectangle (single-window drawer state) keeps the viewport untouched and disables
-     * coordinate operations through [canvasRect]'s empty state.
+     * Only the requested geometry snapshot is updated; the GL thread applies the actual surface
+     * dimensions and viewport in [onSurfaceChanged] / [onDrawFrame]. An empty rectangle
+     * (single-window drawer state) is normalized to zero width and makes frames skip drawing until
+     * a visible rectangle is published again.
      */
     fun updateCanvasRect(rect: CanvasRect) {
-        synchronized(stateLock) {
-            if (rect.isEmpty) {
-                canvasRect = CanvasRect(
-                    x = rect.x,
-                    y = rect.y,
-                    width = 0f,
-                    height = rect.height.takeIf { it.isFinite() && it > 0f } ?: 0f
-                )
-            } else {
-                canvasRect = rect
-            }
+        val normalized = normalizePublishedRect(rect)
+        synchronized(geometryLock) {
+            requestedGeometry = requestedGeometry.copy(canvasRect = normalized)
         }
     }
 
+    /**
+     * Atomically publishes a new canvas rectangle and its resize-adapted transform.
+     *
+     * Used by the workspace resize batch so the GL thread never observes a new rectangle paired
+     * with the previous transform.
+     */
+    fun updateCanvasGeometry(canvasRect: CanvasRect, transform: CanvasViewportTransform) {
+        val normalized = normalizePublishedRect(canvasRect)
+        synchronized(geometryLock) {
+            requestedGeometry = RequestedCanvasGeometry(
+                canvasRect = normalized,
+                transform = transform
+            )
+        }
+    }
+
+    /**
+     * Resolves the geometry for the next GL frame, or `null` when no consistent frame may be drawn.
+     *
+     * A frame is only drawable while the canvas is visible and the actual GL surface dimensions
+     * match the published logical rectangle; otherwise the queued redraw is skipped until the
+     * matching [onSurfaceChanged] arrives and requests the single frame.
+     */
+    internal fun resolveFrameGeometry(): CanvasFrameGeometry? {
+        if (!hasSurface) return null
+        val requested = requestedGeometry
+        val published = requested.canvasRect
+        val width = viewportWidth
+        val height = viewportHeight
+        if (!surfaceMatchesCanvas(published, width, height)) return null
+        return CanvasFrameGeometry(
+            viewportWidth = width,
+            viewportHeight = height,
+            canvasRect = effectiveCanvasRect(published, width, height),
+            transform = requested.transform
+        )
+    }
+
     override fun onDrawFrame(gl: GL10?) {
+        val geometry = resolveFrameGeometry() ?: return
+        glAppliedCanvasRect = geometry.canvasRect
+        glAppliedTransform = geometry.transform
+        val seam = frameDrawSeam
+        if (seam != null) {
+            seam(geometry)
+            return
+        }
         if (pipeline.uploadPending(preferEs3)) {
             synchronized(stateLock) {
                 frameState = frameState.copy(warpActive = false)
@@ -166,9 +285,9 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
                 sourceAspect = sourceAspect(),
                 isLinearInput = linearInput,
                 autoBrightGain = autoBrightGain,
-                viewportWidth = viewportWidth,
-                viewportHeight = viewportHeight,
-                canvas = canvasTransform,
+                viewportWidth = geometry.viewportWidth,
+                viewportHeight = geometry.viewportHeight,
+                canvas = geometry.transform,
                 state = state,
                 compareOriginal = compareOriginal,
                 graphRevision = prepassRevision,
@@ -182,6 +301,41 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
             )
         )
         lastPassCDrawCalls = pipeline.lastPassCDrawCalls
+    }
+
+    private fun normalizePublishedRect(rect: CanvasRect): CanvasRect =
+        if (rect.isEmpty) {
+            CanvasRect(
+                x = rect.x.takeIf { it.isFinite() } ?: 0f,
+                y = rect.y.takeIf { it.isFinite() } ?: 0f,
+                width = 0f,
+                height = rect.height.takeIf { it.isFinite() && it > 0f } ?: 0f
+            )
+        } else {
+            rect
+        }
+
+    private fun surfaceMatchesCanvas(rect: CanvasRect, width: Int, height: Int): Boolean {
+        if (rect.isEmpty) return false
+        return rect.width.roundToInt().coerceAtLeast(1) == width &&
+            rect.height.roundToInt().coerceAtLeast(1) == height
+    }
+
+    private fun effectiveCanvasRect(rect: CanvasRect, width: Int, height: Int): CanvasRect {
+        if (rect.isEmpty) {
+            return CanvasRect(
+                x = rect.x,
+                y = rect.y,
+                width = 0f,
+                height = height.toFloat()
+            )
+        }
+        return CanvasRect(
+            x = rect.x,
+            y = rect.y,
+            width = width.toFloat(),
+            height = height.toFloat()
+        )
     }
 
     /** Stages [source] for upload on the GL thread and adopts its dimensions and gain metadata. */
