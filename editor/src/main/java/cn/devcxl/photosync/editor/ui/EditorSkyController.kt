@@ -5,7 +5,6 @@ import java.io.InputStream
 
 import android.content.Context
 
-import androidx.appcompat.app.AlertDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -149,16 +148,14 @@ internal class EditorSkyController(
         customAssets = customStore.list()
     }
 
-    /** Asks for confirmation and deletes the imported sky [sha256]. */
+    /**
+     * Deletes the imported sky [sha256] after the drawer's inline confirmation.
+     *
+     * The panel owns the secondary confirmation row; this controller never opens a modal dialog,
+     * keeping deletion non-modal and editable under the shared edit lock.
+     */
     fun requestDeleteCustom(sha256: String) {
-        AlertDialog.Builder(context)
-            .setTitle(R.string.editor_sky_delete_title)
-            .setMessage(R.string.editor_sky_delete_message)
-            .setNegativeButton(R.string.editor_sky_cancel, null)
-            .setPositiveButton(R.string.editor_sky_delete_confirm) { _, _ ->
-                deleteCustom(sha256)
-            }
-            .show()
+        deleteCustom(sha256)
     }
 
     /** Imports a user-selected JPEG and selects it on success. */
@@ -261,7 +258,8 @@ internal class EditorSkyController(
     /**
      * Deletes the imported sky [sha256] and resets the graph when it was the selected asset.
      *
-     * Exposed to the module's tests; user-initiated deletion goes through [requestDeleteCustom].
+     * Exposed to the module's tests; user-initiated deletion goes through the inline-confirmed
+     * [requestDeleteCustom] path.
      */
     internal fun deleteCustom(sha256: String) {
         val deleted = customStore.delete(sha256)

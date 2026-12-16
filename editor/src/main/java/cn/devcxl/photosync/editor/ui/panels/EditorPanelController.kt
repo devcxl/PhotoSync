@@ -26,8 +26,9 @@ import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
-import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
+import cn.devcxl.photosync.editor.ui.widgets.PresetActionState
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
 
 /**
@@ -215,7 +216,8 @@ internal class EditorPanelController(
             }
             override fun skyCustomAssets(): List<SkyCustomAsset> = host.skyCustomAssets()
             override fun skyHasSky(): Boolean = host.skyHasSky()
-        }
+        },
+        isEditLocked = { editLock.isLocked }
     )
     private val subjectPanels = SubjectPanelBinder(
         binding = binding,
@@ -413,6 +415,7 @@ internal class EditorPanelController(
         val key = EditorPanelKey(currentGroup, currentTool)
         val previous = subSelections.get(key)
         val rawIso = rawDenoisePanels.captureSubSelection()
+        val presetState = presetPanels.captureSubSelection()
         subSelections.put(
             key,
             EditorPanelSubSelection(
@@ -424,10 +427,10 @@ internal class EditorPanelController(
                 inpaintQualityMode = binding.inpaintPanelView.qualityMode.name,
                 rawIsoManual = rawIso.manual,
                 rawIsoExpanded = rawIso.expanded,
-                presetActionRow = presetPanels.currentSelectedKey() ?: previous.presetActionRow,
-                presetConfirmState = previous.presetConfirmState,
+                presetActionRow = presetState.actionPresetId,
+                presetConfirmState = presetState.confirmDeletePresetId,
                 skySelection = skyPanels.currentSelectionSignature(),
-                skyConfirmState = previous.skyConfirmState,
+                skyConfirmState = skyPanels.currentDeleteConfirmation(),
                 cloudMode = binding.cloudPanelView.lastRenderedMode?.name ?: previous.cloudMode
             )
         )
@@ -462,6 +465,13 @@ internal class EditorPanelController(
                 )
             )
         }
+        presetPanels.restoreSubSelection(
+            PresetActionState(
+                actionPresetId = state.presetActionRow,
+                confirmDeletePresetId = state.presetConfirmState
+            )
+        )
+        skyPanels.restoreDeleteConfirmation(state.skyConfirmState)
     }
 
     private fun notifyModifiedStates(graph: EditGraph) {

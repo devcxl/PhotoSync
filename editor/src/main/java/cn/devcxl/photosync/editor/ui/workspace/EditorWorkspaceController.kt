@@ -14,7 +14,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
 
 import androidx.core.content.ContextCompat
@@ -911,10 +910,8 @@ class EditorWorkspaceController(
     }
 
     private fun isLockableControl(view: View): Boolean {
-        // Spinner is itself a ViewGroup; check concrete interactive controls before the container
-        // early-return so the RAW ISO selector is disabled instead of only its children.
         when (view) {
-            is Spinner, is DialSeekBar, is SeekBar, is CompoundButton, is EditText,
+            is DialSeekBar, is SeekBar, is CompoundButton, is EditText,
             is CurveCanvasView -> return true
         }
         if (view is ViewGroup) return false

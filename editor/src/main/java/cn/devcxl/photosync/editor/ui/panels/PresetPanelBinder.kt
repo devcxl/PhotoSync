@@ -5,9 +5,7 @@ import java.util.UUID
 
 import android.content.Context
 import android.view.View
-import android.widget.PopupMenu
 
-import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -25,9 +23,9 @@ import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.PresetGraphMerger
-import cn.devcxl.photosync.editor.ui.AndroidEditorModalPresenter
 import cn.devcxl.photosync.editor.ui.EditorFeedback
 import cn.devcxl.photosync.editor.ui.NoOpEditorFeedback
+import cn.devcxl.photosync.editor.ui.widgets.PresetActionState
 import cn.devcxl.photosync.editor.ui.widgets.PresetPanelView
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
@@ -39,6 +37,9 @@ import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
  * Applying a preset is a real undo step under [EditParameterKey.PRESET], so one `撤销` returns to the
  * previous grade instead of a half-applied mixture of both. Tapping `无预设` clears the whole graph —
  * grade, portrait and frame geometry — back to the imported original.
+ *
+ * Long-press actions and delete confirmation stay inline in the drawer; only save/rename still open
+ * the approved naming modal through [EditorModalRequester] (never a direct dialog bypass).
  */
 internal class PresetPanelBinder(
     private val context: Context,
@@ -79,7 +80,10 @@ internal class PresetPanelBinder(
         onSaveCurrent = ::saveCurrentGraphAsPreset,
         onNoPreset = ::clearPresetAxes,
         onPresetSelected = ::applyPreset,
-        onPresetLongPressed = ::showPresetMenu
+        onPresetLongPressed = ::canOpenPresetActions,
+        onPresetLiveToggled = ::toggleLivePreset,
+        onPresetRenameRequested = ::requestRename,
+        onPresetDeleteConfirmed = ::confirmPresetDelete
     )
 
     init {
@@ -100,6 +104,14 @@ internal class PresetPanelBinder(
 
     /** Key of the selected preset chip for session memory. */
     fun currentSelectedKey(): String? = panel.selectedKey
+
+    /** Captures the open inline action row and delete confirmation for session memory. */
+    fun captureSubSelection(): PresetActionState = panel.actionState()
+
+    /** Restores the inline action row and delete confirmation from session memory. */
+    fun restoreSubSelection(state: PresetActionState) {
+        panel.restoreActionState(state)
+    }
 
     private fun observePresetLibrary() {
         val currentStore = store
@@ -127,6 +139,8 @@ internal class PresetPanelBinder(
             }
         }
     }
+
+    private fun canOpenPresetActions(): Boolean = !isEditLocked()
 
     private fun clearPresetAxes() {
         if (isEditLocked()) return
@@ -194,44 +208,11 @@ internal class PresetPanelBinder(
         }
     }
 
-    private fun showPresetMenu(preset: UserPresetRecord, anchor: View) {
-        if (isEditLocked()) return
-        val menu = PopupMenu(context, anchor)
-        val isLive = store?.getLiveTetherPresetId() == preset.id
-        val toggleLabel = if (isLive) {
-            R.string.editor_preset_menu_clear_live
-        } else {
-            R.string.editor_preset_menu_set_live
-        }
-        menu.menu.add(0, MENU_TOGGLE_LIVE, 0, toggleLabel)
-        if (!preset.isBuiltin) {
-            menu.menu.add(0, MENU_RENAME, 1, R.string.editor_preset_menu_rename)
-            menu.menu.add(0, MENU_DELETE, 2, R.string.editor_preset_menu_delete)
-        }
-        menu.setOnMenuItemClickListener { item ->
-            onPresetMenuItem(item.itemId, preset, isLive, anchor)
-        }
-        menu.show()
-    }
-
-    private fun onPresetMenuItem(
-        itemId: Int,
-        preset: UserPresetRecord,
-        isLive: Boolean,
-        anchor: View
-    ): Boolean {
-        when (itemId) {
-            MENU_TOGGLE_LIVE -> toggleLivePreset(preset.id, isLive)
-            MENU_RENAME -> showRenamePrompt(preset, anchor)
-            MENU_DELETE -> confirmDelete(preset)
-            else -> Unit
-        }
-        return true
-    }
-
-    private fun toggleLivePreset(presetId: String, isLive: Boolean) {
-        val currentStore = store ?: return
-        val next = if (isLive) null else presetId
+    private fun toggleLivePreset(preset: UserPresetRecord): Boolean {
+        if (isEditLocked()) return false
+        val currentStore = store ?: return false
+        val isLive = currentStore.getLiveTetherPresetId() == preset.id
+        val next = if (isLive) null else preset.id
         currentStore.setLiveTetherPresetId(next)
         host.onLiveTetherPresetChanged(next)
         val messageRes = if (next == null) {
@@ -240,9 +221,11 @@ internal class PresetPanelBinder(
             R.string.editor_preset_live_on
         }
         feedback.show(messageRes)
+        return true
     }
 
-    private fun showRenamePrompt(preset: UserPresetRecord, trigger: View?) {
+    private fun requestRename(preset: UserPresetRecord, trigger: View): Boolean {
+        if (isEditLocked()) return false
         showNamePrompt(
             titleRes = R.string.editor_preset_rename_title,
             initial = preset.name,
@@ -250,6 +233,7 @@ internal class PresetPanelBinder(
         ) { name ->
             renamePreset(preset.id, name)
         }
+        return true
     }
 
     private fun renamePreset(presetId: String, name: String) {
@@ -265,16 +249,14 @@ internal class PresetPanelBinder(
         }
     }
 
-    private fun confirmDelete(preset: UserPresetRecord) {
-        AlertDialog.Builder(context)
-            .setTitle(context.getString(R.string.editor_preset_delete_title, preset.name))
-            .setPositiveButton(R.string.editor_preset_delete_confirm) { _, _ -> deletePreset(preset.id) }
-            .setNegativeButton(R.string.editor_hint_cancel, null)
-            .show()
+    private fun confirmPresetDelete(preset: UserPresetRecord): Boolean {
+        if (isEditLocked()) return false
+        val currentStore = store ?: return false
+        deletePreset(currentStore, preset.id)
+        return true
     }
 
-    private fun deletePreset(presetId: String) {
-        val currentStore = store ?: return
+    private fun deletePreset(currentStore: EditStore, presetId: String) {
         owner.lifecycleScope.launch {
             try {
                 currentStore.deletePreset(presetId)
@@ -303,12 +285,6 @@ internal class PresetPanelBinder(
             requester.request(request)
             return
         }
-        AndroidEditorModalPresenter(context).show(request) {}
-    }
-
-    private companion object {
-        const val MENU_TOGGLE_LIVE = 1
-        const val MENU_RENAME = 2
-        const val MENU_DELETE = 3
+        Timber.w("Preset naming modal skipped: no modal arbiter requester installed")
     }
 }

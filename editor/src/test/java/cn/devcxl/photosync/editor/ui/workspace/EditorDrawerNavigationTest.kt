@@ -476,7 +476,8 @@ class EditorDrawerNavigationTest {
         binding.rawDenoisePanel.rawDenoiseIsoManualChip.performClick()
         panel.refresh()
         layout(800f, 360f)
-        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSpinner.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
 
         controller.selectTool(EditorTool.AI_SUBJECT)
         layout(800f, 360f)
@@ -487,7 +488,8 @@ class EditorDrawerNavigationTest {
         controller.selectTool(EditorTool.AI_RAW_DENOISE)
         layout(800f, 360f)
         ShadowLooper.idleMainLooper()
-        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSpinner.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
         val rawStateAfter = panel.subSelections.get(
             EditorPanelKey(EditorGroup.AI, EditorTool.AI_RAW_DENOISE)
         )
@@ -855,7 +857,8 @@ class EditorDrawerNavigationTest {
         val presetState = panel.subSelections.get(
             EditorPanelKey(EditorGroup.PRESET, EditorTool.PRESET)
         )
-        assertEquals(presetKeyBefore, presetState.presetActionRow)
+        assertEquals(null, presetState.presetActionRow)
+        assertEquals(null, presetState.presetConfirmState)
 
         controller.selectCategory(EditorGroup.AI)
         controller.selectTool(EditorTool.AI_SKY)

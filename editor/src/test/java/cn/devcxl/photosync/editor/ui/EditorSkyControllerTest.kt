@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -21,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -105,11 +107,12 @@ class EditorSkyControllerTest {
     }
 
     @Test
-    fun shouldReportDeleteFailureThroughFeedbackWithoutToast_whenAssetDoesNotExist() {
+    fun shouldReportDeleteFailureThroughFeedbackWithoutDialogOrToast_whenAssetDoesNotExist() {
         val controller = controller(undo = EditorUndoController(), segmenter = FixedSkySegmenter(maskOf(0.0f)))
 
-        controller.deleteCustom("not-a-sha")
+        controller.requestDeleteCustom("not-a-sha")
 
+        assertNull("sky deletion confirmation moved inline; no dialog may open", ShadowDialog.getLatestDialog())
         assertEquals(
             listOf(application.getString(R.string.editor_sky_import_failed)),
             feedback.messages
@@ -118,7 +121,7 @@ class EditorSkyControllerTest {
     }
 
     @Test
-    fun shouldDeleteTheImportedAssetAndClearTheGraph_whenDeletingACustomSky() {
+    fun shouldDeleteTheImportedAssetAndClearTheGraphInline_whenDeletingACustomSky() {
         val store = SkyCustomAssetStore(temporaryFolder.root)
         val asset = checkNotNull(store.importJpeg(jpegOf(64, 64), 64, 64))
         val undo = EditorUndoController(
@@ -132,8 +135,9 @@ class EditorSkyControllerTest {
         )
         val controller = controller(undo = undo, segmenter = FixedSkySegmenter(maskOf(0.0f)))
 
-        controller.deleteCustom(asset.sha256)
+        controller.requestDeleteCustom(asset.sha256)
 
+        assertNull("inline sky deletion must not open an AlertDialog", ShadowDialog.getLatestDialog())
         assertFalse(store.contains(asset.sha256))
         assertEquals(SkyOps(), undo.currentGraph.sky)
     }

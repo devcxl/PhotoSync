@@ -39,6 +39,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowListPopupWindow
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
@@ -341,7 +342,7 @@ class EditorExportInteractionTest {
     }
 
     @Test
-    fun shouldLockRawDenoiseIsoSpinnerWhileExportingAndRestoreSelectionAfterUnlock() {
+    fun shouldLockRawDenoiseIsoInlineSelectorWhileExportingAndRestoreSelectionAfterUnlock() {
         prepare()
         panelHost.cloudAvailable = true
         controller.setDrawerExpanded(true)
@@ -362,55 +363,93 @@ class EditorExportInteractionTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.setContentView(binding.root)
         ShadowLooper.idleMainLooper()
-        val spinner = binding.rawDenoisePanel.rawDenoiseIsoSpinner
-        assertEquals(View.VISIBLE, spinner.visibility)
-        assertTrue(spinner.isEnabled)
+        val rawPanel = binding.rawDenoisePanel
+        val selector = rawPanel.rawDenoiseIsoSelectorRow
+        val optionScroll = rawPanel.rawDenoiseIsoOptionScroll
+        val optionRow = rawPanel.rawDenoiseIsoOptionRow
+        assertEquals(View.VISIBLE, selector.visibility)
+        assertEquals(View.VISIBLE, optionScroll.visibility)
+        assertTrue(selector.isEnabled)
+        val context = binding.root.context
         val graphBefore = undo.currentGraph
-        val lockedSelection = spinner.selectedItemPosition
-        val targetIndex = 6
-        assertTrue(targetIndex < spinner.adapter.count)
+        val currentChip = findChipWithText(
+            optionRow,
+            context.getString(R.string.editor_raw_denoise_iso_value, 1600)
+        )
+        val targetChip = findChipWithText(
+            optionRow,
+            context.getString(R.string.editor_raw_denoise_iso_value, 3200)
+        )
+        val current = requireNotNull(currentChip) { "ISO 1600 option must exist" }
+        val target = requireNotNull(targetChip) { "ISO 3200 option must exist" }
+        assertTrue("current ISO must be highlighted", current.isSelected)
+        assertTrue(current.isEnabled)
+        assertTrue(target.isEnabled)
+        assertTrue(selector.text.toString().contains("1600"))
 
         controller.setExporting(true)
 
-        assertFalse("RAW ISO spinner itself must be disabled while exporting", spinner.isEnabled)
+        assertFalse("RAW ISO expandable row must be disabled while exporting", selector.isEnabled)
+        for (index in 0 until optionRow.childCount) {
+            assertFalse(
+                "RAW ISO inline option must be disabled while exporting",
+                optionRow.getChildAt(index).isEnabled
+            )
+        }
+        assertFalse(current.isEnabled)
+        assertFalse(target.isEnabled)
         dispatchTouchAt(
-            spinner,
+            target,
             MotionEvent.ACTION_DOWN,
-            spinner.width / 2f,
-            spinner.height / 2f
+            target.width / 2f,
+            target.height / 2f
         )
         dispatchTouchAt(
-            spinner,
+            target,
             MotionEvent.ACTION_UP,
-            spinner.width / 2f,
-            spinner.height / 2f
+            target.width / 2f,
+            target.height / 2f
         )
         ShadowLooper.idleMainLooper()
         assertNull(
-            "disabled RAW ISO spinner must not expand its popup",
+            "inline RAW ISO row must not open a popup",
             ShadowListPopupWindow.getLatestListPopupWindow()
         )
-        assertEquals(lockedSelection, spinner.selectedItemPosition)
+        assertNull(
+            "inline RAW ISO row must not open a dialog",
+            ShadowDialog.getLatestDialog()
+        )
         assertEquals(graphBefore, undo.currentGraph)
+        assertTrue(current.isSelected)
+        assertFalse(target.isSelected)
+        assertTrue(selector.text.toString().contains("1600"))
 
-        spinner.setSelection(targetIndex)
+        target.performClick()
         ShadowLooper.idleMainLooper()
         assertEquals(
-            "locked spinner selection must not mutate EditGraph",
+            "locked inline ISO click must not mutate EditGraph",
             graphBefore,
             undo.currentGraph
         )
-        assertEquals(
-            "locked spinner UI must resync to the unchanged graph value",
-            lockedSelection,
-            spinner.selectedItemPosition
+        assertTrue("locked click must resync to the unchanged graph value", current.isSelected)
+        assertFalse(target.isSelected)
+        assertTrue(selector.text.toString().contains("1600"))
+
+        panel.refresh()
+        layout(800f, 360f)
+        assertFalse(
+            "refresh while locked must keep the inline RAW ISO selector disabled",
+            selector.isEnabled
         )
+        assertFalse(target.isEnabled)
+        assertTrue(current.isSelected)
 
         controller.setExporting(false)
 
-        assertTrue("RAW ISO spinner must recover after unlock", spinner.isEnabled)
+        assertTrue("RAW ISO expandable row must recover after unlock", selector.isEnabled)
+        assertTrue("RAW ISO inline option must recover after unlock", target.isEnabled)
         assertEquals(graphBefore, undo.currentGraph)
-        spinner.setSelection(targetIndex)
+        target.performClick()
         ShadowLooper.idleMainLooper()
         assertEquals(
             "selection is committed to EditGraph again after unlock",

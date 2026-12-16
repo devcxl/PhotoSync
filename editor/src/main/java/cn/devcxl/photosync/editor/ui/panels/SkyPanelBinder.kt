@@ -11,12 +11,13 @@ import cn.devcxl.photosync.editor.ui.widgets.SkyPanelView
  * Binds the `SkyPanelView` include to the sky controller.
  *
  * The binder owns no policy: it forwards asset choices and slider values, and asks the host for the
- * imported library and the `< 3 %` state on every refresh. Keeping it here lets
- * [EditorPanelController] stay a visibility switch and keeps the sky wiring out of the activity.
+ * imported library and the `< 3 %` state on every refresh. Deletion is confirmed inline in the
+ * drawer; this binder only forwards the confirmed request when editing is not locked.
  */
 internal class SkyPanelBinder(
     private val binding: ActivityEditorBinding,
-    private val host: Host
+    private val host: Host,
+    private val isEditLocked: () -> Boolean = { false }
 ) {
 
     /** Callbacks the activity implements for the sky tool. */
@@ -33,7 +34,7 @@ internal class SkyPanelBinder(
         /** Opens the SAF picker for a sky photograph. */
         fun onSkyImportRequested()
 
-        /** A long press asked to delete the imported sky [sha256]. */
+        /** The user confirmed deleting the imported sky [sha256]. */
         fun onSkyDeleteRequested(sha256: String)
 
         /** Imported skies shown by the picker row. */
@@ -51,7 +52,11 @@ internal class SkyPanelBinder(
             override fun onSkyAdjusted(sky: SkyOps) = host.onSkyAdjusted(sky)
             override fun onSkyAdjustmentStopped() = host.onSkyAdjustmentStopped()
             override fun onImportRequested() = host.onSkyImportRequested()
-            override fun onCustomDeleteRequested(sha256: String) = host.onSkyDeleteRequested(sha256)
+            override fun onCustomDeleteConfirmed(sha256: String): Boolean {
+                if (isEditLocked()) return false
+                host.onSkyDeleteRequested(sha256)
+                return true
+            }
         }
     }
 
@@ -67,4 +72,12 @@ internal class SkyPanelBinder(
 
     /** Current selected sky signature for session memory. */
     fun currentSelectionSignature(): String = panel.selectionSignature()
+
+    /** SHA-256 awaiting inline delete confirmation for session memory. */
+    fun currentDeleteConfirmation(): String? = panel.currentDeleteConfirmation()
+
+    /** Restores an open inline delete confirmation from session memory. */
+    fun restoreDeleteConfirmation(sha256: String?) {
+        panel.restoreDeleteConfirmation(sha256)
+    }
 }
