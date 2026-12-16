@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui.workspace
 import java.io.File
 import java.io.InputStream
 
+import android.graphics.drawable.ColorDrawable
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -15,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -32,6 +34,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
@@ -48,7 +51,10 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelKey
+import cn.devcxl.photosync.editor.ui.panels.EditorReadoutFormatter
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
+import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
+import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
 
 /**
@@ -99,9 +105,49 @@ class EditorDrawerNavigationTest {
         panelHost.onModifiedStates = { states ->
             controller.updateCategoryModifiedStates(states)
         }
+        panelHost.onSkySelectedHandler = { sky ->
+            undo.onParameterDrag(undo.currentGraph.copy(sky = sky), EditParameterKey.AI_SKY)
+            undo.onParameterRelease()
+            panel.refresh()
+        }
+        installFakeCloudListener()
         controller.bind()
         panel.selectGroup(EditorGroup.TONE)
         layout(800f, 360f)
+    }
+
+    private fun installFakeCloudListener() {
+        var state = CloudPanelState(
+            mode = CloudEditMode.WHOLE_IMAGE,
+            prompt = "",
+            hasLayer = false,
+            opacity = 100,
+            featherPx = 16,
+            supportsMask = false,
+            softMaskWarning = false
+        )
+        binding.cloudPanelView.bindListener(object : CloudPanelListener {
+            override fun onCloudModeSelected(mode: CloudEditMode) {
+                state = state.copy(mode = mode)
+                binding.cloudPanelView.renderCloudPanel(state)
+            }
+
+            override fun onCloudPromptChanged(text: String) {
+                state = state.copy(prompt = text)
+            }
+
+            override fun onCloudGenerateClicked() = Unit
+
+            override fun onCloudOpacityChanged(opacity: Int) = Unit
+
+            override fun onCloudOpacityCommitted(opacity: Int) = Unit
+
+            override fun onCloudFeatherChanged(featherPx: Int) {
+                state = state.copy(featherPx = featherPx)
+            }
+
+            override fun onCloudRemoveLayerClicked() = Unit
+        })
     }
 
     @Test
@@ -448,7 +494,137 @@ class EditorDrawerNavigationTest {
 
         assertHslCurveAndSplitRememberSubSelections()
         assertLiquifyAndInpaintRememberSubSelections()
-        assertPresetSkyAndCloudHoldersExist()
+        assertPresetSkyAndCloudStateRestores()
+    }
+
+    @Test
+    fun shouldApplyPendingScrollOnlyAfterNewLayoutAndRecordActualScrollY() {
+        panelHost.cloudAvailable = true
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        layout(800f, 360f)
+        val maxScroll = binding.drawerContent.height - binding.drawerScroll.height
+        assertTrue("AI subject must be scrollable", maxScroll > 60)
+        val target = 60
+        binding.drawerScroll.scrollTo(0, target)
+        ShadowLooper.idleMainLooper()
+        assertEquals(target, binding.drawerScroll.scrollY)
+
+        controller.selectCategory(EditorGroup.TONE)
+        assertEquals(target, controller.rememberedScrollY(EditorGroup.AI, EditorTool.AI_SUBJECT))
+        // Early post runs while the old AI content is still measured; the pending top restore for
+        // TONE must survive until TONE has actually been laid out.
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, controller.pendingScrollTarget)
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, binding.drawerScroll.scrollY)
+        assertEquals(null, controller.pendingScrollTarget)
+
+        controller.selectCategory(EditorGroup.AI)
+        assertEquals(target, controller.pendingScrollTarget)
+        ShadowLooper.idleMainLooper()
+        assertEquals(
+            "pending target must not be cleared by a post before the new layout",
+            target,
+            controller.pendingScrollTarget
+        )
+        assertEquals(0, binding.drawerScroll.scrollY)
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+        assertEquals(null, controller.pendingScrollTarget)
+        assertEquals(target, binding.drawerScroll.scrollY)
+
+        // Resize while a restore is pending must not truncate against the old content height.
+        controller.selectCategory(EditorGroup.TONE)
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+        controller.selectCategory(EditorGroup.AI)
+        assertEquals(target, controller.pendingScrollTarget)
+        controller.updateWindowMetrics(900f, 340f)
+        ShadowLooper.idleMainLooper()
+        assertEquals(target, controller.pendingScrollTarget)
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+        assertEquals(target, binding.drawerScroll.scrollY)
+    }
+
+    @Test
+    fun shouldSaveActualScrollYInsteadOfPendingTarget_whenSelectionChangesBeforeLayout() {
+        panelHost.cloudAvailable = true
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        layout(800f, 360f)
+        val target = 40
+        binding.drawerScroll.scrollTo(0, target)
+        ShadowLooper.idleMainLooper()
+        assertEquals(target, binding.drawerScroll.scrollY)
+
+        controller.selectCategory(EditorGroup.TONE)
+        layout(800f, 360f)
+        assertEquals(target, controller.rememberedScrollY(EditorGroup.AI, EditorTool.AI_SUBJECT))
+
+        controller.selectCategory(EditorGroup.AI)
+        assertEquals(target, controller.pendingScrollTarget)
+        // Actual scrollY is still 0 on the old short content; changing selection before layout
+        // must save the actual value, not the pending target.
+        controller.selectCategory(EditorGroup.TONE)
+        assertEquals(0, controller.rememberedScrollY(EditorGroup.AI, EditorTool.AI_SUBJECT))
+    }
+
+    @Test
+    fun shouldScrollSelectedSubToolChipOnlyAfterLayoutWhenPostArrivesEarly() {
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.COLOR)
+        controller.selectTool(EditorTool.LUT)
+        assertTrue(panel.isSubToolChipScrollPending)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            "early post must not drop the pending chip scroll",
+            panel.isSubToolChipScrollPending
+        )
+        assertTrue(binding.subToolChipContainer.getChildAt(0).width == 0)
+
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+        assertFalse(panel.isSubToolChipScrollPending)
+        val scroll = binding.subToolChipScroll
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
+        val lutChip = findByText(binding.subToolChipContainer, R.string.editor_tool_lut)
+        assertNotNull(lutChip)
+        assertTrue(scroll.scrollX > 0)
+        assertTrue(lutChip!!.left >= scroll.scrollX)
+        assertTrue(lutChip.right <= scroll.scrollX + viewport)
+    }
+
+    @Test
+    fun shouldScrollSelectedAspectChipOnlyAfterLayoutWhenPostArrivesEarly() {
+        panelHost.previewAspectValue = 3f / 2f
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        panel.applyAspectPreset(EditorReadoutFormatter.presets.last())
+        assertTrue(panel.isAspectChipScrollPending)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            "early post must not drop the pending aspect chip scroll",
+            panel.isAspectChipScrollPending
+        )
+
+        // Use a narrower drawer width in this pending test so the last aspect chip must scroll.
+        relayoutDrawer(drawerWidthOverrideDp = 180f)
+        ShadowLooper.idleMainLooper()
+        assertFalse(panel.isAspectChipScrollPending)
+        assertEquals(View.VISIBLE, binding.aspectChipScroll.visibility)
+        val scroll = binding.aspectChipScroll
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
+        val selectedChip = findByText(
+            binding.aspectChipContainer,
+            R.string.editor_aspect_sixteen_nine
+        )
+        assertNotNull(selectedChip)
+        assertTrue(scroll.scrollX > 0)
+        assertTrue(selectedChip!!.left >= scroll.scrollX)
+        assertTrue(selectedChip.right <= scroll.scrollX + viewport)
     }
 
     @Test
@@ -541,10 +717,12 @@ class EditorDrawerNavigationTest {
         controller.selectTool(EditorTool.CURVE)
         layout(800f, 360f)
         assertEquals(CurveChannel.G, curve.selectedChannel)
+        assertSelectedChip(findByText(curve, R.string.editor_curve_channel_g)!!)
 
         controller.selectTool(EditorTool.SPLIT_TONING)
         layout(800f, 360f)
         assertEquals(1, split.selectedZoneIndex)
+        assertSelectedChip(findByText(split, R.string.editor_split_shadows)!!)
     }
 
     private fun assertLiquifyAndInpaintRememberSubSelections() {
@@ -560,6 +738,10 @@ class EditorDrawerNavigationTest {
         layout(800f, 360f)
         controller.selectTool(EditorTool.LIQUIFY)
         layout(800f, 360f)
+        assertEquals(LiquifyBrushMode.RESTORE, panel.currentLiquifySettings.mode)
+        assertSelectedChip(
+            findByText(binding.liquifyPanel, R.string.editor_liquify_mode_restore)!!
+        )
         val state = panel.subSelections.get(EditorPanelKey(EditorGroup.GEOMETRY, EditorTool.LIQUIFY))
         assertEquals(LiquifyBrushMode.RESTORE.name, state.liquifyMode)
 
@@ -582,29 +764,57 @@ class EditorDrawerNavigationTest {
         assertEquals(InpaintQualityMode.FAST.name, eraseState.inpaintQualityMode)
     }
 
-    private fun assertPresetSkyAndCloudHoldersExist() {
+    private fun assertPresetSkyAndCloudStateRestores() {
         controller.selectCategory(EditorGroup.PRESET)
         layout(800f, 360f)
-        controller.selectTool(EditorTool.PRESET)
+        val presetKeyBefore = panel.currentPresetSelectedKey()
+        assertNotNull(presetKeyBefore)
+        controller.selectCategory(EditorGroup.AI)
         layout(800f, 360f)
-        controller.selectTool(EditorTool.PRESET)
-        val presetState = panel.subSelections.get(EditorPanelKey(EditorGroup.PRESET, EditorTool.PRESET))
-        assertNotNull(presetState)
+        controller.selectCategory(EditorGroup.PRESET)
+        layout(800f, 360f)
+        assertEquals(presetKeyBefore, panel.currentPresetSelectedKey())
+        val presetState = panel.subSelections.get(
+            EditorPanelKey(EditorGroup.PRESET, EditorTool.PRESET)
+        )
+        assertEquals(presetKeyBefore, presetState.presetActionRow)
 
         controller.selectCategory(EditorGroup.AI)
         controller.selectTool(EditorTool.AI_SKY)
         layout(800f, 360f)
+        val skyChip = findByText(binding.skyPanel.root, R.string.editor_sky_clear_blue)
+        assertNotNull(skyChip)
+        skyChip!!.performClick()
+        val selectedSky = findByText(binding.skyPanel.root, R.string.editor_sky_clear_blue)
+        assertNotNull(selectedSky)
+        assertSelectedChip(selectedSky!!)
+
         controller.selectTool(EditorTool.AI_SUBJECT)
         layout(800f, 360f)
+        controller.selectTool(EditorTool.AI_SKY)
+        layout(800f, 360f)
+        val restoredSky = findByText(binding.skyPanel.root, R.string.editor_sky_clear_blue)
+        assertNotNull(restoredSky)
+        assertSelectedChip(restoredSky!!)
         val skyState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_SKY))
-        assertTrue(skyState.skySelection != null)
+        assertTrue(skyState.skySelection!!.startsWith("procedural|"))
 
         controller.selectTool(EditorTool.AI_CLOUD)
         layout(800f, 360f)
+        val paintedChip = findByText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)
+        assertNotNull(paintedChip)
+        paintedChip!!.performClick()
+        assertSelectedChip(findByText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)!!)
+
         controller.selectTool(EditorTool.AI_SUBJECT)
         layout(800f, 360f)
+        controller.selectTool(EditorTool.AI_CLOUD)
+        layout(800f, 360f)
+        val restoredCloud = findByText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)
+        assertNotNull(restoredCloud)
+        assertSelectedChip(restoredCloud!!)
         val cloudState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_CLOUD))
-        assertNotNull(cloudState)
+        assertEquals(CloudEditMode.PAINTED_MASK.name, cloudState.cloudMode)
     }
 
     private fun assertExpectedControlsVisible(group: EditorGroup, tool: EditorTool) {
@@ -671,6 +881,16 @@ class EditorDrawerNavigationTest {
     private fun assertVisible(view: View) {
         assertEquals("${view.id} should be visible", View.VISIBLE, view.visibility)
         assertTrue("${view.id} should have size", view.width > 0 && view.height > 0)
+    }
+
+    private fun assertSelectedChip(chip: TextView) {
+        val drawable = chip.background as? ColorDrawable
+        assertNotNull("chip '${chip.text}' must have a colour background", drawable)
+        assertEquals(
+            "chip '${chip.text}' should use the selected accent background",
+            ContextCompat.getColor(binding.root.context, R.color.editor_accent_blue),
+            drawable!!.color
+        )
     }
 
     private fun assertNoHorizontalOrVerticalOverflow(root: View) {
@@ -795,7 +1015,15 @@ class EditorDrawerNavigationTest {
 
     private fun layout(windowWidthDp: Float, windowHeightDp: Float) {
         controller.updateWindowMetrics(windowWidthDp, windowHeightDp)
-        val drawerWidthDp = controller.currentLayout?.drawerWidth ?: 0f
+        // Run posted work before the manual layout pass to mirror a post arriving before the next
+        // Choreographer frame; layout listeners must still apply pending work afterwards.
+        ShadowLooper.idleMainLooper()
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+    }
+
+    private fun relayoutDrawer(drawerWidthOverrideDp: Float? = null) {
+        val drawerWidthDp = drawerWidthOverrideDp ?: controller.currentLayout?.drawerWidth ?: 0f
         val drawerHeightDp = controller.currentLayout?.drawerRect?.height ?: 0f
         if (drawerWidthDp > 0f && drawerHeightDp > 0f) {
             val widthPx = Math.round(drawerWidthDp * density)
@@ -817,7 +1045,6 @@ class EditorDrawerNavigationTest {
             )
             binding.categoryRail.layout(0, 0, widthPx, heightPx)
         }
-        ShadowLooper.idleMainLooper()
     }
 
     private class FakeImeController : EditorImeController {
@@ -879,9 +1106,11 @@ class EditorDrawerNavigationTest {
         private val binding: ActivityEditorBinding
     ) : EditorPanelController.Host {
         var cloudAvailable = true
+        var previewAspectValue = 16f / 9f
         var lastLiquifySettings = LiquifyBrushSettings()
         var onToolChanged: (EditorTool) -> Unit = {}
         var onModifiedStates: (Map<EditorGroup, Boolean>) -> Unit = {}
+        var onSkySelectedHandler: (SkyOps) -> Unit = {}
 
         override fun onEditorToolChanged(tool: EditorTool) = onToolChanged(tool)
 
@@ -894,7 +1123,7 @@ class EditorDrawerNavigationTest {
             return true
         }
 
-        override fun previewAspect(): Float = 16f / 9f
+        override fun previewAspect(): Float = previewAspectValue
 
         override fun onLiquifySettingsChanged(settings: LiquifyBrushSettings) {
             lastLiquifySettings = settings
@@ -910,7 +1139,7 @@ class EditorDrawerNavigationTest {
 
         override fun isCloudToolAvailable(): Boolean = cloudAvailable
 
-        override fun onSkySelected(sky: SkyOps) = Unit
+        override fun onSkySelected(sky: SkyOps) = onSkySelectedHandler(sky)
 
         override fun onSkyAdjusted(sky: SkyOps) = Unit
 

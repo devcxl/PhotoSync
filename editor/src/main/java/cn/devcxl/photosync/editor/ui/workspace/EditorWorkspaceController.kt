@@ -240,6 +240,10 @@ class EditorWorkspaceController(
     fun rememberedScrollY(group: EditorGroup, tool: EditorTool): Int? =
         scrollPositions[group to tool]
 
+    /** Target of a pending scroll restore that has not yet been applied after layout. */
+    internal val pendingScrollTarget: Int?
+        get() = pendingScrollY
+
     /**
      * Returns whether the rail dot of [group] is currently marked modified.
      */
@@ -349,42 +353,30 @@ class EditorWorkspaceController(
     }
 
     private fun installScrollRestoreObservers() {
-        val applyPending = { _: View, _: Int, _: Int, _: Int, _: Int, _: Int, _: Int, _: Int, _: Int ->
-            applyPendingScroll()
+        val applyPending = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyPendingScrollAfterLayout()
         }
         binding.drawerScroll.addOnLayoutChangeListener(applyPending)
         binding.drawerContent.addOnLayoutChangeListener(applyPending)
     }
 
     private fun rememberCurrentScroll() {
-        scrollPositions[selectedGroup to selectedTool] =
-            pendingScrollY ?: binding.drawerScroll.scrollY
+        scrollPositions[selectedGroup to selectedTool] = binding.drawerScroll.scrollY
     }
 
     private fun restoreScrollForCurrentSelection() {
-        val target = scrollPositions[selectedGroup to selectedTool] ?: 0
-        pendingScrollY = target.coerceAtLeast(0)
+        pendingScrollY = (scrollPositions[selectedGroup to selectedTool] ?: 0).coerceAtLeast(0)
         binding.drawerContent.requestLayout()
-        val group = selectedGroup
-        val tool = selectedTool
-        binding.drawerScroll.post {
-            if (group == selectedGroup && tool == selectedTool) applyPendingScroll()
-        }
     }
 
-    private fun applyPendingScroll() {
+    private fun applyPendingScrollAfterLayout() {
         val pending = pendingScrollY ?: return
-        val scrollHeight = binding.drawerScroll.height
-        val contentHeight = binding.drawerContent.height
-        if (scrollHeight <= 0 || contentHeight <= 0) {
-            if (pending == 0) {
-                binding.drawerScroll.scrollTo(0, 0)
-                pendingScrollY = null
-            }
-            return
-        }
-        val maxScroll = (contentHeight - scrollHeight).coerceAtLeast(0)
-        binding.drawerScroll.scrollTo(0, pending.coerceIn(0, maxScroll))
+        val scroll = binding.drawerScroll
+        val content = binding.drawerContent
+        if (scroll.width <= 0 || scroll.height <= 0) return
+        if (content.width <= 0 || content.height <= 0) return
+        val maxScroll = (content.height - scroll.height).coerceAtLeast(0)
+        scroll.scrollTo(0, pending.coerceIn(0, maxScroll))
         pendingScrollY = null
     }
 
@@ -453,9 +445,18 @@ class EditorWorkspaceController(
             drawerExpanded = isDrawerExpanded
         )
         if (computed == currentLayout) return
+        val preserveScroll = currentLayout != null && isDrawerExpanded && pendingScrollY == null
+        if (preserveScroll) {
+            val actual = binding.drawerScroll.scrollY.coerceAtLeast(0)
+            scrollPositions[selectedGroup to selectedTool] = actual
+            pendingScrollY = actual
+        }
         currentLayout = computed
         applyLayoutToViews(computed)
         host.applyWorkspaceLayout(computed)
+        if (preserveScroll) {
+            binding.drawerContent.requestLayout()
+        }
     }
 
     private fun applyLayoutToViews(layout: EditorWorkspaceLayout) {

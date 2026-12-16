@@ -239,6 +239,21 @@ internal class EditorPanelController(
     /** Session store of per-(category, tool) panel sub-selections. */
     internal val subSelections = EditorPanelSubSelectionStore()
 
+    /** Current liquify brush settings, exposed for session-state regression tests. */
+    internal val currentLiquifySettings: LiquifyBrushSettings
+        get() = liquifyPanel.settings
+
+    /** Key of the currently highlighted preset chip, for session-state regression tests. */
+    internal fun currentPresetSelectedKey(): String? = presetPanels.currentSelectedKey()
+
+    /** True while the selected sub-tool chip awaits its next layout pass before scrolling. */
+    internal val isSubToolChipScrollPending: Boolean
+        get() = chipRow.hasPendingSelectedScroll
+
+    /** True while the selected crop aspect chip awaits its next layout pass before scrolling. */
+    internal val isAspectChipScrollPending: Boolean
+        get() = aspectRow.hasPendingSelectedScroll
+
     init {
         setupDial()
         liquifyPanel.setVisible(false)

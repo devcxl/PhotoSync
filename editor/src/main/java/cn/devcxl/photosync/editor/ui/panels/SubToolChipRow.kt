@@ -26,12 +26,26 @@ internal class SubToolChipRow(
     private val density = context.resources.displayMetrics.density
     private val chipViews = mutableMapOf<EditorTool, TextView>()
     private var lastSelectedTool: EditorTool? = null
+    private var pendingSelectedTool: EditorTool? = null
+
+    /** True while the selected chip still waits for its layout pass before being scrolled. */
+    internal val hasPendingSelectedScroll: Boolean
+        get() = pendingSelectedTool != null
+
+    init {
+        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyPendingSelectedVisible(fromLayout = true)
+        }
+        binding.subToolChipScroll.addOnLayoutChangeListener(layoutListener)
+        binding.subToolChipContainer.addOnLayoutChangeListener(layoutListener)
+    }
 
     /** Rebuilds the row for [tools]. */
     fun build(tools: List<EditorToolSpec>) {
         binding.subToolChipContainer.removeAllViews()
         chipViews.clear()
         lastSelectedTool = null
+        pendingSelectedTool = null
         tools.forEach { spec ->
             val chip = PanelChipFactory.create(
                 context = context,
@@ -57,27 +71,40 @@ internal class SubToolChipRow(
         }
         if (currentTool != lastSelectedTool && chipViews.containsKey(currentTool)) {
             lastSelectedTool = currentTool
-            ensureSelectedVisible(currentTool, postWhenUnlaidOut = true)
+            pendingSelectedTool = currentTool
+            scheduleEnsureSelectedVisible()
         }
     }
 
-    private fun ensureSelectedVisible(tool: EditorTool, postWhenUnlaidOut: Boolean) {
-        val chip = chipViews[tool] ?: return
-        val scroll: HorizontalScrollView = binding.subToolChipScroll
-        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
-        if (viewport <= 0 || chip.width <= 0) {
-            if (postWhenUnlaidOut) {
-                scroll.post { ensureSelectedVisible(tool, postWhenUnlaidOut = false) }
+    private fun scheduleEnsureSelectedVisible() {
+        val tool = pendingSelectedTool ?: return
+        applyPendingSelectedVisible(fromLayout = false)
+        if (pendingSelectedTool == tool) {
+            binding.subToolChipScroll.post {
+                if (pendingSelectedTool == tool) {
+                    applyPendingSelectedVisible(fromLayout = false)
+                }
             }
+        }
+    }
+
+    private fun applyPendingSelectedVisible(fromLayout: Boolean) {
+        val tool = pendingSelectedTool ?: return
+        val chip = chipViews[tool] ?: run {
+            pendingSelectedTool = null
             return
         }
-        val left = chip.left
-        val right = chip.right
+        val scroll: HorizontalScrollView = binding.subToolChipScroll
+        if (scroll.width <= 0 || scroll.height <= 0 || chip.width <= 0 || chip.height <= 0) return
+        if (!fromLayout && (scroll.isLayoutRequested || chip.isLayoutRequested)) return
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
+        if (viewport <= 0 || chip.width <= 0) return
         val target = when {
-            left < scroll.scrollX -> left
-            right > scroll.scrollX + viewport -> right - viewport
+            chip.left < scroll.scrollX -> chip.left
+            chip.right > scroll.scrollX + viewport -> chip.right - viewport
             else -> scroll.scrollX
         }
+        pendingSelectedTool = null
         if (target != scroll.scrollX) scroll.scrollTo(target.coerceAtLeast(0), 0)
     }
 
