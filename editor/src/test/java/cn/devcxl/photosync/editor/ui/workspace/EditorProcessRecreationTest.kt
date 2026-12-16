@@ -530,6 +530,77 @@ class EditorProcessRecreationTest {
     }
 
     @Test
+    fun shouldPreserveNonZeroScrollAcrossResaveBeforeGraphLoad_whenRecreatedRepeatedly() {
+        val persistedGraph = EditGraph()
+        val first = createSession(initialGraph = persistedGraph)
+        first.controller.setDrawerExpanded(true)
+        first.controller.selectCategory(EditorGroup.AI)
+        first.controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(first, 800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(first, 800f, 360f)
+        val maxScroll = first.binding.drawerContent.height - first.binding.drawerScroll.height
+        assertTrue(maxScroll > 20)
+        val target = maxScroll / 2
+        assertTrue(target > 0)
+        first.binding.drawerScroll.scrollTo(0, target)
+        ShadowLooper.idleMainLooper()
+        assertEquals(target, first.binding.drawerScroll.scrollY)
+
+        val firstBundle = Bundle()
+        EditorStateStore.save(
+            firstBundle,
+            first.controller.snapshotNavigationState(42L, first.panel.snapshotSubSelections())
+        )
+        val restoredFirst = requireNotNull(EditorStateStore.restore(firstBundle, expectedPhotoId = 42L))
+        val key = EditorPanelKey(EditorGroup.AI, EditorTool.AI_SUBJECT)
+        assertEquals(target, restoredFirst.scrollPositions[key])
+
+        // Process dies again (rotation/resave) before the graph finishes loading.
+        val second = createSession(
+            initialGraph = EditGraph(),
+            selectDefaultGroup = false
+        )
+        val pendingFirst = EditorPendingNavigationRestore(second.controller, second.panel)
+        assertTrue(pendingFirst.restoreShell(restoredFirst))
+        layout(second, 800f, 360f)
+        second.controller.onConfigurationChanged()
+        layout(second, 800f, 360f)
+        assertTrue(pendingFirst.hasPendingState)
+        assertEquals(target, second.controller.rememberedScrollY(EditorGroup.AI, EditorTool.AI_SUBJECT))
+
+        val resaved = Bundle()
+        EditorStateStore.save(
+            resaved,
+            second.controller.snapshotNavigationState(42L, restoredFirst.panelSubSelections)
+        )
+        val restoredAgain = requireNotNull(EditorStateStore.restore(resaved, expectedPhotoId = 42L))
+        assertEquals(target, restoredAgain.scrollPositions[key])
+        assertEquals(target, second.controller.rememberedScrollY(EditorGroup.AI, EditorTool.AI_SUBJECT))
+
+        // The final process loads the graph and actually restores the nonzero scroll offset.
+        val third = createSession(
+            initialGraph = EditGraph(),
+            selectDefaultGroup = false
+        )
+        val pendingAgain = EditorPendingNavigationRestore(third.controller, third.panel)
+        assertTrue(pendingAgain.restoreShell(restoredAgain))
+        layout(third, 800f, 360f)
+        assertEquals(EditorTool.AI_SUBJECT, third.panel.currentTool)
+        third.undo.resetTo(persistedGraph)
+        assertTrue(pendingAgain.onGraphLoaded())
+        assertFalse(pendingAgain.hasPendingState)
+        assertEquals(target, third.controller.pendingScrollTarget)
+        layout(third, 800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(third, 800f, 360f)
+        assertEquals(EditorGroup.AI, third.controller.selectedGroup)
+        assertEquals(EditorTool.AI_SUBJECT, third.controller.selectedTool)
+        assertEquals(target, third.binding.drawerScroll.scrollY)
+        assertNull(third.controller.pendingScrollTarget)
+    }
+
+    @Test
     fun shouldFallBackToDefaults_whenStateIsMissingOldInvalidOrToolUnavailable() {
         val validKey = EditorPanelKey(EditorGroup.COLOR, EditorTool.HSL)
         val validState = EditorSavedNavigationState(
