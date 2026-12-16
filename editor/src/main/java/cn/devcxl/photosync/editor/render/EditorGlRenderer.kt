@@ -41,6 +41,17 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
     private var viewportWidth: Int = 1
     private var viewportHeight: Int = 1
 
+    /**
+     * Canvas rectangle in pixels matching the hosting GLSurfaceView.
+     *
+     * The surface receives the final size in [onSurfaceChanged]; [updateCanvasRect] publishes the
+     * workspace rectangle (including its parent/window origin and zero width while hidden) so the
+     * viewport is never derived from full-window metrics or a hardcoded origin.
+     */
+    @Volatile
+    var canvasRect: CanvasRect = CanvasRect(0f, 0f, 1f, 1f)
+        private set
+
     @Volatile
     private var prepassRevision: Int = 0
 
@@ -92,7 +103,37 @@ internal class EditorGlRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewportWidth = width.coerceAtLeast(1)
         viewportHeight = height.coerceAtLeast(1)
+        val origin = canvasRect
+        canvasRect = CanvasRect(
+            x = origin.x,
+            y = origin.y,
+            width = viewportWidth.toFloat(),
+            height = viewportHeight.toFloat()
+        )
+        // The GLSurfaceView itself is laid out on the canvas rectangle, so the GL viewport is the
+        // surface-local origin; the canvas rectangle's window offset is applied by the view tree.
         GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
+    }
+
+    /**
+     * Publishes the workspace canvas rectangle in pixels.
+     *
+     * An empty rectangle (single-window drawer state) keeps the viewport untouched and disables
+     * coordinate operations through [canvasRect]'s empty state.
+     */
+    fun updateCanvasRect(rect: CanvasRect) {
+        synchronized(stateLock) {
+            if (rect.isEmpty) {
+                canvasRect = CanvasRect(
+                    x = rect.x,
+                    y = rect.y,
+                    width = 0f,
+                    height = rect.height.takeIf { it.isFinite() && it > 0f } ?: 0f
+                )
+            } else {
+                canvasRect = rect
+            }
+        }
     }
 
     override fun onDrawFrame(gl: GL10?) {

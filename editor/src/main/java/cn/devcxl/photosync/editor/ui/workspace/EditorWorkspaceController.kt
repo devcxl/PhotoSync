@@ -19,6 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
@@ -55,6 +56,15 @@ class EditorWorkspaceController(
 
     /** Latest computed layout budget, or `null` before the first window measurement. */
     var currentLayout: EditorWorkspaceLayout? = null
+        private set
+
+    /**
+     * Latest canvas rectangle in pixels, including its parent/window origin offset.
+     *
+     * Empty while the canvas is hidden in the single-window drawer state, so overlays and touch
+     * dispatch are disabled instead of projecting against a stale rectangle.
+     */
+    var canvasRectPx: CanvasRect = CanvasRect.Empty
         private set
 
     private val railItems: Map<EditorGroup, View> by lazy {
@@ -146,6 +156,15 @@ class EditorWorkspaceController(
         this.windowWidthDp = windowWidthDp
         this.windowHeightDp = windowHeightDp
         insetsDp = insets
+        // Keep the raw pixel insets in sync so a following layout callback cannot clobber them
+        // with the default zero insets before the window dispatches its next insets update.
+        val density = density()
+        insetsPx = EditorWorkspaceInsets(
+            left = insets.left * density,
+            top = insets.top * density,
+            right = insets.right * density,
+            bottom = insets.bottom * density
+        )
         hasWindowMetrics = true
         recomputeLayout()
     }
@@ -310,7 +329,7 @@ class EditorWorkspaceController(
 
     private fun refreshFromView(viewWidthPx: Int, viewHeightPx: Int) {
         val metrics = binding.root.resources.displayMetrics
-        val density = metrics.density.takeIf { it > 0f && it.isFinite() } ?: 1f
+        val density = density()
         val widthPx = viewWidthPx.takeIf { it > 0 } ?: metrics.widthPixels
         val heightPx = viewHeightPx.takeIf { it > 0 } ?: metrics.heightPixels
         updateWindowMetrics(
@@ -332,11 +351,11 @@ class EditorWorkspaceController(
         currentLayout = computed
         applyLayoutToViews(computed)
         host.applyWorkspaceLayout(computed)
+        host.applyCanvasRect(canvasRectPx)
     }
 
     private fun applyLayoutToViews(layout: EditorWorkspaceLayout) {
-        val density = binding.root.resources.displayMetrics.density
-            .takeIf { it > 0f && it.isFinite() } ?: 1f
+        val density = density()
         fun px(valueDp: Float): Int = Math.round(valueDp * density)
 
         setBounds(
@@ -353,12 +372,16 @@ class EditorWorkspaceController(
             px(layout.topBarRect.width),
             px(layout.topBarRect.height)
         )
+        val canvasLeft = px(layout.canvasRect.x)
+        val canvasTop = px(layout.canvasRect.y)
+        val canvasWidth = if (layout.canvasVisible) px(layout.canvasRect.width) else 0
+        val canvasHeight = px(layout.canvasRect.height)
         setBounds(
             binding.canvasContainer,
-            px(layout.canvasRect.x),
-            px(layout.canvasRect.y),
-            px(layout.canvasRect.width),
-            px(layout.canvasRect.height)
+            canvasLeft,
+            canvasTop,
+            canvasWidth,
+            canvasHeight
         )
         setBounds(
             binding.bottomPanel,
@@ -374,6 +397,23 @@ class EditorWorkspaceController(
             px(layout.railRect.width),
             px(layout.railRect.height)
         )
+        val canvasRectPx = if (layout.canvasVisible && canvasWidth > 0) {
+            CanvasRect(
+                x = canvasLeft.toFloat(),
+                y = canvasTop.toFloat(),
+                width = canvasWidth.toFloat(),
+                height = canvasHeight.toFloat()
+            )
+        } else {
+            CanvasRect(
+                x = canvasLeft.toFloat(),
+                y = canvasTop.toFloat(),
+                width = 0f,
+                height = canvasHeight.toFloat()
+            )
+        }
+        this.canvasRectPx = canvasRectPx
+        applyCanvasRectToOverlays(canvasRectPx)
         binding.canvasContainer.visibility =
             if (layout.canvasVisible) View.VISIBLE else View.GONE
         binding.bottomPanel.visibility =
@@ -387,6 +427,22 @@ class EditorWorkspaceController(
                 View.GONE
             }
     }
+
+    /**
+     * Gives all four tool overlays the exact same canvas rectangle as the GL surface container.
+     *
+     * In the single-window drawer state the rectangle has zero width, which disables projection and
+     * touch dispatch until the canvas state returns.
+     */
+    private fun applyCanvasRectToOverlays(canvasRect: CanvasRect) {
+        binding.cropOverlayView.canvasRect = canvasRect
+        binding.liquifyBrushOverlayView.canvasRect = canvasRect
+        binding.bodyGuideOverlayView.canvasRect = canvasRect
+        binding.inpaintBrushOverlayView.canvasRect = canvasRect
+    }
+
+    private fun density(): Float =
+        binding.root.resources.displayMetrics.density.takeIf { it > 0f && it.isFinite() } ?: 1f
 
     private fun setBounds(view: View, xPx: Int, yPx: Int, widthPx: Int, heightPx: Int) {
         val existing = view.layoutParams
@@ -412,9 +468,5 @@ class EditorWorkspaceController(
         }
     }
 
-    private fun dpToPx(valueDp: Float): Int {
-        val density = binding.root.resources.displayMetrics.density
-            .takeIf { it > 0f && it.isFinite() } ?: 1f
-        return Math.round(valueDp * density)
-    }
+    private fun dpToPx(valueDp: Float): Int = Math.round(valueDp * density())
 }

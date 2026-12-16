@@ -12,6 +12,7 @@ import android.view.View
 import cn.devcxl.photosync.editor.domain.InpaintStroke
 import cn.devcxl.photosync.editor.domain.InpaintStrokeLayer
 import cn.devcxl.photosync.editor.domain.InpaintStrokePoint
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.InpaintBrushCanvasHost
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
@@ -70,6 +71,19 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
             refreshProjection()
         }
 
+    private var _canvasRect: CanvasRect = CanvasRect.Empty
+    private var canvasRectAssigned: Boolean = false
+
+    /** Canvas rectangle in parent/window pixels shared with the GL surface and sibling overlays. */
+    var canvasRect: CanvasRect
+        get() = _canvasRect
+        set(value) {
+            canvasRectAssigned = true
+            if (_canvasRect == value) return
+            _canvasRect = value
+            refreshProjection()
+        }
+
     override var brushMode: InpaintBrushMode = InpaintBrushMode.PAINT
         set(value) {
             field = value
@@ -120,6 +134,9 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        if (!canvasRectAssigned) {
+            _canvasRect = CanvasRect(0f, 0f, w.toFloat(), h.toFloat())
+        }
         refreshProjection()
     }
 
@@ -129,6 +146,7 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
             canvas = canvas,
             viewWidth = width,
             viewHeight = height,
+            canvasRect = canvasRect,
             projection = projection.imageRect,
             strokes = committedStrokes,
             activeStroke = activeStrokeView,
@@ -140,6 +158,7 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (canvasRect.isEmpty) return false
         return when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> onPointerDown(event)
             MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
@@ -187,7 +206,9 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     }
 
     private fun onPointerDown(event: MotionEvent): Boolean {
-        if (projection.imageRect.isEmpty || !projection.imageRect.contains(event.x, event.y)) {
+        val x = canvasX(event)
+        val y = canvasY(event)
+        if (projection.imageRect.isEmpty || !projection.imageRect.contains(x, y)) {
             return false
         }
         val point = uvOf(event)
@@ -200,8 +221,8 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
         )
         activeErase = brushMode == InpaintBrushMode.ERASE
         brushCentre = point
-        lastSampleX = event.x
-        lastSampleY = event.y
+        lastSampleX = x
+        lastSampleY = y
         notifyStrokes()
         invalidate()
         return true
@@ -211,21 +232,23 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
         val hadStroke = activePoints != null
         abortActiveStroke()
         if (hadStroke) listener?.onInpaintTwoFingerPreempted()
-        pinchTracker.begin(canvasTransform, event, width, height)
+        pinchTracker.begin(canvasTransform, event, canvasRect)
         return true
     }
 
     private fun onPointerMove(event: MotionEvent): Boolean {
         if (pinchTracker.isActive && event.pointerCount >= TWO_FINGERS) {
-            val transformed = pinchTracker.update(event, width, height)
+            val transformed = pinchTracker.update(event, canvasRect)
             canvasTransform = transformed
             listener?.onInpaintCanvasTransformChanged(transformed)
             return true
         }
         val points = activePoints ?: return true
-        if (hypot(event.x - lastSampleX, event.y - lastSampleY) < minSampleDistancePx()) return true
-        lastSampleX = event.x
-        lastSampleY = event.y
+        val x = canvasX(event)
+        val y = canvasY(event)
+        if (hypot(x - lastSampleX, y - lastSampleY) < minSampleDistancePx()) return true
+        lastSampleX = x
+        lastSampleY = y
         val point = uvOf(event)
         points.add(point)
         brushCentre = point
@@ -283,10 +306,14 @@ class InpaintBrushOverlayView @JvmOverloads constructor(
     }
 
     private fun uvOf(event: MotionEvent): InpaintStrokePoint =
-        InpaintStrokePoint(projection.uOf(event.x), projection.vOf(event.y))
+        InpaintStrokePoint(projection.uOf(canvasX(event)), projection.vOf(canvasY(event)))
+
+    private fun canvasX(event: MotionEvent): Float = event.x + canvasRect.x
+
+    private fun canvasY(event: MotionEvent): Float = event.y + canvasRect.y
 
     private fun refreshProjection() {
-        projection.update(width, height, frameAspect, canvasTransform)
+        projection.update(canvasRect, frameAspect, canvasTransform)
         invalidate()
     }
 

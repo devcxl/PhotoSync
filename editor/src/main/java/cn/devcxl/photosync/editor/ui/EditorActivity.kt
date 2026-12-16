@@ -39,6 +39,7 @@ import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
@@ -571,9 +572,13 @@ class EditorActivity : AppCompatActivity(),
     private inner class ActivityWorkspaceHost : EditorWorkspaceHost {
         override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) {
             // Shell geometry is applied by EditorWorkspaceController; later tickets forward the
-            // canvas rectangle to the renderer, overlays and gesture transforms here.
+            // canvas rectangle to gesture-transform continuity here (#76).
             workspaceBackCallback.isEnabled =
                 layout.mode == EditorLayoutMode.SINGLE_WINDOW && layout.drawerExpanded
+        }
+
+        override fun applyCanvasRect(canvasRect: CanvasRect) {
+            renderer.updateCanvasRect(canvasRect)
         }
 
         override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {

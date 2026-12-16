@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui.workspace
 import java.io.InputStream
 
 import cn.devcxl.photosync.editor.domain.BaseLook
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 
@@ -21,6 +22,17 @@ interface EditorWorkspaceHost {
      * @param layout Latest computed layout budget.
      */
     fun applyWorkspaceLayout(layout: EditorWorkspaceLayout)
+
+    /**
+     * Publishes the pixel canvas rectangle derived from [EditorWorkspaceLayout.canvasRect].
+     *
+     * The rectangle keeps its parent/window origin offset and is empty while the canvas is hidden
+     * in the single-window drawer state. Hosts can forward it to the GL viewport and gesture/transform
+     * continuity (resize continuity is reserved for ticket #76).
+     *
+     * @param canvasRect Canvas rectangle in pixels.
+     */
+    fun applyCanvasRect(canvasRect: CanvasRect) {}
 
     /**
      * Selects a category through workspace navigation (rail/tab chrome).

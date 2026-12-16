@@ -14,6 +14,7 @@ import android.view.ViewConfiguration
 import androidx.core.content.ContextCompat
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.render.CanvasRect
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 
 /**
@@ -63,16 +64,27 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     var frameAspect: Float = 1.0f
         set(value) {
             field = if (value.isFinite() && value > 0.0f) value else 1.0f
-            projection.update(width, height, field, canvasTransform)
-            invalidate()
+            refreshProjection()
         }
 
     /** Canvas zoom/pan state, mirrored from the crop overlay. */
     var canvasTransform: CanvasTransform = CanvasTransform()
         set(value) {
             field = value
-            projection.update(width, height, frameAspect, value)
-            invalidate()
+            refreshProjection()
+        }
+
+    private var _canvasRect: CanvasRect = CanvasRect.Empty
+    private var canvasRectAssigned: Boolean = false
+
+    /** Canvas rectangle in parent/window pixels shared with the GL surface and sibling overlays. */
+    var canvasRect: CanvasRect
+        get() = _canvasRect
+        set(value) {
+            canvasRectAssigned = true
+            if (_canvasRect == value) return
+            _canvasRect = value
+            refreshProjection()
         }
 
     private val projection = OverlayProjection()
@@ -103,18 +115,25 @@ class BodyGuideOverlayView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        projection.update(w, h, frameAspect, canvasTransform)
+        if (!canvasRectAssigned) {
+            _canvasRect = CanvasRect(0f, 0f, w.toFloat(), h.toFloat())
+        }
+        refreshProjection()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (projection.imageRect.isEmpty) return
+        canvas.save()
+        canvas.translate(-canvasRect.x, -canvasRect.y)
         drawGuide(canvas, waistY)
         drawGuide(canvas, hipY)
+        canvas.restore()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (canvasRect.isEmpty) return false
         if (event.pointerCount >= TWO_FINGERS) {
             finishDrag()
             return false
@@ -130,17 +149,17 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     override fun performClick(): Boolean = super.performClick()
 
     private fun onDown(event: MotionEvent): Boolean {
-        val guide = hitTest(event.y) ?: return false
+        val guide = hitTest(canvasY(event)) ?: return false
         dragging = guide
         moved = false
-        startY = event.y
+        startY = canvasY(event)
         startGuideY = guideY(guide)
         return true
     }
 
     private fun onMove(event: MotionEvent): Boolean {
         val guide = dragging ?: return false
-        val delta = event.y - startY
+        val delta = canvasY(event) - startY
         if (!moved && abs(delta) < touchSlop) return true
         moved = true
         val height = projection.imageRect.height()
@@ -174,6 +193,13 @@ class BodyGuideOverlayView @JvmOverloads constructor(
     }
 
     private fun guideY(guide: Guide): Float = if (guide == Guide.WAIST) waistY else hipY
+
+    private fun canvasY(event: MotionEvent): Float = event.y + canvasRect.y
+
+    private fun refreshProjection() {
+        projection.update(canvasRect, frameAspect, canvasTransform)
+        invalidate()
+    }
 
     private fun hitTest(y: Float): Guide? {
         if (projection.imageRect.isEmpty) return null
