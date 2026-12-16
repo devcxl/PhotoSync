@@ -10,7 +10,8 @@ import cn.devcxl.photosync.editor.domain.BaseLook
 
 /**
  * Binds the visual state of the editor top bar (undo/redo enablement and alpha, `BaseLook` toggle,
- * Done/Export spinners, compare pill) to the edit history.
+ * Done/Export spinners) to the edit history. Status-slot content (compare, feedback, new photos)
+ * is owned by [cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot].
  *
  * Click and touch handlers are wired by [cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController]
  * so the activity only assembles and forwards through the narrow workspace host.
@@ -64,11 +65,6 @@ internal class EditorTopBarBinder(
         }
         binding.btnDone.setImageDrawable(icon)
         binding.btnDoneSpinner.visibility = if (saving) View.VISIBLE else View.GONE
-    }
-
-    /** Shows or hides the "comparing original" status pill. */
-    fun setComparePillVisible(comparing: Boolean) {
-        binding.compareStatusPill.visibility = if (comparing) View.VISIBLE else View.GONE
     }
 
     private fun fadeOverlay(overlay: View, visible: Boolean) {

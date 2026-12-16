@@ -36,8 +36,8 @@ internal interface EditorCloudHost {
     /** Hides the progress bar. */
     fun hideProgress()
 
-    /** Shows a localized message. */
-    fun showToast(messageRes: Int)
+    /** Shows a localized message in the inline status-slot feedback/surface. */
+    fun showFeedback(messageRes: Int)
 
     /** Shows the one-time disclosure and continues only after acceptance. */
     fun showConsentDialog(onAccepted: () -> Unit)

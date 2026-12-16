@@ -32,7 +32,7 @@ internal class CloudEditCommandFactory(
     fun build(mode: CloudEditMode, prompt: String, featherPx: Float): CloudEditCommand? {
         val source = host.currentPostPassABitmap()?.takeIf { !it.isRecycled }
         if (source == null || source.width <= 0 || source.height <= 0) {
-            host.showToast(R.string.editor_cloud_source_unavailable)
+            host.showFeedback(R.string.editor_cloud_source_unavailable)
             return null
         }
         val geometry = graphProvider().geometry
@@ -57,12 +57,12 @@ internal class CloudEditCommandFactory(
         featherPx: Float
     ): CloudEditCommand? {
         if (maskMode() == CloudMaskMode.NONE) {
-            host.showToast(R.string.editor_cloud_mask_unsupported)
+            host.showFeedback(R.string.editor_cloud_mask_unsupported)
             return null
         }
         val mask = host.paintedMaskBitmap()?.takeIf { !it.isRecycled }
         if (mask == null) {
-            host.showToast(R.string.editor_cloud_painted_mask_missing)
+            host.showFeedback(R.string.editor_cloud_painted_mask_missing)
             return null
         }
         return CloudEditCommand(
@@ -83,12 +83,12 @@ internal class CloudEditCommandFactory(
         featherPx: Float
     ): CloudEditCommand? {
         if (maskMode() == CloudMaskMode.NONE) {
-            host.showToast(R.string.editor_cloud_mask_unsupported)
+            host.showFeedback(R.string.editor_cloud_mask_unsupported)
             return null
         }
         val subject = host.subjectMask()
         if (subject == null) {
-            host.showToast(R.string.editor_cloud_subject_mask_missing)
+            host.showFeedback(R.string.editor_cloud_subject_mask_missing)
             return null
         }
         return CloudEditCommand(

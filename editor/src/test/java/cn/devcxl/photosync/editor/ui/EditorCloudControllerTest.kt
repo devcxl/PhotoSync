@@ -423,7 +423,7 @@ class EditorCloudControllerTest {
             progressVisible = false
         }
 
-        override fun showToast(messageRes: Int) {
+        override fun showFeedback(messageRes: Int) {
             toasts += messageRes
         }
 

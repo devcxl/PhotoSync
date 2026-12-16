@@ -3,7 +3,6 @@ package cn.devcxl.photosync.editor.ui
 import java.io.File
 
 import android.content.Context
-import android.widget.Toast
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -31,7 +30,8 @@ internal class SubjectInferenceRunner(
     private val inferenceBar: AiInferenceBarController,
     private val sourceProvider: () -> EditorSource?,
     private val composites: SubjectCompositeRefresher,
-    private val segmenter: ModnetSubjectSegmenter
+    private val segmenter: ModnetSubjectSegmenter,
+    private val feedback: EditorFeedback = NoOpEditorFeedback
 ) {
 
     /** What one successful inference produced. */
@@ -46,8 +46,7 @@ internal class SubjectInferenceRunner(
         val source = sourceProvider()
         val image = source?.let { composites.subjectImage(it) }
         if (image == null) {
-            Toast.makeText(context, R.string.editor_subject_inference_failed, Toast.LENGTH_SHORT)
-                .show()
+            feedback.show(R.string.editor_subject_inference_failed)
             return null
         }
         inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
@@ -58,15 +57,13 @@ internal class SubjectInferenceRunner(
         val mask = segmented.getOrElse { error ->
             Timber.e(error, "MODNet subject segmentation failed")
             inferenceBar.dismiss()
-            Toast.makeText(context, R.string.editor_subject_inference_failed, Toast.LENGTH_SHORT)
-                .show()
+            feedback.show(R.string.editor_subject_inference_failed)
             return null
         }
         val reference = segmenter.saveMask(photoId, mask)
         if (reference == null) {
             inferenceBar.dismiss()
-            Toast.makeText(context, R.string.editor_subject_inference_failed, Toast.LENGTH_SHORT)
-                .show()
+            feedback.show(R.string.editor_subject_inference_failed)
             return null
         }
         inferenceBar.updateLabel(context.getString(R.string.editor_subject_refine_label))

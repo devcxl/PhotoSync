@@ -89,7 +89,7 @@ internal class CloudGeometryGuard(
         } finally {
             bypass = false
         }
-        host().showToast(R.string.editor_cloud_geometry_removed)
+        host().showFeedback(R.string.editor_cloud_geometry_removed)
     }
 
     private fun clearPending() {

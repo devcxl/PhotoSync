@@ -2,7 +2,6 @@ package cn.devcxl.photosync.editor.ui.panels
 
 import android.content.Context
 import android.view.View
-import android.widget.Toast
 import androidx.lifecycle.LifecycleOwner
 import timber.log.Timber
 
@@ -18,7 +17,9 @@ import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.ui.EditorFeedback
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
+import cn.devcxl.photosync.editor.ui.NoOpEditorFeedback
 import cn.devcxl.photosync.editor.ui.gesture.CropHandleMath
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
@@ -41,7 +42,8 @@ internal class EditorPanelController(
     private val undoController: EditorUndoController,
     private val host: Host,
     lutStore: CubeLutStore,
-    owner: LifecycleOwner
+    owner: LifecycleOwner,
+    private val feedback: EditorFeedback = NoOpEditorFeedback
 ) {
 
     /** Host callbacks that keep the preview canvas in sync with the drawer. */
@@ -208,6 +210,7 @@ internal class EditorPanelController(
         binding = binding,
         undoController = undoController,
         owner = owner,
+        feedback = feedback,
         host = object : PresetPanelBinder.Host {
             override fun onPresetApplied(graph: EditGraph) {
                 host.onGraphCommitted(graph, EditParameterKey.PRESET)
@@ -502,7 +505,7 @@ internal class EditorPanelController(
         aspectRow.setVisible(false)
         binding.activeToolLabel.setText(groupLabelRes(group))
         binding.activeValueText.setText(R.string.editor_tool_coming_soon)
-        Toast.makeText(context, R.string.editor_tool_coming_soon, Toast.LENGTH_SHORT).show()
+        feedback.show(R.string.editor_tool_coming_soon)
         host.onEditorToolChanged(EditorTool.NONE)
     }
 

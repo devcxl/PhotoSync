@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
@@ -28,6 +29,7 @@ import cn.devcxl.photosync.editor.domain.ProceduralSkyPreset
 import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
 import cn.devcxl.photosync.editor.domain.SkyOps
+import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
@@ -53,10 +55,13 @@ class EditorSkyControllerTest {
     private lateinit var application: Application
     private lateinit var scope: CoroutineScope
     private lateinit var session: EditorPreviewSession
+    private lateinit var feedback: RecordingFeedback
 
     @Before
     fun setUp() {
         application = RuntimeEnvironment.getApplication()
+        feedback = RecordingFeedback()
+        ShadowToast.reset()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         session = EditorPreviewSession(
             renderer = EditorGlRenderer(),
@@ -92,6 +97,24 @@ class EditorSkyControllerTest {
 
         assertFalse(applied)
         assertEquals(SkyOps(), undo.currentGraph.sky)
+        assertEquals(
+            listOf(application.getString(R.string.editor_sky_no_sky_hint)),
+            feedback.messages
+        )
+        assertEquals(0, ShadowToast.shownToastCount())
+    }
+
+    @Test
+    fun shouldReportDeleteFailureThroughFeedbackWithoutToast_whenAssetDoesNotExist() {
+        val controller = controller(undo = EditorUndoController(), segmenter = FixedSkySegmenter(maskOf(0.0f)))
+
+        controller.deleteCustom("not-a-sha")
+
+        assertEquals(
+            listOf(application.getString(R.string.editor_sky_import_failed)),
+            feedback.messages
+        )
+        assertEquals(0, ShadowToast.shownToastCount())
     }
 
     @Test
@@ -137,6 +160,7 @@ class EditorSkyControllerTest {
         onGraphEdited = { _, _ -> },
         onGraphCommitted = { _, _ -> },
         onUiRefresh = {},
+        feedback = feedback,
         segmenter = segmenter,
         sourceProvider = sourceProvider
     )
@@ -174,6 +198,18 @@ class EditorSkyControllerTest {
         0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
         0xFF.toByte(), 0xD9.toByte()
     )
+
+    private class RecordingFeedback : EditorFeedback {
+        val messages = mutableListOf<String>()
+
+        override fun show(messageRes: Int) {
+            messages += RuntimeEnvironment.getApplication().getString(messageRes)
+        }
+
+        override fun show(message: CharSequence) {
+            messages += message.toString()
+        }
+    }
 
     private class FixedSkySegmenter(private val mask: SkyMask) : SkySegmenter {
         override fun segment(image: SubjectImage): Result<SkySegmentation> =

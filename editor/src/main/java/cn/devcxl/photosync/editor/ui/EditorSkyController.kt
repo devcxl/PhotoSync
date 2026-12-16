@@ -4,7 +4,6 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
-import android.widget.Toast
 
 import androidx.appcompat.app.AlertDialog
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +62,7 @@ internal class EditorSkyController(
     private val onGraphEdited: (EditGraph, EditParameterKey) -> Unit,
     private val onGraphCommitted: (EditGraph, EditParameterKey) -> Unit,
     private val onUiRefresh: () -> Unit,
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val segmenter: SkySegmenter = ClassicSkySegmenter(),
     private val sourceProvider: () -> EditorSource? = { previewSession.source }
 ) {
@@ -175,11 +175,11 @@ internal class EditorSkyController(
             }
             inferenceBar.dismiss()
             if (imported == null) {
-                Toast.makeText(context, R.string.editor_sky_import_failed, Toast.LENGTH_SHORT).show()
+                feedback.show(R.string.editor_sky_import_failed)
                 return@launch
             }
             refreshAssets()
-            Toast.makeText(context, R.string.editor_sky_imported, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_sky_imported)
             val graph = undoController.currentGraph
             val sky = graph.sky.copy(
                 assetType = SkyAssetType.CUSTOM,
@@ -209,7 +209,7 @@ internal class EditorSkyController(
         currentCoroutineContext().ensureActive()
         inferenceBar.dismiss()
         if (mask == null) {
-            Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_sky_apply_failed)
             return false
         }
         hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
@@ -217,7 +217,7 @@ internal class EditorSkyController(
             // The gentle hint is the whole action: a < 3 % sky must not paint over the frame, and a
             // leftover un-masked group must not survive as a half-applied edit.
             if (undoController.currentGraph.sky != SkyOps()) commit(SkyOps())
-            Toast.makeText(context, R.string.editor_sky_no_sky_hint, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_sky_no_sky_hint)
             onUiRefresh()
             return false
         }
@@ -266,7 +266,7 @@ internal class EditorSkyController(
     internal fun deleteCustom(sha256: String) {
         val deleted = customStore.delete(sha256)
         if (!deleted) {
-            Toast.makeText(context, R.string.editor_sky_import_failed, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_sky_import_failed)
             return
         }
         refreshAssets()
