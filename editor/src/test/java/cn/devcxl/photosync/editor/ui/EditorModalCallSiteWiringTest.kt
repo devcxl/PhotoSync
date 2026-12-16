@@ -227,8 +227,29 @@ class EditorModalCallSiteWiringTest {
 
     @Test
     fun shouldRouteCloudConsentAndGeometryRequestsThroughRequester() {
+        val window = EditorTestWindow()
+        window.attach(binding.root)
+        val widthPx = Math.round(800f * themedContext.resources.displayMetrics.density)
+        val heightPx = Math.round(360f * themedContext.resources.displayMetrics.density)
+        binding.bottomPanel.layoutParams = binding.bottomPanel.layoutParams.apply {
+            width = widthPx
+            height = heightPx
+        }
         binding.bottomPanel.visibility = View.VISIBLE
         binding.cloudPanelView.visibility = View.VISIBLE
+        binding.root.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+        )
+        binding.root.layout(0, 0, widthPx, heightPx)
+        try {
+            assertCloudConsentAndGeometryRequests()
+        } finally {
+            window.close()
+        }
+    }
+
+    private fun assertCloudConsentAndGeometryRequests() {
         val requests = mutableListOf<EditorModalRequest>()
         var accept = true
         var consentAccepted = 0

@@ -47,6 +47,7 @@ import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
+import cn.devcxl.photosync.editor.ui.EditorTestWindow
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
@@ -674,21 +675,34 @@ class EditorDrawerNavigationTest {
 
     @Test
     fun shouldExposeClickedRotateAndAspectControlsAsVisibleGeometryModalAnchors() {
-        controller.setDrawerExpanded(true)
-        controller.selectCategory(EditorGroup.GEOMETRY)
-        controller.selectTool(EditorTool.ROTATE90)
-        layout(800f, 360f)
+        val window = EditorTestWindow()
+        window.attach(binding.root)
+        try {
+            val widthPx = Math.round(800f * density)
+            val heightPx = Math.round(360f * density)
+            binding.root.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+            )
+            binding.root.layout(0, 0, widthPx, heightPx)
+            controller.setDrawerExpanded(true)
+            controller.selectCategory(EditorGroup.GEOMETRY)
+            controller.selectTool(EditorTool.ROTATE90)
+            layout(800f, 360f)
 
-        val rotate = binding.rotateFlipPanel.btnRotateCw
-        assertTrue(rotate.performClick())
-        assertSame(rotate, panel.geometryModalAnchor())
+            val rotate = binding.rotateFlipPanel.btnRotateCw
+            assertTrue(rotate.performClick())
+            assertSame(rotate, panel.geometryModalAnchor())
 
-        controller.selectTool(EditorTool.CROP)
-        layout(800f, 360f)
-        val aspectChip = binding.aspectChipContainer.getChildAt(1)
-        assertNotNull(aspectChip)
-        assertTrue(aspectChip.performClick())
-        assertSame(aspectChip, panel.geometryModalAnchor())
+            controller.selectTool(EditorTool.CROP)
+            layout(800f, 360f)
+            val aspectChip = binding.aspectChipContainer.getChildAt(1)
+            assertNotNull(aspectChip)
+            assertTrue(aspectChip.performClick())
+            assertSame(aspectChip, panel.geometryModalAnchor())
+        } finally {
+            window.close()
+        }
     }
 
     @Test

@@ -161,9 +161,9 @@ class EditorWorkspaceController(
             pendingFocusAnchor = null
             return@Runnable
         }
-        val anchor = EditorModalFocusAnchors.resolve(binding, pendingFocusAnchor)
+        val anchor = pendingFocusAnchor
         pendingFocusAnchor = null
-        EditorModalFocusAnchors.focusAnchor(anchor)
+        EditorModalFocusAnchors.focusAnchor(binding, anchor)
     }
 
     /**
@@ -633,7 +633,7 @@ class EditorWorkspaceController(
     }
 
     private fun recomputeLayout() {
-        if (!hasWindowMetrics) return
+        if (released || !hasWindowMetrics) return
         if (isModalActive) {
             pendingLayoutWhileModal = true
             return
@@ -830,7 +830,7 @@ class EditorWorkspaceController(
         binding.editorModalScrim.visibility = View.GONE
         val anchor = EditorModalFocusAnchors.resolve(binding, trigger)
         if (anchor != null && anchor !== binding.root) {
-            EditorModalFocusAnchors.focusAnchor(anchor)
+            EditorModalFocusAnchors.focusAnchor(binding, anchor)
             // A real dialog window can still own window focus while its dismissal is pending;
             // retry after that turn unless a new modal or activity destruction took over.
             pendingFocusAnchor = anchor

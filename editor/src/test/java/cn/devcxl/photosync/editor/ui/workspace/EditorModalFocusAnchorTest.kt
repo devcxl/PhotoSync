@@ -4,6 +4,7 @@ import java.io.InputStream
 
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.TextView
 
 import androidx.appcompat.view.ContextThemeWrapper
 
@@ -14,6 +15,7 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +27,7 @@ import org.robolectric.shadows.ShadowLooper
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.BaseLook
+import cn.devcxl.photosync.editor.ui.EditorTestWindow
 import cn.devcxl.photosync.editor.ui.EditorCloudHostBridge
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
@@ -46,6 +49,7 @@ class EditorModalFocusAnchorTest {
     private lateinit var context: ContextThemeWrapper
     private lateinit var presenter: TestModalPresenter
     private lateinit var controller: EditorWorkspaceController
+    private lateinit var window: EditorTestWindow
 
     private val density: Float
         get() = binding.root.resources.displayMetrics.density
@@ -58,6 +62,8 @@ class EditorModalFocusAnchorTest {
             androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
         )
         binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
+        window = EditorTestWindow()
+        window.attach(binding.root)
         presenter = TestModalPresenter()
         controller = EditorWorkspaceController(
             binding = binding,
@@ -68,6 +74,11 @@ class EditorModalFocusAnchorTest {
             },
             modalPresenter = presenter
         )
+    }
+
+    @After
+    fun tearDown() {
+        window.close()
     }
 
     @Test
@@ -213,6 +224,151 @@ class EditorModalFocusAnchorTest {
         assertFalse(controller.isModalActive)
         assertFalse(controller.isFocusRestorePending)
         assertFalse(hiddenGenerate.isFocused)
+    }
+
+    @Test
+    fun shouldRejectDetachedHiddenDisabledNonFocusableAndZeroSizeAnchors() {
+        layoutRoot(800f, 360f)
+        val probe = TextView(context).apply {
+            text = "probe"
+            isFocusable = true
+        }
+        binding.root.addView(
+            probe,
+            android.widget.FrameLayout.LayoutParams(
+                Math.round(120f * density),
+                Math.round(48f * density)
+            )
+        )
+        layoutRoot(800f, 360f)
+
+        assertTrue(probe.isAttachedToWindow)
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+
+        probe.visibility = View.INVISIBLE
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+        probe.visibility = View.GONE
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+        probe.visibility = View.VISIBLE
+
+        probe.isEnabled = false
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+        probe.isEnabled = true
+
+        probe.isFocusable = false
+        probe.isFocusableInTouchMode = false
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+        probe.isFocusable = true
+
+        probe.layoutParams.width = 0
+        probe.layoutParams.height = 0
+        layoutRoot(800f, 360f)
+        assertEquals(0, probe.width)
+        assertEquals(0, probe.height)
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+
+        binding.root.removeView(probe)
+        assertFalse(probe.isAttachedToWindow)
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(probe))
+    }
+
+    @Test
+    fun shouldResolveDetachedExplicitTriggerToVisiblePreferredAnchor() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        layoutRoot(800f, 360f)
+        val expectedAnchor = binding.railTone
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(expectedAnchor))
+        assertTrue(expectedAnchor.requestFocus())
+        val detachedTrigger = TextView(context).apply {
+            isFocusable = true
+            visibility = View.VISIBLE
+            measure(
+                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(48, View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 120, 48)
+        }
+        assertFalse(detachedTrigger.isAttachedToWindow)
+        assertTrue(detachedTrigger.width > 0 && detachedTrigger.height > 0)
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(detachedTrigger))
+        assertFalse(EditorModalFocusAnchors.isEffectivelyVisible(detachedTrigger))
+
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.CloudConsent(onAccept = {}),
+                trigger = detachedTrigger
+            )
+        )
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertSame(expectedAnchor, binding.root.findFocus())
+        assertNotSame(detachedTrigger, binding.root.findFocus())
+
+        // The arbiter must retain the controller-resolved anchor, not the raw detached trigger.
+        val heldGeometryAnchor = binding.railGeometry
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layoutRoot(800f, 360f)
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(heldGeometryAnchor))
+        val hiddenTrigger = binding.cloudPanelView.findViewById<View>(R.id.cloudGenerateButton)
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.CloudGeometryConflict(
+                    onRemoveLayer = {},
+                    onCancel = {},
+                    trigger = hiddenTrigger
+                )
+            )
+        )
+        binding.railGeometry.isSelected = false
+        binding.railColor.isSelected = true
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+        assertSame(heldGeometryAnchor, binding.root.findFocus())
+    }
+
+    @Test
+    fun shouldNotUseAnchorsFromDetachedRoot_andOpenSafely() {
+        val detachedBinding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
+        val detachedPresenter = TestModalPresenter()
+        val detachedController = EditorWorkspaceController(
+            binding = detachedBinding,
+            host = EmptyHost(),
+            imeController = object : EditorImeController {
+                override fun isImeVisible(): Boolean = false
+                override fun hideIme() = Unit
+            },
+            modalPresenter = detachedPresenter
+        )
+        detachedController.bind()
+        detachedController.updateWindowMetrics(800f, 360f)
+        val widthPx = Math.round(800f * density)
+        val heightPx = Math.round(360f * density)
+        detachedBinding.root.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+        )
+        detachedBinding.root.layout(0, 0, widthPx, heightPx)
+
+        assertFalse(detachedBinding.root.isAttachedToWindow)
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(detachedBinding.railTone))
+        assertNull(EditorModalFocusAnchors.preferred(detachedBinding))
+        assertTrue(
+            detachedController.requestModal(
+                EditorModalRequest.CloudConsent(onAccept = {}),
+                trigger = detachedBinding.railTone
+            )
+        )
+        assertTrue(detachedController.isModalActive)
+
+        detachedPresenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(detachedController.isModalActive)
+        assertFalse(detachedController.isFocusRestorePending)
+        assertFalse(detachedBinding.railTone.isFocused)
     }
 
     private fun requestSubjectInstall(anchor: View?, anchors: MutableList<View?>) {

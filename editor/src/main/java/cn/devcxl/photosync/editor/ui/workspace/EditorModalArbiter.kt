@@ -184,7 +184,7 @@ class EditorModalArbiter(
      */
     fun request(request: EditorModalRequest, trigger: View? = null): Boolean {
         if (released || activeKind != null) return false
-        val effectiveTrigger = request.trigger ?: trigger
+        val effectiveTrigger = trigger ?: request.trigger
         val token = ++sessionToken
         activeKind = request.kind
         activeRequest = request

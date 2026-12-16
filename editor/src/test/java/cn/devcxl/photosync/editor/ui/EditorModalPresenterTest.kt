@@ -360,47 +360,61 @@ class EditorModalPresenterTest {
     @Test
     fun shouldDismissActiveDialogAndSkipFocusRestore_whenControllerDestroys() {
         val binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
-        val presenter = AndroidEditorModalPresenter(context)
-        val controller = EditorWorkspaceController(
-            binding = binding,
-            host = EmptyWorkspaceHost(),
-            imeController = object : EditorImeController {
-                override fun isImeVisible(): Boolean = false
-                override fun hideIme() = Unit
-            },
-            modalPresenter = presenter
-        )
-        controller.bind()
-        controller.updateWindowMetrics(800f, 360f, EditorWorkspaceInsets.None)
-        binding.btnExport.isFocusableInTouchMode = true
-        assertTrue(binding.btnExport.requestFocus())
-        assertTrue(
-            controller.requestModal(
-                EditorModalRequest.PresetNameInput(
-                    titleRes = R.string.editor_preset_save_title,
-                    initialName = "Draft",
-                    onConfirm = {}
-                ),
-                trigger = binding.btnExport
+        val window = EditorTestWindow()
+        window.attach(binding.root)
+        try {
+            val presenter = AndroidEditorModalPresenter(context)
+            val controller = EditorWorkspaceController(
+                binding = binding,
+                host = EmptyWorkspaceHost(),
+                imeController = object : EditorImeController {
+                    override fun isImeVisible(): Boolean = false
+                    override fun hideIme() = Unit
+                },
+                modalPresenter = presenter
             )
-        )
-        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
-        assertTrue(dialog.isShowing)
-        assertFalse(binding.btnExport.isFocused)
+            controller.bind()
+            controller.updateWindowMetrics(800f, 360f, EditorWorkspaceInsets.None)
+            val widthPx = Math.round(800f * context.resources.displayMetrics.density)
+            val heightPx = Math.round(360f * context.resources.displayMetrics.density)
+            binding.root.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+            )
+            binding.root.layout(0, 0, widthPx, heightPx)
+            binding.btnExport.isFocusableInTouchMode = true
+            assertTrue(binding.root.isAttachedToWindow)
+            assertTrue(binding.btnExport.requestFocus())
+            assertTrue(
+                controller.requestModal(
+                    EditorModalRequest.PresetNameInput(
+                        titleRes = R.string.editor_preset_save_title,
+                        initialName = "Draft",
+                        onConfirm = {}
+                    ),
+                    trigger = binding.btnExport
+                )
+            )
+            val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+            assertTrue(dialog.isShowing)
+            assertFalse(binding.btnExport.isFocused)
 
-        controller.release()
-        controller.release()
-        ShadowLooper.idleMainLooper()
+            controller.release()
+            controller.release()
+            ShadowLooper.idleMainLooper()
 
-        assertFalse("activity destroy must dismiss the active dialog", dialog.isShowing)
-        assertFalse(controller.isModalActive)
-        assertTrue(controller.isReleased)
-        assertEquals(View.GONE, binding.editorModalScrim.visibility)
-        assertFalse(binding.btnExport.isFocused)
-        assertFalse(
-            controller.requestModal(EditorModalRequest.CloudConsent(onAccept = {}))
-        )
-        assertSame(dialog, ShadowDialog.getLatestDialog())
+            assertFalse("activity destroy must dismiss the active dialog", dialog.isShowing)
+            assertFalse(controller.isModalActive)
+            assertTrue(controller.isReleased)
+            assertEquals(View.GONE, binding.editorModalScrim.visibility)
+            assertFalse(binding.btnExport.isFocused)
+            assertFalse(
+                controller.requestModal(EditorModalRequest.CloudConsent(onAccept = {}))
+            )
+            assertSame(dialog, ShadowDialog.getLatestDialog())
+        } finally {
+            window.close()
+        }
     }
 
     private class EmptyWorkspaceHost : EditorWorkspaceHost {

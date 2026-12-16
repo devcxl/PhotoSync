@@ -15,9 +15,11 @@ import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
  */
 internal object EditorModalFocusAnchors {
 
-    /** True when [view] and every ancestor up to the root are visible. */
+    /** True when [view] is attached to a visible window and every ancestor is visible. */
     fun isEffectivelyVisible(view: View?): Boolean {
-        var current = view ?: return false
+        val start = view ?: return false
+        if (!start.isAttachedToWindow) return false
+        var current = start
         while (true) {
             if (current.visibility != View.VISIBLE) return false
             val parent = current.parent
@@ -25,12 +27,15 @@ internal object EditorModalFocusAnchors {
         }
     }
 
-    /** True when [view] is a visible, enabled control that can actually hold focus. */
+    /** True when [view] can actually receive focus now: attached, visible, enabled, sized, focusable. */
     fun isUsableFocusAnchor(view: View?): Boolean {
         if (view == null) return false
-        if (!isEffectivelyVisible(view)) return false
+        if (!view.isAttachedToWindow) return false
+        if (view.visibility != View.VISIBLE) return false
+        if (view.width <= 0 || view.height <= 0) return false
         if (!view.isEnabled) return false
-        return view.isFocusable || view.isFocusableInTouchMode
+        if (!view.isFocusable && !view.isFocusableInTouchMode) return false
+        return isEffectivelyVisible(view)
     }
 
     /** Returns the first visible focusable candidate, or `null`. */
@@ -50,18 +55,37 @@ internal object EditorModalFocusAnchors {
 
     /** Picks the current visible focus/category/tool anchor that is safe to focus again. */
     fun preferred(binding: ActivityEditorBinding): View? {
-        firstUsable(binding.root.findFocus())?.let { return it }
         selectedRailAnchor(binding)?.let { return it }
+        firstUsable(binding.root.findFocus())?.let { return it }
         firstUsable(binding.btnDrawerClose)?.let { return it }
         return firstUsable(binding.btnDone, binding.btnCompare, binding.btnExport)
     }
 
     /**
-     * Requests focus on a visible anchor, allowing it to hold focus while the window is in touch
+     * Requests focus on a usable anchor, allowing it to hold focus while the window is in touch
      * mode (as it is after a user tap) and returning whether focus was taken.
      */
     fun focusAnchor(view: View?): Boolean {
         val anchor = view?.takeIf(::isUsableFocusAnchor) ?: return false
+        return tryFocusAnchor(anchor)
+    }
+
+    /**
+     * Resolves [view] with the same visibility/attachment rules as [resolve], then requests focus.
+     *
+     * If the first resolved anchor cannot take focus (for example a stale detached view), falls back
+     * to [preferred] once so a visible editor control regains focus consistently.
+     */
+    fun focusAnchor(binding: ActivityEditorBinding, view: View?): Boolean {
+        val anchor = resolve(binding, view) ?: return false
+        if (tryFocusAnchor(anchor)) return true
+        val fallback = preferred(binding)
+        if (fallback == null || fallback === anchor) return false
+        return tryFocusAnchor(fallback)
+    }
+
+    private fun tryFocusAnchor(anchor: View): Boolean {
+        if (!isUsableFocusAnchor(anchor)) return false
         if (!anchor.isFocusableInTouchMode) anchor.isFocusableInTouchMode = true
         return anchor.requestFocus()
     }

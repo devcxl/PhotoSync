@@ -14,6 +14,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +28,7 @@ import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.BaseLook
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.render.CanvasLetterbox
+import cn.devcxl.photosync.editor.ui.EditorTestWindow
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.widgets.CropOverlayView
@@ -50,6 +52,7 @@ class EditorModalArbitrationTest {
     private lateinit var presenter: FakeModalPresenter
     private lateinit var ime: FakeImeController
     private lateinit var controller: EditorWorkspaceController
+    private lateinit var testWindow: EditorTestWindow
     private var windowWidthDp = 800f
     private var windowHeightDp = 360f
 
@@ -64,6 +67,8 @@ class EditorModalArbitrationTest {
             androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
         )
         binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
+        testWindow = EditorTestWindow()
+        testWindow.attach(binding.root)
         host = RecordingHost()
         presenter = FakeModalPresenter()
         ime = FakeImeController()
@@ -73,6 +78,11 @@ class EditorModalArbitrationTest {
             imeController = ime,
             modalPresenter = presenter
         )
+    }
+
+    @After
+    fun tearDown() {
+        testWindow.close()
     }
 
     @Test
