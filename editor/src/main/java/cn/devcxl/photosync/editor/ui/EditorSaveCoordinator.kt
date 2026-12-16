@@ -1,12 +1,15 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -188,6 +191,15 @@ internal class EditorSaveCoordinator(
     private val sourceLease: EditorSaveSourceLease = EditorSaveSourceLease()
 ) {
 
+    private val outputLock = Any()
+    private val pendingPreviews = mutableSetOf<String>()
+    @Volatile
+    private var released: Boolean = false
+
+    /** True once [release] has cancelled persistence for editor destruction. */
+    val isReleased: Boolean
+        get() = released
+
     /**
      * Freezes the session's live state into an [EditorSaveSnapshot]. Main thread only.
      *
@@ -228,6 +240,49 @@ internal class EditorSaveCoordinator(
     }
 
     /**
+     * Aborts future persistence and removes preview cache files written by an unpublished save.
+     *
+     * Called by the activity's real destruction cleanup. Idempotent; the active save coroutine is
+     * cancelled by the owning scope, and cancellation before the store commit point deletes its
+     * preview file instead of leaving an orphan in `cacheDir/edits/<photoId>/`.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        val orphaned = synchronized(outputLock) {
+            val snapshot = pendingPreviews.toList()
+            pendingPreviews.clear()
+            snapshot
+        }
+        if (orphaned.isNotEmpty()) {
+            Timber.i("Discarding %d unpublished preview cache file(s) for photoId=%d", orphaned.size, photoId)
+        }
+        orphaned.forEach(::deletePreviewFile)
+    }
+
+    private fun ensureNotReleased() {
+        if (!released) return
+        val cancelled = CancellationException("Editor save cancelled because the editor was destroyed")
+        Timber.i(cancelled, "Editor save for photoId=%d cancelled by teardown", photoId)
+        throw cancelled
+    }
+
+    private fun registerPendingPreview(path: String) {
+        synchronized(outputLock) { pendingPreviews += path }
+    }
+
+    private fun removePendingPreview(path: String): Boolean = synchronized(outputLock) {
+        pendingPreviews.remove(path)
+    }
+
+    private fun deletePreviewFile(path: String) {
+        val file = File(path)
+        if (file.isFile && !file.delete()) {
+            Timber.w("Could not delete unpublished preview cache file %s", file.name)
+        }
+    }
+
+    /**
      * Persists [snapshot] and returns the source lease it borrowed.
      *
      * @return `true` only when the save finished and the store accepted the record. `false` means
@@ -243,6 +298,7 @@ internal class EditorSaveCoordinator(
         try {
             return persistOrThrow(snapshot)
         } catch (cancelled: CancellationException) {
+            Timber.i(cancelled, "Editor save for photoId=%d was cancelled", photoId)
             throw cancelled
         } catch (io: IOException) {
             Timber.e(io, "Editor save for photoId=%d failed while writing", photoId)
@@ -256,6 +312,7 @@ internal class EditorSaveCoordinator(
     }
 
     private suspend fun persistOrThrow(snapshot: EditorSaveSnapshot): Boolean {
+        ensureNotReleased()
         val graph = snapshot.graph
         // The live graph's liquify reference is bookkeeping, not an edit: what decides identity is
         // whether a displacement grid survives the save.
@@ -263,43 +320,72 @@ internal class EditorSaveCoordinator(
         val identityAfterSave = liquifyCleared &&
             graph.copy(geometry = graph.geometry.copy(liquify = null)).isIdentity()
 
-        // The preview goes first: it only adds a uniquely named cache file, so a failed render can
-        // abort the save before a payload is added or a previous payload is retired.
-        val previewPath = if (identityAfterSave) {
-            null
-        } else {
-            val rendered = withContext(Dispatchers.Default) { renderPreviewCache(snapshot) }
-            if (rendered == null) {
-                Timber.e(
-                    "Preview cache could not be rendered for photoId=%d; keeping the previous record",
-                    photoId
-                )
+        val previewHolder = AtomicReference<String?>(null)
+        var commitAttempted = false
+        var succeeded = false
+        try {
+            // The preview goes first: it only adds a uniquely named cache file, so a failed render
+            // can abort the save before a payload is added or a previous payload is retired.
+            val previewPath = if (identityAfterSave) {
+                null
+            } else {
+                val rendered = withContext(Dispatchers.Default) {
+                    renderPreviewCache(snapshot)?.also { path ->
+                        // Register from inside the worker so a cancellation that wins the handoff
+                        // back to the caller still knows which file must be deleted.
+                        previewHolder.set(path)
+                        registerPendingPreview(path)
+                    }
+                }
+                if (rendered == null) {
+                    Timber.e(
+                        "Preview cache could not be rendered for photoId=%d; keeping the previous record",
+                        photoId
+                    )
+                    return false
+                }
+                rendered
+            }
+            ensureNotReleased()
+
+            val liquifyRef = withContext(Dispatchers.IO) { writeLiquifyMesh(snapshot.liquifyMesh) }
+            ensureNotReleased()
+            if (!liquifyCleared && liquifyRef == null) {
+                Timber.e("Liquify displacement mesh could not be persisted for photoId=%d", photoId)
                 return false
             }
-            rendered
+            val finalGraph = graph.copy(geometry = graph.geometry.copy(liquify = liquifyRef))
+            val store = editStore()
+            if (store == null) {
+                Timber.e("EditorHostRegistry.editStore is null; edit cannot be persisted")
+                return false
+            }
+            // Commit point: a cancellation that raced the render must not reach the store.
+            currentCoroutineContext().ensureActive()
+            ensureNotReleased()
+            commitAttempted = true
+            withContext(Dispatchers.IO) {
+                store.saveEditForPhoto(
+                    photoId = photoId,
+                    graph = finalGraph,
+                    previewCachePath = previewPath
+                )
+            }
+            succeeded = true
+            return true
+        } finally {
+            val written = previewHolder.get()
+            if (written != null) {
+                removePendingPreview(written)
+                if (!succeeded) {
+                    // A cancellation inside the store's own transaction is ambiguous (the row may
+                    // have committed); keep the preview in that one case. Every earlier
+                    // cancellation/failure cannot be referenced by a row, so delete the orphan.
+                    val cancelledInsideCommit = commitAttempted && !currentCoroutineContext().isActive
+                    if (!cancelledInsideCommit) deletePreviewFile(written)
+                }
+            }
         }
-
-        val liquifyRef = withContext(Dispatchers.IO) { writeLiquifyMesh(snapshot.liquifyMesh) }
-        if (!liquifyCleared && liquifyRef == null) {
-            Timber.e("Liquify displacement mesh could not be persisted for photoId=%d", photoId)
-            return false
-        }
-        val finalGraph = graph.copy(geometry = graph.geometry.copy(liquify = liquifyRef))
-        val store = editStore()
-        if (store == null) {
-            Timber.e("EditorHostRegistry.editStore is null; edit cannot be persisted")
-            return false
-        }
-        // Commit point: a cancellation that raced the render must not reach the store.
-        currentCoroutineContext().ensureActive()
-        withContext(Dispatchers.IO) {
-            store.saveEditForPhoto(
-                photoId = photoId,
-                graph = finalGraph,
-                previewCachePath = previewPath
-            )
-        }
-        return true
     }
 
     /**

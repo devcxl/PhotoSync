@@ -92,6 +92,8 @@ internal class EditorSkyController(
     private var customAssets: List<SkyCustomAsset> = emptyList()
     private var hasSky: Boolean = true
     private var lastMaskRef: String = ""
+    @Volatile
+    private var released: Boolean = false
 
     init {
         refreshAssets()
@@ -120,12 +122,23 @@ internal class EditorSkyController(
             activeImportGeneration = null
             operationGeneration++
         }
+        if (previousJob?.isActive == true) {
+            Timber.i("Sky operation cancelled (run=%s)", barToken ?: runId)
+        }
         previousJob?.cancel()
         dismissSkyProgress(barToken)
     }
 
+    /** Cancels every sky task and ignores late callbacks after editor destruction. */
+    fun release() {
+        if (released) return
+        released = true
+        cancel()
+    }
+
     /** Handles a sky chip tap. */
     fun select(sky: SkyOps) {
+        if (released) return
         if (sky.assetType == SkyAssetType.NONE) {
             cancelActiveSegmentation(dismissProgress = true)
             commit(SkyOps())
@@ -149,7 +162,7 @@ internal class EditorSkyController(
 
     /** Handles one slider tick. */
     fun adjust(sky: SkyOps) {
-        if (sky.assetType == SkyAssetType.NONE) return
+        if (released || sky.assetType == SkyAssetType.NONE) return
         val graph = undoController.currentGraph
         if (graph.sky.maskRef.isBlank()) {
             ensureMaskAndApply(sky)
@@ -162,18 +175,20 @@ internal class EditorSkyController(
 
     /** Seals the coalesced `AI_SKY` step when the user lifts the slider. */
     fun endAdjustment() {
+        if (released) return
         undoController.onParameterRelease()
         onGraphCommitted(undoController.currentGraph, EditParameterKey.AI_SKY)
     }
 
     /** Computes this photo's own mask after a preset carried sky parameters. */
     fun ensureMaskForPreset(graph: EditGraph) {
-        if (!PresetSubjectGate.needsSkyMask(graph)) return
+        if (released || !PresetSubjectGate.needsSkyMask(graph)) return
         select(graph.sky)
     }
 
     /** Restores the `< 3 %` state after reopening a photo that already has a sky mask. */
     fun restore(graph: EditGraph) {
+        if (released) return
         val maskRef = graph.sky.maskRef
         if (maskRef.isBlank()) return
         val previousJob: Job?
@@ -201,6 +216,7 @@ internal class EditorSkyController(
 
     /** Reloads the imported sky library, for example after returning from the settings screen. */
     fun refreshAssets() {
+        if (released) return
         customAssets = customStore.list()
     }
 
@@ -211,11 +227,15 @@ internal class EditorSkyController(
      * keeping deletion non-modal and editable under the shared edit lock.
      */
     fun requestDeleteCustom(sha256: String) {
-        deleteCustom(sha256)
+        if (!released) deleteCustom(sha256)
     }
 
     /** Imports a user-selected JPEG and selects it on success. */
     fun importSky(input: InputStream) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
         cancelActiveSegmentation(dismissProgress = true)
         val generation: Long
         val lease: SkyImportLease
@@ -264,6 +284,7 @@ internal class EditorSkyController(
                     )
                 }
             } catch (cancel: CancellationException) {
+                Timber.i(cancel, "Sky import cancelled while preparing the image")
                 throw cancel
             } catch (error: Throwable) {
                 Timber.e(error, "The selected sky could not be decoded")
@@ -303,6 +324,7 @@ internal class EditorSkyController(
                     }
                 }
             } catch (cancel: CancellationException) {
+                Timber.i(cancel, "Sky import cancelled while staging the asset")
                 stagedInIo?.let { customStore.discardStaged(it) }
                 throw cancel
             } catch (error: Throwable) {
@@ -386,6 +408,9 @@ internal class EditorSkyController(
         val launched = scope.launch {
             try {
                 applySkyWhenMaskAvailable(sky, generation)
+            } catch (cancelled: CancellationException) {
+                Timber.i(cancelled, "Sky segmentation cancelled")
+                throw cancelled
             } finally {
                 synchronized(assetLock) {
                     if (operationGeneration == generation) {
@@ -559,6 +584,7 @@ internal class EditorSkyController(
      * [requestDeleteCustom] path.
      */
     internal fun deleteCustom(sha256: String) {
+        if (released) return
         val key = sha256.trim().lowercase()
         var cancelJob: Job? = null
         var cancelBarToken: Long? = null

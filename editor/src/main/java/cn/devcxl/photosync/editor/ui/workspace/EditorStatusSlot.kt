@@ -95,13 +95,18 @@ class EditorStatusSlot(
     private var feedbackTimeout: EditorStatusScheduledTask? = null
     private var feedbackToken: Int = 0
     private val textView: TextView = binding.editorStatusSlotText
+    private var released: Boolean = false
+
+    /** True once [release] has run for editor destruction. */
+    val isReleased: Boolean
+        get() = released
 
     init {
         textView.isFocusable = false
         textView.isFocusableInTouchMode = false
         textView.isLongClickable = false
         textView.setOnClickListener {
-            if (content == EditorStatusSlotContent.NEW_PHOTOS) {
+            if (!released && content == EditorStatusSlotContent.NEW_PHOTOS) {
                 resetSyncedPhotos()
             }
         }
@@ -129,22 +134,44 @@ class EditorStatusSlot(
      * priority and returns to the progress wording when released.
      */
     fun setProgress(@StringRes messageRes: Int) {
+        if (released) return
         progressText = binding.root.context.getString(messageRes)
         render()
     }
 
     /** Clears the sticky progress text, revealing feedback or the new-photo chip again. */
     fun clearProgress() {
-        if (progressText == null) return
+        if (released || progressText == null) return
         progressText = null
         render()
     }
 
+    /**
+     * Cancels pending timers and clears every transient slot state for editor destruction.
+     *
+     * Idempotent; late feedback, progress, compare, chip or timer callbacks after release are
+     * ignored so a destroyed editor can never rewrite the top bar status slot.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        cancelFeedbackTimeout()
+        isComparing = false
+        feedbackText = null
+        pendingFeedbackText = null
+        progressText = null
+        syncedPhotoCount = 0
+        textView.setOnClickListener(null)
+        render()
+    }
+
     override fun show(messageRes: Int) {
+        if (released) return
         show(binding.root.context.getString(messageRes))
     }
 
     override fun show(message: CharSequence) {
+        if (released) return
         if (isComparing) {
             // Keep only the latest feedback until the user releases compare; it gets a fresh
             // full timeout when the compare state ends.
@@ -169,7 +196,7 @@ class EditorStatusSlot(
      * @param comparing True while the original is held visible.
      */
     fun setComparing(comparing: Boolean) {
-        if (isComparing == comparing) return
+        if (released || isComparing == comparing) return
         isComparing = comparing
         if (!comparing) {
             val pending = pendingFeedbackText
@@ -184,12 +211,14 @@ class EditorStatusSlot(
 
     /** Records one newly synced photo and shows/updates the `+N` chip when priority allows. */
     fun recordSyncedPhoto() {
+        if (released) return
         syncedPhotoCount++
         render()
     }
 
     /** Clears the new-photo counter, used by the chip's tap action. */
     fun resetSyncedPhotos() {
+        if (released) return
         syncedPhotoCount = 0
         render()
     }
@@ -198,7 +227,7 @@ class EditorStatusSlot(
         cancelFeedbackTimeout()
         val token = ++feedbackToken
         feedbackTimeout = scheduler.schedule(FEEDBACK_DURATION_MS) {
-            if (token != feedbackToken) return@schedule
+            if (released || token != feedbackToken) return@schedule
             feedbackTimeout = null
             feedbackText = null
             render()

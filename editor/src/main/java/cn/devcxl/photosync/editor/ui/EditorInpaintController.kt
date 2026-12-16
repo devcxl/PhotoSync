@@ -139,6 +139,8 @@ internal class EditorInpaintController(
     private var installGeneration: Long = 0L
     private var installBarToken: Long? = null
     private var inferenceBarToken: Long? = null
+    @Volatile
+    private var released: Boolean = false
 
     private data class InstallTaskStart(val generation: Long, val previousJob: Job?)
 
@@ -199,6 +201,9 @@ internal class EditorInpaintController(
             installBarToken = null
             installGeneration++
         }
+        if (previousJob?.isActive == true || previousCancellation != null) {
+            Timber.i("Inpaint model install cancelled (run=%s)", previousBarToken ?: runId)
+        }
         previousCancellation?.cancel()
         previousJob?.cancel()
         previousBarToken?.let { inferenceBar.dismissIfCurrent(it) }
@@ -210,17 +215,29 @@ internal class EditorInpaintController(
      * The shared process manager stays alive; only a private test fallback is closed here.
      */
     fun release() {
+        if (released) return
         cancel()
+        released = true
+        val activeRun = synchronized(installLock) {
+            val token = inferenceBarToken
+            inferenceBarToken = null
+            token
+        }
+        activeRun?.let { inferenceBar.dismissIfCurrent(it) }
         if (ownsSessions) sessions.close()
     }
 
     /** Persists a user-selected `.onnx` file and continues the pending removal. */
     fun importModel(input: InputStream) {
+        if (released) {
+            closeStaleImportStream(input)
+            return
+        }
         importModel(input, guardRunId = null)
     }
 
     private fun importModel(input: InputStream, guardRunId: Long?) {
-        if (guardRunId != null && !inferenceBar.isRunCurrent(guardRunId)) {
+        if (released || (guardRunId != null && !inferenceBar.isRunCurrent(guardRunId))) {
             closeStaleImportStream(input)
             return
         }
@@ -272,6 +289,7 @@ internal class EditorInpaintController(
                         }
                     )
                 } catch (cancel: CancellationException) {
+                    Timber.i(cancel, "Inpaint model import cancelled")
                     throw cancel
                 } catch (error: Throwable) {
                     if (isInstallCurrent(generation)) {
@@ -301,6 +319,7 @@ internal class EditorInpaintController(
         onCanvasTransform(transform)
 
     override fun onInpaintInferenceStarted(): Long {
+        if (released) return 0L
         val runId = inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
         synchronized(installLock) { inferenceBarToken = runId }
         val cancel = onInpaintInferenceCancel
@@ -309,7 +328,7 @@ internal class EditorInpaintController(
     }
 
     override fun onInpaintInferenceProgress(runId: Long, percent: Int) {
-        if (!inferenceBar.isRunCurrent(runId)) return
+        if (released || !inferenceBar.isRunCurrent(runId)) return
         val clamped = percent.coerceIn(0, 100)
         scope.launch(mainDispatcher) {
             inferenceBar.updateProgressIfCurrent(runId, clamped)
@@ -356,6 +375,7 @@ internal class EditorInpaintController(
         }
 
     override fun onInpaintFailed(runId: Long?, cause: Throwable) {
+        if (released) return
         val effect = inferenceBar.withRunStateLock {
             if (runId == null) {
                 if (inferenceBar.hasActiveRun()) return@withRunStateLock null
@@ -525,13 +545,16 @@ internal class EditorInpaintController(
                 }
             }
         } catch (cancelled: CancellationException) {
+            Timber.i(cancelled, "Inpaint inference cancelled (run=%d)", runId)
             val committed = runner.committedBatches.lastOrNull()?.batchIndex ?: -1
-            notifyRemainingCoverage(
-                runId,
-                batches.batches.drop(committed + 1),
-                region,
-                onRemainingCoverageChanged
-            )
+            if (!released) {
+                notifyRemainingCoverage(
+                    runId,
+                    batches.batches.drop(committed + 1),
+                    region,
+                    onRemainingCoverageChanged
+                )
+            }
             throw cancelled
         }
     }
@@ -713,6 +736,7 @@ internal class EditorInpaintController(
     }
 
     private fun downloadModel(promptRunId: Long? = null) {
+        if (released) return
         if (promptRunId != null && !inferenceBar.isRunCurrent(promptRunId)) return
         val token = AiModelDownloadCancellation()
         val start = beginInstallTask(token)
@@ -764,6 +788,7 @@ internal class EditorInpaintController(
                     }
                 )
             } catch (cancel: CancellationException) {
+                Timber.i(cancel, "Inpaint model download cancelled")
                 resetInstallIfCurrent(generation)
                 throw cancel
             } catch (error: Throwable) {

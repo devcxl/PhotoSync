@@ -103,6 +103,7 @@ class BakeExporter(
         try {
             bakeBlocking(request, coroutine, onProgress)
         } catch (cancelled: CancellationException) {
+            cleanupCancelledOutput()
             throw cancelled
         } catch (oom: OutOfMemoryError) {
             Timber.e(oom, "Bake ran out of memory")
@@ -252,12 +253,22 @@ class BakeExporter(
             }
         )
         if (!isActive()) {
+            if (uri != null) {
+                runCatching { gallerySink.delete(uri) }
+                    .onFailure { error -> Timber.w(error, "Could not delete a cancelled export") }
+            }
+            cleanupCancelledOutput()
             throw CancellationException("Bake cancelled before publishing")
         }
         if (!encoded) {
             return BakeResult.Failure("gallery write failed")
         }
         return BakeResult.Success(uri, outWidth, outHeight, request.displayName)
+    }
+
+    private fun cleanupCancelledOutput() {
+        runCatching { gallerySink.cleanupPendingWrites() }
+            .onFailure { error -> Timber.w(error, "Could not clean pending export output") }
     }
 
     /**

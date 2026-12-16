@@ -67,6 +67,7 @@ internal class EditorCloudController(
     private var featherPx = CloudEditCommand.DEFAULT_FEATHER_PX.toInt()
     private var job: Job? = null
     private var progressRunId: Long? = null
+    private var released: Boolean = false
     private val geometryGuard = CloudGeometryGuard(
         undoController = undoController,
         host = { host },
@@ -88,6 +89,7 @@ internal class EditorCloudController(
      *   main thread does not read it again here.
      */
     fun refresh(enabled: Boolean = providers.isCloudEnabled()) {
+        if (released) return
         if (!enabled) {
             cancel()
             panel.setCloudPanelVisible(false)
@@ -107,25 +109,43 @@ internal class EditorCloudController(
      * restored mode together with the current graph-backed layer state.
      */
     fun restoreMode(mode: CloudEditMode) {
-        this.mode = mode
+        if (!released) this.mode = mode
     }
 
     /** Cancels a running generation; a committed layer is never touched. */
     fun cancel(runId: Long? = null) {
         if (runId != null && progressRunId != runId) return
         val activeRunId = progressRunId
-        if (job?.isActive == true) {
-            job?.cancel()
+        val activeJob = job
+        val wasActive = activeJob?.isActive == true
+        if (wasActive) {
+            Timber.i("Cloud edit cancelled (run=%s)", activeRunId)
+            activeJob?.cancel()
             if (activeRunId != null) host.hideProgress(activeRunId)
         }
         job = null
         progressRunId = null
+        if (wasActive && runId != null && !released) {
+            host.showFeedback(R.string.editor_cloud_cancelled)
+        }
     }
 
-    /** Cancels jobs owned by this controller. */
-    fun release() = cancel()
+    /** Cancels jobs owned by this controller and ignores any late callbacks. Idempotent. */
+    fun release() {
+        if (released) return
+        released = true
+        val activeRunId = progressRunId
+        val activeJob = job
+        val wasActive = activeJob?.isActive == true
+        if (wasActive) Timber.i("Cloud edit cancelled because the editor was destroyed")
+        activeJob?.cancel()
+        activeRunId?.let { host.hideProgress(it) }
+        job = null
+        progressRunId = null
+    }
 
     override fun onCloudModeSelected(mode: CloudEditMode) {
+        if (released) return
         if (!providers.isCloudEnabled()) {
             refresh()
             return
@@ -139,15 +159,18 @@ internal class EditorCloudController(
     }
 
     override fun onCloudPromptChanged(text: String) {
+        if (released) return
         prompt = text
     }
 
     override fun onCloudFeatherChanged(featherPx: Int) {
+        if (released) return
         this.featherPx = featherPx.coerceIn(0, MAX_FEATHER_PX)
         refresh()
     }
 
     override fun onCloudGenerateClicked() {
+        if (released) return
         if (!providers.isCloudEnabled()) {
             refresh()
             return
@@ -164,11 +187,13 @@ internal class EditorCloudController(
     }
 
     override fun onCloudOpacityChanged(opacity: Int) {
+        if (released) return
         val layer = undoController.currentGraph.cloudLayer ?: return
         host.onCloudLayerPreviewChanged(layer.copy(opacity = opacity.coerceIn(0, 100)))
     }
 
     override fun onCloudOpacityCommitted(opacity: Int) {
+        if (released) return
         val graph = undoController.currentGraph
         val layer = graph.cloudLayer ?: return
         val updated = opacity.coerceIn(0, 100)
@@ -177,6 +202,7 @@ internal class EditorCloudController(
     }
 
     override fun onCloudRemoveLayerClicked() {
+        if (released) return
         val graph = undoController.currentGraph
         if (graph.cloudLayer == null) return
         commit(graph.copy(cloudLayer = null), EditParameterKey.AI_CLOUD)
@@ -184,6 +210,7 @@ internal class EditorCloudController(
     }
 
     private fun startGeneration() {
+        if (released) return
         job?.cancel()
         job = scope.launch {
             val runId = host.showProgress(R.string.editor_cloud_progress_preparing, 0)
@@ -220,7 +247,10 @@ internal class EditorCloudController(
                 }
                 currentCoroutineContext().ensureActive()
                 if (!host.isProgressRunCurrent(runId)) return@launch
-                handleOutcome(runId, outcome)
+                if (!released) handleOutcome(runId, outcome)
+            } catch (cancelled: CancellationException) {
+                Timber.i(cancelled, "Cloud edit job cancelled (run=%s)", runId)
+                throw cancelled
             } finally {
                 host.hideProgress(runId)
                 if (progressRunId == runId) progressRunId = null

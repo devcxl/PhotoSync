@@ -201,6 +201,43 @@ class SubjectMaskWorkflowTest {
     }
 
     @Test
+    fun shouldCancelPendingMaskLoadAndIgnoreLateCommit_whenReleasedForDestroy() {
+        val root = temporaryFolder.root
+        val maskRef = "edits/1/subject_mask_${"c".repeat(64)}.png"
+        val undo = EditorUndoController(
+            EditGraph(subject = SubjectOps(maskRef = maskRef, bgMode = SubjectBackgroundMode.ORIGINAL))
+        )
+        val previewSession = previewSession(root)
+        val bar = AiInferenceBarController(RecordingProgressBarHost()) {}
+        val installer = installer(root, bar, mutableListOf(), installedManager(root, true))
+        val composites = GatedComposites(root)
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = stubRunner(root, bar, composites),
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.requestAdjustment(SubjectOps(blur = 35))
+        assertTrue("pending mask load should start", composites.started.await(5, TimeUnit.SECONDS))
+        workflow.release()
+        workflow.release()
+        composites.release.complete(Unit)
+        joinScope()
+
+        assertTrue("late load must not commit after destroy", commits.isEmpty())
+        assertEquals(0, undo.currentGraph.subject.blur)
+        workflow.requestAdjustment(SubjectOps(blur = 55))
+        joinScope()
+        assertTrue("late adjustment after destroy must not start work", commits.isEmpty())
+    }
+
+    @Test
     fun shouldClearStalePendingStateAndCommitAdjustment_whenTransparentPromptDismissedThenSliderDownloaded() {
         val root = temporaryFolder.root
         val undo = EditorUndoController()

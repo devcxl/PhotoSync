@@ -4,6 +4,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.util.Collections
+import java.util.concurrent.CancellationException
 
 import android.content.ContentResolver
 import android.content.ContentValues
@@ -69,6 +71,10 @@ internal fun <H : Any> saveViaScopedMediaStore(
         }
         backend.publishPending(handle)
         handle
+    } catch (e: CancellationException) {
+        cleanupPending(backend, handle, displayName)
+        Timber.i(e, "saveViaScopedMediaStore cancelled for %s", displayName)
+        null
     } catch (e: IOException) {
         cleanupPending(backend, handle, displayName)
         Timber.e(e, "saveViaScopedMediaStore I/O failed for %s", displayName)
@@ -108,6 +114,10 @@ internal fun <H : Any> saveViaLegacyBackend(
             backend.applyExifToTemp(displayName, writeExif)
         }
         backend.commitTempAndAnnounce(displayName, mime)
+    } catch (e: CancellationException) {
+        backend.deleteTemp(displayName)
+        Timber.i(e, "saveViaLegacyBackend cancelled for %s", displayName)
+        null
     } catch (e: IOException) {
         backend.deleteTemp(displayName)
         Timber.e(e, "saveViaLegacyBackend I/O failed for %s", displayName)
@@ -126,6 +136,11 @@ class MediaStoreGallerySink(
     private val contentResolver: ContentResolver
 ) : GallerySink {
 
+    private val pendingScopedUris: MutableSet<Uri> =
+        Collections.synchronizedSet(mutableSetOf())
+    private val pendingLegacyNames: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf())
+
     private val scopedBackend = object : ScopedMediaStoreBackend<Uri> {
         override fun insertPending(displayName: String, mime: String, relativePath: String): Uri? {
             if (Build.VERSION.SDK_INT < 29) return null
@@ -136,6 +151,7 @@ class MediaStoreGallerySink(
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             return contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?.also { pendingScopedUris += it }
         }
 
         override fun openWriteStream(handle: Uri): OutputStream? {
@@ -158,9 +174,11 @@ class MediaStoreGallerySink(
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }
             contentResolver.update(handle, values, null, null)
+            pendingScopedUris -= handle
         }
 
         override fun deleteEntry(handle: Uri) {
+            pendingScopedUris -= handle
             contentResolver.delete(handle, null, null)
         }
     }
@@ -181,8 +199,10 @@ class MediaStoreGallerySink(
         private fun tempFileFor(displayName: String): File =
             File(galleryDir(), "$displayName.tmp")
 
-        override fun openTempWriteStream(displayName: String): OutputStream =
-            FileOutputStream(tempFileFor(displayName))
+        override fun openTempWriteStream(displayName: String): OutputStream {
+            pendingLegacyNames += displayName
+            return FileOutputStream(tempFileFor(displayName))
+        }
 
         override fun applyExifToTemp(displayName: String, block: (ExifTagWriter) -> Unit) {
             val exif = ExifInterface(tempFileFor(displayName))
@@ -200,6 +220,7 @@ class MediaStoreGallerySink(
             if (!tmpFile.renameTo(finalFile)) {
                 throw IOException("Atomic rename from temp file failed for $displayName")
             }
+            pendingLegacyNames -= displayName
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DATA, finalFile.absolutePath)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -209,6 +230,7 @@ class MediaStoreGallerySink(
         }
 
         override fun deleteTemp(displayName: String) {
+            pendingLegacyNames -= displayName
             val pictures = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_PICTURES
             )
@@ -245,5 +267,34 @@ class MediaStoreGallerySink(
                 writeExif = writeExif
             )
         }
+    }
+
+    override fun cleanupPendingWrites() {
+        val uris = synchronized(pendingScopedUris) { pendingScopedUris.toList() }
+        uris.forEach { uri ->
+            pendingScopedUris -= uri
+            try {
+                contentResolver.delete(uri, null, null)
+            } catch (error: RuntimeException) {
+                Timber.w(error, "Could not clean up a pending gallery entry")
+            }
+        }
+        val names = synchronized(pendingLegacyNames) { pendingLegacyNames.toList() }
+        names.forEach { displayName ->
+            try {
+                legacyBackend.deleteTemp(displayName)
+            } catch (error: RuntimeException) {
+                pendingLegacyNames -= displayName
+                Timber.w(error, "Could not clean up a pending legacy export temp file")
+            }
+        }
+    }
+
+    override fun delete(uri: Uri): Boolean = try {
+        pendingScopedUris -= uri
+        contentResolver.delete(uri, null, null) > 0
+    } catch (error: RuntimeException) {
+        Timber.w(error, "Could not delete the cancelled gallery export entry")
+        false
     }
 }

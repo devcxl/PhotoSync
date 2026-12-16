@@ -399,8 +399,12 @@ internal class InpaintBrushController(
     fun cancelInference(runId: Long? = null) {
         if (runId != null && currentInferenceRunId != runId) return
         if (runId == null || currentInferenceRunId == runId) currentInferenceRunId = null
-        inferenceJob?.cancel()
+        val job = inferenceJob
         inferenceJob = null
+        if (job?.isActive == true) {
+            Timber.i("Inpaint brush inference cancelled (run=%s)", runId)
+        }
+        job?.cancel()
     }
 
     private fun finish(runId: Long, outcome: Result<Unit>?) {

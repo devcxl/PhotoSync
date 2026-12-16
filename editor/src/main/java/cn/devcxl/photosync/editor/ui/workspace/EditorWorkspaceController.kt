@@ -162,6 +162,7 @@ class EditorWorkspaceController(
     private var aiBarFailed = false
     private var aiBarProgress = 0
     private var aiBarCreated = false
+    private var aiInferenceBar: AiInferenceBarController? = null
     private var lastNonEmptyCanvasRect: CanvasRect? = null
     private var pendingLayoutWhileModal = false
     private var released = false
@@ -169,6 +170,19 @@ class EditorWorkspaceController(
     private var pendingFocusAnchor: View? = null
     private val lockedTopBarViews = mutableMapOf<View, Pair<Boolean, Float>>()
     private val lockedControls = mutableMapOf<View, Boolean>()
+    private val touchTargetListeners = mutableListOf<Pair<View, View.OnLayoutChangeListener>>()
+    private val rootLayoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+        val widthPx = right - left
+        val heightPx = bottom - top
+        if (widthPx != lastViewWidthPx || heightPx != lastViewHeightPx) {
+            lastViewWidthPx = widthPx
+            lastViewHeightPx = heightPx
+            refreshFromView(widthPx, heightPx)
+        }
+    }
+    private val scrollRestoreListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        applyPendingScrollAfterLayout()
+    }
 
     /** True once [release] has run for editor destruction. */
     val isReleased: Boolean
@@ -222,15 +236,7 @@ class EditorWorkspaceController(
             refreshFromView(view.width, view.height)
             insets
         }
-        binding.root.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-            val widthPx = right - left
-            val heightPx = bottom - top
-            if (widthPx != lastViewWidthPx || heightPx != lastViewHeightPx) {
-                lastViewWidthPx = widthPx
-                lastViewHeightPx = heightPx
-                refreshFromView(widthPx, heightPx)
-            }
-        }
+        binding.root.addOnLayoutChangeListener(rootLayoutListener)
         bindTopBarChrome()
         bindRail()
         bindDrawerCloseControl()
@@ -244,6 +250,7 @@ class EditorWorkspaceController(
     /** Re-measures the window after the activity handled a configuration change without recreating. */
     fun onConfigurationChanged() {
         if (released) return
+        // Configuration and window changes keep every in-flight task, lock, feedback and modal.
         lastViewWidthPx = -1
         lastViewHeightPx = -1
         if (isModalActive) {
@@ -302,6 +309,7 @@ class EditorWorkspaceController(
             }
         }
         inferenceBar = AiInferenceBarController(host, onCancelRequested)
+        aiInferenceBar = inferenceBar
         binding.aiInferenceCancel.setOnClickListener { inferenceBar.onActionClicked() }
         updateAiInferenceChrome()
         return inferenceBar
@@ -352,7 +360,15 @@ class EditorWorkspaceController(
      */
     fun release() {
         if (released) return
-        released = true
+        // Cancel in-flight canvas gestures and roll back only uncommitted strokes, just as resize
+        // and modal opening do. Release itself additionally cancels every async task through the
+        // activity's scope; this gesture step never starts or cancels an export/AI task.
+        binding.cropOverlayView.cancelActiveGesture()
+        binding.liquifyBrushOverlayView.cancelActiveGesture()
+        binding.bodyGuideOverlayView.cancelActiveGesture()
+        binding.inpaintBrushOverlayView.cancelActiveGesture()
+        resetTransientStateForDestroy()
+        host.onEditorDestroyed()
         pendingScrollY = null
         deferredScrollRestore = false
         pendingLayoutWhileModal = false
@@ -367,6 +383,47 @@ class EditorWorkspaceController(
         binding.editorModalScrim.visibility = View.GONE
         binding.editorModalScrim.clearFocus()
         binding.root.descendantFocusability = previousFocusability
+        unbindViewListeners()
+        released = true
+    }
+
+    private fun resetTransientStateForDestroy() {
+        isExporting = false
+        editLock.resetSilently()
+        applyOverlayEditLock(false)
+        unlockLockedViews()
+        applyExportVisualState(false)
+        binding.btnDoneSpinner.visibility = View.GONE
+        binding.btnDone.setImageDrawable(
+            ContextCompat.getDrawable(binding.btnDone.context, R.drawable.ic_editor_done_24)
+        )
+        binding.btnDone.isEnabled = true
+        statusSlot.clearProgress()
+        statusSlot.release()
+        aiBarActive = false
+        aiBarFailed = false
+        aiBarProgress = 0
+        aiInferenceBar?.dismiss()
+        updateAiInferenceChrome()
+    }
+
+    private fun unbindViewListeners() {
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root, null)
+        binding.root.removeOnLayoutChangeListener(rootLayoutListener)
+        binding.drawerScroll.removeOnLayoutChangeListener(scrollRestoreListener)
+        binding.drawerContent.removeOnLayoutChangeListener(scrollRestoreListener)
+        touchTargetListeners.forEach { (view, listener) ->
+            view.removeOnLayoutChangeListener(listener)
+        }
+        touchTargetListeners.clear()
+        binding.btnUndo.setOnClickListener(null)
+        binding.btnRedo.setOnClickListener(null)
+        binding.btnDone.setOnClickListener(null)
+        binding.btnExport.setOnClickListener(null)
+        binding.btnCompare.setOnTouchListener(null)
+        binding.btnDrawerClose.setOnClickListener(null)
+        binding.aiInferenceCancel.setOnClickListener(null)
+        railItems.values.forEach { it.setOnClickListener(null) }
     }
 
     /**
@@ -378,7 +435,7 @@ class EditorWorkspaceController(
      * @param transform Latest gesture transform.
      */
     fun onCanvasTransformChanged(transform: CanvasTransform) {
-        if (isModalActive) return
+        if (released || isModalActive) return
         canvasTransform = transform
     }
 
@@ -396,6 +453,7 @@ class EditorWorkspaceController(
         windowHeightDp: Float,
         insets: EditorWorkspaceInsets = EditorWorkspaceInsets.None
     ) {
+        if (released) return
         this.windowWidthDp = windowWidthDp
         this.windowHeightDp = windowHeightDp
         insetsDp = insets
@@ -422,7 +480,7 @@ class EditorWorkspaceController(
      * @param group Category to select.
      */
     fun selectCategory(group: EditorGroup) {
-        if (isModalActive) return
+        if (released || isModalActive) return
         val defaultTool = EditorToolCatalog.defaultToolFor(group)
         val nextTool = if (defaultTool != EditorTool.NONE) defaultTool else selectedTool
         val changed = group != selectedGroup || nextTool != selectedTool
@@ -440,7 +498,7 @@ class EditorWorkspaceController(
      * @param tool Sub-tool to select; unknown tools are ignored.
      */
     fun selectTool(tool: EditorTool) {
-        if (isModalActive) return
+        if (released || isModalActive) return
         val spec = EditorToolCatalog.specFor(tool) ?: return
         val changed = spec.group != selectedGroup || tool != selectedTool
         if (changed) rememberCurrentScroll()
@@ -459,6 +517,7 @@ class EditorWorkspaceController(
      * @param tool Current panel sub-tool.
      */
     fun syncPanelSelection(group: EditorGroup, tool: EditorTool) {
+        if (released) return
         val changed = group != selectedGroup || tool != selectedTool
         if (changed) rememberCurrentScroll()
         selectedGroup = group
@@ -475,6 +534,7 @@ class EditorWorkspaceController(
      * @param states Current modified flag per category.
      */
     fun updateCategoryModifiedStates(states: Map<EditorGroup, Boolean>) {
+        if (released) return
         states.forEach { (group, modified) -> categoryModifiedStates[group] = modified }
         updateRailDots()
     }
@@ -604,7 +664,7 @@ class EditorWorkspaceController(
 
     /** Toggles the parameter drawer and recomputes the budget. */
     fun toggleDrawer() {
-        if (isModalActive) return
+        if (released || isModalActive) return
         setDrawerExpanded(!isDrawerExpanded)
     }
 
@@ -614,7 +674,7 @@ class EditorWorkspaceController(
      * @param expanded True to open the drawer, false to collapse it to zero width.
      */
     fun setDrawerExpanded(expanded: Boolean) {
-        if (isModalActive) return
+        if (released || isModalActive) return
         if (isDrawerExpanded == expanded) return
         if (!expanded) rememberCurrentScroll()
         isDrawerExpanded = expanded
@@ -632,7 +692,7 @@ class EditorWorkspaceController(
      * @return True when a drawer was open and has now been closed.
      */
     fun closeDrawer(): Boolean {
-        if (isModalActive) return false
+        if (released || isModalActive) return false
         if (!isDrawerExpanded) return false
         setDrawerExpanded(false)
         return true
@@ -668,15 +728,22 @@ class EditorWorkspaceController(
      * @param comparing True while the original should be shown.
      */
     fun setComparing(comparing: Boolean) {
+        if (released) return
         if (isModalActive && comparing) return
         statusSlot.setComparing(comparing)
     }
 
     /** Shows inline status-slot feedback from the resource string [messageRes]. */
-    fun showFeedback(messageRes: Int) = statusSlot.show(messageRes)
+    fun showFeedback(messageRes: Int) {
+        if (released) return
+        statusSlot.show(messageRes)
+    }
 
     /** Shows inline status-slot feedback with an already localized [message]. */
-    fun showFeedback(message: CharSequence) = statusSlot.show(message)
+    fun showFeedback(message: CharSequence) {
+        if (released) return
+        statusSlot.show(message)
+    }
 
     /**
      * Starts or ends the non-blocking export state.
@@ -690,7 +757,7 @@ class EditorWorkspaceController(
      * @param exporting True when the bake starts, false when it finishes, fails or is cancelled.
      */
     fun setExporting(exporting: Boolean) {
-        if (isExporting == exporting) return
+        if (released || isExporting == exporting) return
         isExporting = exporting
         if (exporting) {
             editLock.setLocked(true)
@@ -710,7 +777,7 @@ class EditorWorkspaceController(
      * stay disabled until the export ends or fails.
      */
     fun refreshEditLockViews() {
-        if (!editLock.isLocked) return
+        if (released || !editLock.isLocked) return
         lockInteractiveControls(binding.drawerContent)
         lockInteractiveControls(binding.aspectChipScroll)
         lockInteractiveControls(binding.baseLookToggle)
@@ -721,7 +788,10 @@ class EditorWorkspaceController(
     }
 
     /** Records one synced photo for the status-slot chip. */
-    fun recordSyncedPhoto() = statusSlot.recordSyncedPhoto()
+    fun recordSyncedPhoto() {
+        if (released) return
+        statusSlot.recordSyncedPhoto()
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun bindTopBarChrome() {
@@ -767,13 +837,15 @@ class EditorWorkspaceController(
     private fun installTouchTarget(slot: View, target: View) {
         val fallbackSize = dpToPx(44f)
         slot.touchDelegate = TouchDelegate(Rect(0, 0, fallbackSize, fallbackSize), target)
-        slot.addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
+        val listener = View.OnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
             val width = right - left
             val height = bottom - top
             if (width > 0 && height > 0) {
                 view.touchDelegate = TouchDelegate(Rect(0, 0, width, height), target)
             }
         }
+        slot.addOnLayoutChangeListener(listener)
+        touchTargetListeners += slot to listener
     }
 
     private fun bindRail() {
@@ -797,11 +869,8 @@ class EditorWorkspaceController(
     }
 
     private fun installScrollRestoreObservers() {
-        val applyPending = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            applyPendingScrollAfterLayout()
-        }
-        binding.drawerScroll.addOnLayoutChangeListener(applyPending)
-        binding.drawerContent.addOnLayoutChangeListener(applyPending)
+        binding.drawerScroll.addOnLayoutChangeListener(scrollRestoreListener)
+        binding.drawerContent.addOnLayoutChangeListener(scrollRestoreListener)
     }
 
     private fun currentKey(): EditorPanelKey = EditorPanelKey(selectedGroup, selectedTool)

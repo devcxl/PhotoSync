@@ -35,13 +35,14 @@ internal class EditorModelImportLauncher(
     )
 
     private var pendingImport: PendingImport? = null
+    private var released: Boolean = false
 
     private val launcher = activity.registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         val pending = pendingImport
         pendingImport = null
-        if (pending != null) {
+        if (pending != null && !released) {
             dispatchSelectedUri(uri, pending.importer, pending.onCancelled)
         }
     }
@@ -70,8 +71,28 @@ internal class EditorModelImportLauncher(
 
     /** Opens the document picker and hands the chosen stream to [importer]. */
     fun launch(importer: (InputStream) -> Unit, onCancelled: () -> Unit = {}) {
+        if (released) {
+            onCancelled()
+            return
+        }
         pendingImport = PendingImport(importer, onCancelled)
         launcher.launch(arrayOf("application/octet-stream", "*/*"))
+    }
+
+    /**
+     * Drops the pending SAF request on editor destruction so a late picker result cannot call a
+     * destroyed activity's importer. The pending cancellation callback is invoked once. Idempotent.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        val pending = pendingImport
+        pendingImport = null
+        if (pending != null) {
+            Timber.i("Pending AI model import cancelled because the editor was destroyed")
+            runCatching { pending.onCancelled() }
+                .onFailure { error -> Timber.w(error, "Pending import cancellation callback failed") }
+        }
     }
 }
 

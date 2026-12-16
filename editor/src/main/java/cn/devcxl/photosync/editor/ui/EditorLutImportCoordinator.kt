@@ -5,6 +5,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -29,10 +32,15 @@ internal class EditorLutImportCoordinator(
     private val onGraphChanged: () -> Unit
 ) {
 
+    private var importJob: Job? = null
+    private var released: Boolean = false
+
     private val launcher = activity.registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri == null) {
+        if (released) {
+            Timber.d("Ignoring late LUT picker result after editor destruction")
+        } else if (uri == null) {
             Timber.d("LUT import cancelled")
         } else {
             import(uri)
@@ -41,15 +49,31 @@ internal class EditorLutImportCoordinator(
 
     /** Opens the system picker; `.cube` has no registered MIME type, so every document is offered. */
     fun launch() {
+        if (released) return
         launcher.launch(arrayOf(CUBE_MIME_FILTER))
     }
 
+    /** Cancels an in-flight import when the editor is destroyed. Idempotent. */
+    fun release() {
+        if (released) return
+        released = true
+        val job = importJob
+        importJob = null
+        if (job?.isActive == true) {
+            Timber.i("LUT import cancelled because the editor was destroyed")
+            job.cancel()
+        }
+    }
+
     private fun import(uri: Uri) {
-        activity.lifecycleScope.launch {
+        if (released) return
+        importJob = activity.lifecycleScope.launch {
             feedback.show(R.string.editor_lut_importing)
             val imported = withContext(Dispatchers.IO) {
                 EditorLutImporter.import(activity.contentResolver, lutStore, uri)
             }
+            currentCoroutineContext().ensureActive()
+            if (released) return@launch
             if (imported == null) {
                 feedback.show(R.string.editor_lut_import_failed)
                 return@launch

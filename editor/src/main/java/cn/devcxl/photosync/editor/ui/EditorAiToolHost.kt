@@ -79,6 +79,7 @@ internal class EditorAiToolHost(
         analysisProvider = analysisProvider
     )
     private var cloudEnabled = false
+    private var released = false
 
     init {
         rawDenoiseInstaller = RawDenoiseModelInstaller(
@@ -173,42 +174,65 @@ internal class EditorAiToolHost(
     }
 
     /** Routes a subject mode chip tap with its visible anchor for focus restoration. */
-    fun requestSubjectMode(mode: SubjectBackgroundMode, anchor: View? = null) =
-        subjectController.requestMode(mode, anchor)
+    fun requestSubjectMode(mode: SubjectBackgroundMode, anchor: View? = null) {
+        if (!released) subjectController.requestMode(mode, anchor)
+    }
 
     /** Routes a background swatch tap with its visible anchor for focus restoration. */
-    fun requestSubjectColor(argb: Int, anchor: View? = null) =
-        subjectController.requestColor(argb, anchor)
+    fun requestSubjectColor(argb: Int, anchor: View? = null) {
+        if (!released) subjectController.requestColor(argb, anchor)
+    }
 
     /** Restores the cut-out after reopening the editor. */
-    fun restoreSubject(graph: EditGraph) = subjectController.restore(graph)
+    fun restoreSubject(graph: EditGraph) {
+        if (!released) subjectController.restore(graph)
+    }
 
     /** Restores the `< 3 %` hint after reopening a photo that already carries a sky mask. */
-    fun restoreSky(graph: EditGraph) = skyController.restore(graph)
+    fun restoreSky(graph: EditGraph) {
+        if (!released) skyController.restore(graph)
+    }
 
     /** Restores the cloud panel's request shape after process recreation. */
-    fun restoreCloudMode(mode: CloudEditMode) = cloud.restoreMode(mode)
+    fun restoreCloudMode(mode: CloudEditMode) {
+        if (!released) cloud.restoreMode(mode)
+    }
 
     /** Routes a sky chip tap. */
-    fun requestSkySelected(sky: SkyOps) = skyController.select(sky)
+    fun requestSkySelected(sky: SkyOps) {
+        if (!released) skyController.select(sky)
+    }
 
     /** Routes one sky slider tick. */
-    fun requestSkyAdjusted(sky: SkyOps) = skyController.adjust(sky)
+    fun requestSkyAdjusted(sky: SkyOps) {
+        if (!released) skyController.adjust(sky)
+    }
 
     /** Seals the coalesced `AI_SKY` undo step. */
-    fun endSkyAdjustment() = skyController.endAdjustment()
+    fun endSkyAdjustment() {
+        if (!released) skyController.endAdjustment()
+    }
 
     /** Imported skies offered by the panel. */
-    fun skyCustomAssets(): List<SkyCustomAsset> = skyController.assets()
+    fun skyCustomAssets(): List<SkyCustomAsset> =
+        if (released) emptyList() else skyController.assets()
 
     /** True when the current photo has a usable sky region. */
-    fun skyHasSky(): Boolean = skyController.lastSegmentationHasSky()
+    fun skyHasSky(): Boolean = !released && skyController.lastSegmentationHasSky()
 
     /** Asks for confirmation before deleting an imported sky. */
-    fun requestSkyDelete(sha256: String) = skyController.requestDeleteCustom(sha256)
+    fun requestSkyDelete(sha256: String) {
+        if (!released) skyController.requestDeleteCustom(sha256)
+    }
 
     /** Imports a SAF-selected sky and selects it on success. */
-    fun importSky(input: InputStream) = skyController.importSky(input)
+    fun importSky(input: InputStream) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
+        skyController.importSky(input)
+    }
 
     /**
      * Computes the photo's own `SubjectMask` when an applied preset carries subject parameters.
@@ -218,7 +242,7 @@ internal class EditorAiToolHost(
      * still clears any pending subject slider generation so it cannot commit over the preset.
      */
     fun ensureSubjectMaskForPreset(graph: EditGraph) {
-        subjectController.ensureMaskForPreset()
+        if (!released) subjectController.ensureMaskForPreset()
     }
 
     /**
@@ -227,7 +251,9 @@ internal class EditorAiToolHost(
      * The classic segmenter needs no download, so this always runs on an eligible photo; a `< 3 %`
      * result only shows the gentle hint and leaves the graph's sky group as a no-op.
      */
-    fun ensureSkyMaskForPreset(graph: EditGraph) = skyController.ensureMaskForPreset(graph)
+    fun ensureSkyMaskForPreset(graph: EditGraph) {
+        if (!released) skyController.ensureMaskForPreset(graph)
+    }
 
     /** True when the P4 cloud switch is on; read off the main thread during [refreshCloudAvailability]. */
     fun isCloudEnabled(): Boolean = cloudEnabled
@@ -239,8 +265,10 @@ internal class EditorAiToolHost(
      * the editor: the cloud chip appears or disappears and the panel follows the active tool.
      */
     fun refreshCloudAvailability() {
+        if (released) return
         scope.launch {
             val enabled = withContext(Dispatchers.IO) { cloud.isEnabled() }
+            if (released) return@launch
             cloudEnabled = enabled
             cloud.refresh(enabled)
             panelProvider().refreshCloudAvailability()
@@ -249,6 +277,7 @@ internal class EditorAiToolHost(
 
     /** Shows the shared inference bar for the RAW-denoise run and returns its run id. */
     fun showRawDenoiseProgress(label: CharSequence, percent: Int): Long {
+        if (released) return 0L
         val runId = inferenceBar.show(label, percent)
         inferenceBar.setCancelHandler(runId) { onRawDenoiseCancel(runId) }
         return runId
@@ -256,15 +285,19 @@ internal class EditorAiToolHost(
 
     /** Updates the shared inference bar of [runId] for the RAW-denoise run. */
     fun updateRawDenoiseProgress(runId: Long, label: CharSequence, percent: Int) {
+        if (released) return
         inferenceBar.updateLabel(runId, label)
         inferenceBar.updateProgress(runId, percent)
     }
 
     /** Hides the shared inference bar of [runId] after the RAW-denoise run finished. */
-    fun hideRawDenoiseProgress(runId: Long) = inferenceBar.dismiss(runId)
+    fun hideRawDenoiseProgress(runId: Long) {
+        if (released) return
+        inferenceBar.dismiss(runId)
+    }
 
     /** True when [runId] is still the active, non-cancelled AI inference run. */
-    fun isAiRunCurrent(runId: Long): Boolean = inferenceBar.isRunCurrent(runId)
+    fun isAiRunCurrent(runId: Long): Boolean = !released && inferenceBar.isRunCurrent(runId)
 
     /**
      * Shows the shared failure state of [runId], or a fresh failure when no run started.
@@ -272,6 +305,7 @@ internal class EditorAiToolHost(
      * @return False when another run currently owns the bar and this stale failure was ignored.
      */
     fun showRawDenoiseFailure(runId: Long?, label: CharSequence): Boolean {
+        if (released) return false
         if (runId != null) {
             if (!inferenceBar.isRunCurrent(runId)) return false
             inferenceBar.fail(runId, label)
@@ -286,24 +320,35 @@ internal class EditorAiToolHost(
     fun isRawDenoiseModelInstalled(): Boolean = rawDenoiseInstaller.isInstalled()
 
     /** Shows the shared install sheet; [onReady] runs after a verified install. */
-    fun requestRawDenoiseModel(onReady: () -> Unit) = rawDenoiseInstaller.requestInstall(onReady)
+    fun requestRawDenoiseModel(onReady: () -> Unit) {
+        if (!released) rawDenoiseInstaller.requestInstall(onReady)
+    }
 
     /** Imports a SAF-selected `.onnx` file and enables the pending RAW-denoise request. */
-    fun importRawDenoiseModel(input: InputStream) = rawDenoiseInstaller.import(input)
+    fun importRawDenoiseModel(input: InputStream) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
+        rawDenoiseInstaller.import(input)
+    }
 
     /** Cancels every AI job and drops the listeners; the shared ORT session stays alive. */
     fun release() {
+        if (released) return
+        released = true
         binding.subjectPanel.root.gradingListener = null
         cloud.release()
-        rawDenoiseInstaller.cancel()
+        rawDenoiseInstaller.release()
         inpaintTools.release()
         subjectController.release()
-        skyController.cancel()
+        skyController.release()
         inferenceBar.dismiss()
     }
 
     /** Convenience for the activity's tool-change hook. */
     fun onToolChanged(tool: EditorTool) {
+        if (released) return
         if (tool == EditorTool.AI_ERASE) inpaintTools.onToolOpened()
         if (tool == EditorTool.AI_SKY) skyController.refreshAssets()
         if (tool == EditorTool.AI_CLOUD) cloud.refresh()

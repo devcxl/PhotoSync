@@ -55,6 +55,8 @@ internal class SubjectModelInstaller(
     private var cancellation: AiModelDownloadCancellation? = null
     private var taskGeneration: Long = 0L
     private var activeBarToken: Long? = null
+    @Volatile
+    private var released: Boolean = false
 
     private data class TaskStart(val generation: Long, val previousJob: Job?)
 
@@ -89,9 +91,19 @@ internal class SubjectModelInstaller(
             activeBarToken = null
             taskGeneration++
         }
+        if (previousJob?.isActive == true || previousCancellation != null) {
+            Timber.i("Subject model install cancelled (run=%s)", barToken ?: runId)
+        }
         previousCancellation?.cancel()
         previousJob?.cancel()
         barToken?.let { inferenceBar.dismissIfCurrent(it) }
+    }
+
+    /** Cancels the active download/import and ignores later callbacks after destruction. */
+    fun release() {
+        if (released) return
+        cancel()
+        released = true
     }
 
     /** True when a download, import or its hand-over is still running. */
@@ -99,6 +111,7 @@ internal class SubjectModelInstaller(
 
     /** Shows the shared reason sentence of the last real attempt, or the generic hint if none. */
     fun showUnavailable() {
+        if (released) return
         val reason = downloads.lastProbeResult(spec).failureReason
         val message = if (reason != null) {
             context.getString(AiModelFailureUiCopy.of(reason).messageRes)
@@ -120,6 +133,10 @@ internal class SubjectModelInstaller(
         trigger: View? = null,
         onImportSelected: () -> Unit = {}
     ): Boolean {
+        if (released) {
+            onDismiss()
+            return false
+        }
         val state = AiModelInstallUi.idle(
             spec = spec,
             installed = downloads.isInstalled(spec),
@@ -176,6 +193,10 @@ internal class SubjectModelInstaller(
         onReady: suspend (File, Long) -> Unit,
         onFailed: () -> Unit
     ) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
         val start = beginTask(newCancellation = null)
         val generation = start.generation
         val launched = try {
@@ -219,6 +240,7 @@ internal class SubjectModelInstaller(
                         if (isCurrentTask(generation)) onFailed()
                     }
                 } catch (cancel: CancellationException) {
+                    Timber.i(cancel, "Local MODNet model import cancelled")
                     resetIfCurrent(generation)
                     throw cancel
                 } catch (error: Throwable) {
@@ -253,6 +275,7 @@ internal class SubjectModelInstaller(
         onReady: suspend (File, Long) -> Unit,
         onFailed: () -> Unit
     ) {
+        if (released) return
         val token = AiModelDownloadCancellation()
         val start = beginTask(token)
         val generation = start.generation
@@ -321,6 +344,7 @@ internal class SubjectModelInstaller(
                     if (isCurrentTask(generation)) onFailed()
                 }
             } catch (cancel: CancellationException) {
+                Timber.i(cancel, "MODNet model download cancelled")
                 resetIfCurrent(generation)
                 throw cancel
             } catch (error: Throwable) {

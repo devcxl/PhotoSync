@@ -83,6 +83,7 @@ internal class EditorPortraitCoordinator(
      * for [source] if it has not happened yet.
      */
     fun onPortraitEntered(source: EditorSource?) {
+        if (released) return
         if (analysisRequested && analysis == null) startAnalysis() else requestAnalysis(source)
         startDownload()
     }
@@ -114,9 +115,11 @@ internal class EditorPortraitCoordinator(
             val faceWarp = withContext(Dispatchers.Default) {
                 if (graph.portrait.reshape.isIdentity()) null else current.faceWarp(graph.portrait.reshape)
             }
+            if (released) return@launch
             val bodyWarp = withContext(Dispatchers.Default) {
                 if (graph.portrait.body.isIdentity()) null else current.bodyWarp(graph.portrait.body)
             }
+            if (released) return@launch
             renderer.setPortraitWarp(faceWarp, bodyWarp)
             onWarpsPublished()
         }
@@ -129,10 +132,18 @@ internal class EditorPortraitCoordinator(
      * leaves [analysisMutex]; closing a task mid-`detect` would abort native code.
      */
     fun release() {
+        if (released) return
         released = true
+        val active = downloadJob?.isActive == true ||
+            analysisJob?.isActive == true ||
+            warpJob?.isActive == true
+        if (active) Timber.i("Portrait analysis cancelled because the editor was destroyed")
         downloadJob?.cancel()
         analysisJob?.cancel()
         warpJob?.cancel()
+        downloadJob = null
+        analysisJob = null
+        warpJob = null
         if (analysisMutex.tryLock()) {
             try {
                 engine.release()
@@ -145,7 +156,7 @@ internal class EditorPortraitCoordinator(
     }
 
     private fun startDownload() {
-        if (downloadJob?.isActive == true || downloads.isDownloaded) return
+        if (released || downloadJob?.isActive == true || downloads.isDownloaded) return
         downloadJob = scope.launch {
             val model = downloads.ensureModel() ?: return@launch
             analysisMutex.withLock {
@@ -153,6 +164,7 @@ internal class EditorPortraitCoordinator(
                 val upgraded = withContext(Dispatchers.Default) {
                     engine.upgradeToMulticlass(model)
                 }
+                if (released) return@withLock
                 if (!upgraded) {
                     Timber.w("The downloaded portrait model could not be loaded; staying offline")
                     return@withLock
@@ -187,6 +199,7 @@ internal class EditorPortraitCoordinator(
                 Timber.w("Portrait analysis produced no skin mask")
                 return
             }
+            if (released) return
             analysis = result
             renderer.setSkinMask(result.skinMask)
             onWarpsPublished()
