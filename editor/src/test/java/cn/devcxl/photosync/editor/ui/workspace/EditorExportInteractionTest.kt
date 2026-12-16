@@ -5,6 +5,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 
+import android.app.Activity
 import android.net.Uri
 import android.os.SystemClock
 import android.view.LayoutInflater
@@ -34,9 +35,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowListPopupWindow
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
 
@@ -335,6 +338,85 @@ class EditorExportInteractionTest {
 
         controller.setExporting(false)
         assertTrue(binding.rawDenoisePanel.rawDenoiseSwitch.isEnabled)
+    }
+
+    @Test
+    fun shouldLockRawDenoiseIsoSpinnerWhileExportingAndRestoreSelectionAfterUnlock() {
+        prepare()
+        panelHost.cloudAvailable = true
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_RAW_DENOISE)
+        layout(800f, 360f)
+        undo.onParameterDrag(
+            undo.currentGraph.copy(
+                rawDenoise = undo.currentGraph.rawDenoise.copy(enabled = true, isoOverride = 1600)
+            ),
+            EditParameterKey.AI_RAW_DENOISE
+        )
+        undo.onParameterRelease()
+        panel.refresh()
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.setContentView(binding.root)
+        ShadowLooper.idleMainLooper()
+        val spinner = binding.rawDenoisePanel.rawDenoiseIsoSpinner
+        assertEquals(View.VISIBLE, spinner.visibility)
+        assertTrue(spinner.isEnabled)
+        val graphBefore = undo.currentGraph
+        val lockedSelection = spinner.selectedItemPosition
+        val targetIndex = 6
+        assertTrue(targetIndex < spinner.adapter.count)
+
+        controller.setExporting(true)
+
+        assertFalse("RAW ISO spinner itself must be disabled while exporting", spinner.isEnabled)
+        dispatchTouchAt(
+            spinner,
+            MotionEvent.ACTION_DOWN,
+            spinner.width / 2f,
+            spinner.height / 2f
+        )
+        dispatchTouchAt(
+            spinner,
+            MotionEvent.ACTION_UP,
+            spinner.width / 2f,
+            spinner.height / 2f
+        )
+        ShadowLooper.idleMainLooper()
+        assertNull(
+            "disabled RAW ISO spinner must not expand its popup",
+            ShadowListPopupWindow.getLatestListPopupWindow()
+        )
+        assertEquals(lockedSelection, spinner.selectedItemPosition)
+        assertEquals(graphBefore, undo.currentGraph)
+
+        spinner.setSelection(targetIndex)
+        ShadowLooper.idleMainLooper()
+        assertEquals(
+            "locked spinner selection must not mutate EditGraph",
+            graphBefore,
+            undo.currentGraph
+        )
+        assertEquals(
+            "locked spinner UI must resync to the unchanged graph value",
+            lockedSelection,
+            spinner.selectedItemPosition
+        )
+
+        controller.setExporting(false)
+
+        assertTrue("RAW ISO spinner must recover after unlock", spinner.isEnabled)
+        assertEquals(graphBefore, undo.currentGraph)
+        spinner.setSelection(targetIndex)
+        ShadowLooper.idleMainLooper()
+        assertEquals(
+            "selection is committed to EditGraph again after unlock",
+            3200,
+            undo.currentGraph.rawDenoise.isoOverride
+        )
     }
 
     @Test
@@ -748,9 +830,9 @@ class EditorExportInteractionTest {
         x: Float,
         y: Float,
         time: Long = SystemClock.uptimeMillis()
-    ) {
+    ): Boolean {
         val event = MotionEvent.obtain(time, time, action, x, y, 0)
-        try {
+        return try {
             view.dispatchTouchEvent(event)
         } finally {
             event.recycle()

@@ -788,12 +788,13 @@ class EditorWorkspaceController(
     }
 
     private fun isLockableControl(view: View): Boolean {
-        if (view is ViewGroup) return false
-        if (view is DialSeekBar || view is SeekBar || view is CompoundButton ||
-            view is Spinner || view is EditText || view is CurveCanvasView
-        ) {
-            return true
+        // Spinner is itself a ViewGroup; check concrete interactive controls before the container
+        // early-return so the RAW ISO selector is disabled instead of only its children.
+        when (view) {
+            is Spinner, is DialSeekBar, is SeekBar, is CompoundButton, is EditText,
+            is CurveCanvasView -> return true
         }
+        if (view is ViewGroup) return false
         return view.isClickable || view.isLongClickable
     }
 

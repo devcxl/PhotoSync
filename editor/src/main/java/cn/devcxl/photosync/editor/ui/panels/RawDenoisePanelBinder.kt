@@ -92,7 +92,11 @@ internal class RawDenoisePanelBinder(
                     id: Long
                 ) {
                     if (suppressSpinnerCallback || !binding.rawDenoiseIsoSpinner.isShown) return
-                    if (isEditLocked() || !host.isLinearRawSource()) return
+                    if (isEditLocked()) {
+                        undoController.currentGraph.rawDenoise.isoOverride?.let(::selectSpinnerIso)
+                        return
+                    }
+                    if (!host.isLinearRawSource()) return
                     val iso = isoChoices.getOrNull(position) ?: return
                     val current = undoController.currentGraph.rawDenoise
                     if (current.isoOverride == iso) return

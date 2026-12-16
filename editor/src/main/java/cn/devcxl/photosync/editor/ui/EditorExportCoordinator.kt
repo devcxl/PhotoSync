@@ -57,7 +57,9 @@ internal class EditorExportCoordinator(
      * Starts a bake for [graph].
      *
      * Duplicate calls while a bake is running are ignored. Missing gallery service and every
-     * completion/failure/cancellation path are reported through [feedback].
+     * completion/failure/cancellation path release the export state; user-visible outcomes use
+     * [feedback]. Scope cancellation (for example editor destruction) still resets the lock,
+     * spinner and progress in `finally` but intentionally skips a completion/failure message.
      *
      * @param sourcePath Original JPEG/RAW file of the edited photo.
      * @param photoId Photo id, used for the fallback display name and to keep the photo registered
