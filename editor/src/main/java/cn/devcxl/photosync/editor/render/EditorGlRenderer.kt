@@ -108,28 +108,12 @@ internal class EditorGlRenderer(
         get() = viewportWidth to viewportHeight
 
     /**
-     * Called on the GL thread when a surface size/geometry change needs one redraw frame to present
-     * the new GL viewport/letterbox state. Production wires this to the hosting GLSurfaceView.
-     */
-    internal var requestSurfaceRedraw: (() -> Unit)? = null
-
-    /**
      * Test seam: when set, [onDrawFrame] stops after resolving geometry and invokes this callback
      * instead of touching GLES20. Production keeps this null.
      */
     internal var frameDrawSeam: ((CanvasFrameGeometry) -> Unit)? = null
 
-    private var lastDrawnFrameKey: FrameGeometryKey? = null
-    private var lastRequestedFrameKey: FrameGeometryKey? = null
-
     private data class RequestedCanvasGeometry(
-        val canvasRect: CanvasRect,
-        val transform: CanvasViewportTransform
-    )
-
-    private data class FrameGeometryKey(
-        val viewportWidth: Int,
-        val viewportHeight: Int,
         val canvasRect: CanvasRect,
         val transform: CanvasViewportTransform
     )
@@ -186,8 +170,6 @@ internal class EditorGlRenderer(
         pipeline.init(preferEs3)
         applySourceMetadata(stagedSource)
         hasSurface = false
-        lastDrawnFrameKey = null
-        lastRequestedFrameKey = null
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -200,30 +182,16 @@ internal class EditorGlRenderer(
         viewportHeight = surfaceHeight
         hasSurface = true
         if (sizeChanged) {
-            // A new surface size invalidates the previous swap-chain content; the next matching
-            // frame must be drawn once rather than assuming an earlier buffer is still valid.
-            lastDrawnFrameKey = null
-            lastRequestedFrameKey = null
             // The GLSurfaceView itself is laid out on the canvas rectangle, so the GL viewport is
-            // the surface-local origin; the window offset is applied by the view tree.
+            // the surface-local origin; the window offset is applied by the view tree. The
+            // framework already schedules the draw frame after onSurfaceChanged, so the renderer
+            // must not request a second one here.
             applyGlViewport(surfaceWidth, surfaceHeight)
         }
         val requested = requestedGeometry
         val published = requested.canvasRect
         glAppliedCanvasRect = effectiveCanvasRect(published, surfaceWidth, surfaceHeight)
         glAppliedTransform = requested.transform
-        if (surfaceMatchesCanvas(published, surfaceWidth, surfaceHeight)) {
-            val key = FrameGeometryKey(
-                viewportWidth = surfaceWidth,
-                viewportHeight = surfaceHeight,
-                canvasRect = glAppliedCanvasRect,
-                transform = glAppliedTransform
-            )
-            if (key != lastDrawnFrameKey && key != lastRequestedFrameKey) {
-                lastRequestedFrameKey = key
-                requestSurfaceRedraw?.invoke()
-            }
-        }
     }
 
     /**
@@ -283,11 +251,9 @@ internal class EditorGlRenderer(
         val geometry = resolveFrameGeometry() ?: return
         glAppliedCanvasRect = geometry.canvasRect
         glAppliedTransform = geometry.transform
-        val key = geometry.frameKey()
         val seam = frameDrawSeam
         if (seam != null) {
             seam(geometry)
-            lastDrawnFrameKey = key
             return
         }
         if (pipeline.uploadPending(preferEs3)) {
@@ -303,7 +269,6 @@ internal class EditorGlRenderer(
         val activeTexture = if (useCompare) compareTexture else pipeline.activeTexture(state.useFastProxy)
         if (activeTexture == 0) {
             lastPassCDrawCalls = 0
-            lastDrawnFrameKey = key
             return
         }
         val (srcW, srcH) = if (useCompare) {
@@ -336,7 +301,6 @@ internal class EditorGlRenderer(
             )
         )
         lastPassCDrawCalls = pipeline.lastPassCDrawCalls
-        lastDrawnFrameKey = key
     }
 
     private fun normalizePublishedRect(rect: CanvasRect): CanvasRect =
@@ -373,13 +337,6 @@ internal class EditorGlRenderer(
             height = height.toFloat()
         )
     }
-
-    private fun CanvasFrameGeometry.frameKey(): FrameGeometryKey = FrameGeometryKey(
-        viewportWidth = viewportWidth,
-        viewportHeight = viewportHeight,
-        canvasRect = canvasRect,
-        transform = transform
-    )
 
     /** Stages [source] for upload on the GL thread and adopts its dimensions and gain metadata. */
     fun setSource(source: EditorSource) {

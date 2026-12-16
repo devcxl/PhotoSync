@@ -8,9 +8,10 @@ import org.junit.Test
 /**
  * Seam under test: [EditorGlRenderer] surface/geometry coordination without real GL.
  *
- * Main-thread rectangle publication only updates the requested geometry snapshot; the GL thread
- * applies the actual surface size to GL viewport/rectangle/transform in `onSurfaceChanged`, and a
- * frame is drawn only when the actual surface matches the published rectangle.
+ * The harness models the standard `GLSurfaceView`/GLThread contract: `onWindowResize` marks a
+ * pending draw and size change, `onSurfaceChanged` applies the actual surface size, and the
+ * framework immediately runs `onDrawFrame` for that pending resize. A transform-only update still
+ * relies on the main-thread `requestRender` pending flag.
  */
 class EditorGlRendererSurfaceSyncTest {
 
@@ -27,11 +28,10 @@ class EditorGlRendererSurfaceSyncTest {
         assertEquals("main publish must not call glViewport", emptyList<Pair<Int, Int>>(), harness.viewportCalls)
         assertEquals(1 to 1, harness.renderer.currentViewportSize)
         assertEquals(CanvasRect.Empty, harness.renderer.appliedCanvasRect)
-        assertEquals(0, harness.redrawRequests)
         assertFalse(harness.pendingRender)
 
         harness.mainRequestRender()
-        assertFalse("no surface yet must skip drawing", harness.drain())
+        assertEquals("no surface yet must skip drawing", 0, harness.glThreadStep())
         assertTrue(harness.drawn.isEmpty())
     }
 
@@ -42,16 +42,15 @@ class EditorGlRendererSurfaceSyncTest {
         val transform = CanvasViewportTransform(2.5f, 0.15f, -0.12f)
         harness.publish(rect, transform)
 
-        harness.surface(476, 276)
+        harness.windowResize(476, 276)
+        assertEquals("frame is drawn by the GLThread pass", 0, harness.drawn.size)
+        assertEquals(1, harness.glThreadStep())
 
         assertEquals(listOf(476 to 276), harness.viewportCalls)
-        assertEquals(1, harness.redrawRequests)
+        assertEquals(476 to 276, harness.renderer.currentViewportSize)
         assertEquals(rect, harness.renderer.appliedCanvasRect)
         assertEquals(transform, harness.renderer.appliedCanvasTransform)
-        assertEquals(476 to 276, harness.renderer.currentViewportSize)
-        assertTrue(harness.pendingRender)
-
-        assertTrue(harness.drain())
+        assertFalse(harness.pendingRender)
         assertEquals(1, harness.drawn.size)
         val frame = harness.drawn.single()
         assertEquals(476, frame.viewportWidth)
@@ -60,21 +59,9 @@ class EditorGlRendererSurfaceSyncTest {
         assertEquals(transform, frame.transform)
         assertFrameLetterboxMatches(frame, imageAspect = 1.5f)
 
-        // Duplicate callback after drawing must not request or produce another frame.
-        harness.surface(476, 276)
-        assertEquals(1, harness.redrawRequests)
-        assertFalse(harness.pendingRender)
-        assertFalse(harness.drain())
-
-        // A same-size transform change draws with the existing surface size and viewport.
-        val nextTransform = CanvasViewportTransform(1.75f, 0.1f, 0.05f)
-        harness.renderer.canvasTransform = nextTransform
-        harness.mainRequestRender()
-        assertTrue(harness.drain())
-        assertEquals(2, harness.drawn.size)
-        assertEquals(nextTransform, harness.drawn.last().transform)
-        assertEquals(listOf(476 to 276), harness.viewportCalls)
-        assertEquals(1, harness.redrawRequests)
+        // No duplicate frame from the same surface state.
+        assertEquals(0, harness.glThreadStep())
+        assertEquals(1, harness.drawn.size)
 
         // Main-thread rectangle publication after surface setup still leaves GL state untouched.
         val pendingRect = CanvasRect(40f, 72f, 348f, 240f)
@@ -86,31 +73,82 @@ class EditorGlRendererSurfaceSyncTest {
     }
 
     @Test
+    fun shouldDrawOneFrame_whenOnlyTransformChangesWithoutSurfaceChange() {
+        val harness = GlHarness()
+        val rect = CanvasRect(32f, 68f, 476f, 276f)
+        harness.publish(rect, CanvasViewportTransform())
+        harness.windowResize(476, 276)
+        assertEquals(1, harness.glThreadStep())
+        assertEquals(1, harness.drawn.size)
+
+        val nextTransform = CanvasViewportTransform(1.75f, 0.1f, 0.05f)
+        harness.renderer.canvasTransform = nextTransform
+        harness.mainRequestRender()
+        assertEquals(1, harness.glThreadStep())
+
+        assertEquals(2, harness.drawn.size)
+        assertEquals(nextTransform, harness.drawn.last().transform)
+        assertEquals(476 to 276, harness.drawn.last().viewportWidth to harness.drawn.last().viewportHeight)
+        assertEquals(listOf(476 to 276), harness.viewportCalls)
+        assertFalse(harness.pendingRender)
+        assertEquals(0, harness.glThreadStep())
+    }
+
+    @Test
+    fun shouldDrawExactlyOneFrame_whenResizeMatchesSurface() {
+        val harness = GlHarness()
+        val oldRect = CanvasRect(32f, 68f, 476f, 276f)
+        harness.publish(oldRect, CanvasViewportTransform())
+        harness.windowResize(476, 276)
+        assertEquals(1, harness.glThreadStep())
+        assertEquals(1, harness.drawn.size)
+
+        val newRect = CanvasRect(32f, 68f, 348f, 276f)
+        val newTransform = CanvasViewportTransform(2.0f, 0.2f, -0.1f)
+        harness.publish(newRect, newTransform)
+        // The main-thread redraw request may already be pending before layout reports the resize.
+        harness.mainRequestRender()
+        harness.windowResize(348, 276)
+
+        assertEquals("matching resize must draw exactly one frame", 1, harness.glThreadStep())
+        assertEquals(2, harness.drawn.size)
+        val frame = harness.drawn.last()
+        assertEquals(348, frame.viewportWidth)
+        assertEquals(276, frame.viewportHeight)
+        assertEquals(newRect, frame.canvasRect)
+        assertEquals(newTransform, frame.transform)
+        assertFrameLetterboxMatches(frame, imageAspect = 1.5f)
+        assertFalse("renderer must not leave a second frame pending", harness.pendingRender)
+        assertEquals(0, harness.glThreadStep())
+        assertEquals(2, harness.drawn.size)
+    }
+
+    @Test
     fun shouldSkipEarlyMainRedrawUntilMatchingSurfaceArrives_andDrawOnce() {
         val harness = GlHarness()
         val oldRect = CanvasRect(32f, 68f, 476f, 276f)
-        val oldTransform = CanvasViewportTransform()
-        harness.publish(oldRect, oldTransform)
-        harness.surface(476, 276)
-        assertTrue(harness.drain())
+        harness.publish(oldRect, CanvasViewportTransform())
+        harness.windowResize(476, 276)
+        assertEquals(1, harness.glThreadStep())
         harness.drawn.clear()
-        val baseRedrawRequests = harness.redrawRequests
 
         val newRect = CanvasRect(32f, 68f, 348f, 276f)
         val newTransform = CanvasViewportTransform(2.0f, 0.2f, -0.1f)
         harness.publish(newRect, newTransform)
         harness.mainRequestRender()
 
-        // A late callback for the old surface must not request a frame or draw stale geometry.
-        harness.surface(476, 276)
-        assertEquals(baseRedrawRequests, harness.redrawRequests)
-        assertFalse("early main redraw must skip while surface is old", harness.drain())
+        // Early main redraw happens while the actual surface still has the old size.
+        assertEquals(0, harness.glThreadStep())
         assertTrue(harness.drawn.isEmpty())
 
-        // The matching surface callback applies the new size and requests the single frame.
-        harness.surface(348, 276)
-        assertEquals(baseRedrawRequests + 1, harness.redrawRequests)
-        assertTrue(harness.drain())
+        // A late callback for the old surface must also skip drawing stale geometry.
+        harness.windowResize(476, 276)
+        assertEquals(0, harness.glThreadStep())
+        assertTrue(harness.drawn.isEmpty())
+
+        // The matching surface pass draws exactly one consistent frame.
+        harness.windowResize(348, 276)
+        assertEquals(1, harness.glThreadStep())
         assertEquals(1, harness.drawn.size)
         val frame = harness.drawn.single()
         assertEquals(348, frame.viewportWidth)
@@ -119,10 +157,8 @@ class EditorGlRendererSurfaceSyncTest {
         assertEquals(newTransform, frame.transform)
         assertFrameLetterboxMatches(frame, imageAspect = 1.5f)
 
-        // A repeated matching surface callback must not schedule another frame.
-        harness.surface(348, 276)
-        assertEquals(baseRedrawRequests + 1, harness.redrawRequests)
-        assertFalse(harness.drain())
+        assertEquals(0, harness.glThreadStep())
+        assertFalse(harness.pendingRender)
     }
 
     @Test
@@ -131,33 +167,45 @@ class EditorGlRendererSurfaceSyncTest {
         val rect = CanvasRect(32f, 68f, 348f, 276f)
         val transform = CanvasViewportTransform(2.0f, 0.2f, -0.1f)
         harness.publish(rect, transform)
-
-        harness.surface(348, 276)
-        harness.surface(348, 276)
-        assertEquals("duplicate callback before draw must coalesce", 1, harness.redrawRequests)
-        assertTrue(harness.drain())
+        harness.windowResize(348, 276)
+        assertEquals(1, harness.glThreadStep())
         assertEquals(1, harness.drawn.size)
-        harness.surface(348, 276)
-        assertEquals("duplicate callback after draw must be ignored", 1, harness.redrawRequests)
+        val viewportCallCount = harness.viewportCalls.size
 
-        // A stale out-of-order surface size changes the real viewport but cannot draw published rect.
-        harness.surface(476, 276)
-        assertEquals(1, harness.redrawRequests)
+        // Direct duplicate callbacks without a pending framework frame must not draw or re-issue GL.
+        harness.renderer.onSurfaceChanged(null, 348, 276)
+        harness.renderer.onSurfaceChanged(null, 348, 276)
+        assertEquals(0, harness.glThreadStep())
+        assertEquals(1, harness.drawn.size)
+        assertEquals(viewportCallCount, harness.viewportCalls.size)
+
+        // A repeated framework resize pass still draws one frame, never a second pending one.
+        harness.windowResize(348, 276)
+        assertEquals(1, harness.glThreadStep())
+        assertEquals(2, harness.drawn.size)
+        assertFalse(harness.pendingRender)
+        assertEquals(0, harness.glThreadStep())
+
+        // A stale out-of-order surface size can change the real viewport but cannot draw the
+        // published 348x276 rect, and a following main redraw must still skip.
+        harness.windowResize(476, 276)
+        assertEquals(0, harness.glThreadStep())
+        assertEquals(2, harness.drawn.size)
         assertEquals(476 to 276, harness.renderer.currentViewportSize)
         harness.mainRequestRender()
-        assertFalse("published 348x276 must not draw on a 476x276 surface", harness.drain())
-        assertEquals(1, harness.drawn.size)
-
-        // Returning to the matching surface requests and draws exactly one consistent frame.
-        harness.surface(348, 276)
-        assertEquals(2, harness.redrawRequests)
-        assertTrue(harness.drain())
+        assertEquals(0, harness.glThreadStep())
         assertEquals(2, harness.drawn.size)
+
+        // Returning to the matching surface draws one consistent frame.
+        harness.windowResize(348, 276)
+        assertEquals(1, harness.glThreadStep())
+        assertEquals(3, harness.drawn.size)
         val frame = harness.drawn.last()
         assertEquals(348, frame.viewportWidth)
         assertEquals(276, frame.viewportHeight)
         assertEquals(rect, frame.canvasRect)
         assertEquals(transform, frame.transform)
+        assertEquals(0, harness.glThreadStep())
     }
 
     @Test
@@ -166,16 +214,17 @@ class EditorGlRendererSurfaceSyncTest {
         val initialRect = CanvasRect(32f, 68f, 476f, 276f)
         val initialTransform = CanvasViewportTransform()
         harness.publish(initialRect, initialTransform)
-        harness.surface(476, 276)
-        assertTrue(harness.drain())
+        harness.windowResize(476, 276)
+        assertEquals(1, harness.glThreadStep())
         assertEquals(1, harness.drawn.size)
 
         // Hidden canvas: queued redraws are skipped and the applied rect stays empty.
         val hiddenRect = CanvasRect(32f, 68f, 0f, 276f)
         harness.publish(hiddenRect, CanvasViewportTransform(2f, 0.1f, -0.1f))
         harness.mainRequestRender()
-        assertFalse(harness.drain())
-        harness.surface(476, 276)
+        assertEquals(0, harness.glThreadStep())
+        harness.windowResize(476, 276)
+        assertEquals(0, harness.glThreadStep())
         assertTrue(harness.renderer.appliedCanvasRect.isEmpty)
         assertEquals(1, harness.drawn.size)
 
@@ -184,9 +233,9 @@ class EditorGlRendererSurfaceSyncTest {
         val grownTransform = CanvasViewportTransform(1.8f, 0.15f, -0.12f)
         harness.publish(grownRect, grownTransform)
         harness.mainRequestRender()
-        assertFalse(harness.drain())
-        harness.surface(508, 316)
-        assertTrue(harness.drain())
+        assertEquals(0, harness.glThreadStep())
+        harness.windowResize(508, 316)
+        assertEquals(1, harness.glThreadStep())
         assertEquals(2, harness.drawn.size)
         assertEquals(grownRect, harness.drawn.last().canvasRect)
         assertEquals(grownTransform, harness.drawn.last().transform)
@@ -197,8 +246,8 @@ class EditorGlRendererSurfaceSyncTest {
         val shrunkRect = CanvasRect(16f, 52f, 300f, 240f)
         val shrunkTransform = CanvasViewportTransform(2.4f, -0.2f, 0.1f)
         harness.publish(shrunkRect, shrunkTransform)
-        harness.surface(300, 240)
-        assertTrue(harness.drain())
+        harness.windowResize(300, 240)
+        assertEquals(1, harness.glThreadStep())
         assertEquals(3, harness.drawn.size)
         val shrunk = harness.drawn.last()
         assertEquals(shrunkRect, shrunk.canvasRect)
@@ -207,10 +256,11 @@ class EditorGlRendererSurfaceSyncTest {
         assertEquals(240, shrunk.viewportHeight)
 
         // Degenerate surface size is coerced safely and never draws a mismatched frame.
-        harness.surface(0, 0)
+        harness.windowResize(0, 0)
+        assertEquals(0, harness.glThreadStep())
         assertEquals(1 to 1, harness.renderer.currentViewportSize)
         harness.mainRequestRender()
-        assertFalse(harness.drain())
+        assertEquals(0, harness.glThreadStep())
         assertEquals(3, harness.drawn.size)
     }
 
@@ -243,16 +293,12 @@ class EditorGlRendererSurfaceSyncTest {
     private class GlHarness {
         val viewportCalls = mutableListOf<Pair<Int, Int>>()
         val drawn = mutableListOf<CanvasFrameGeometry>()
-        var redrawRequests = 0
         var pendingRender = false
+        private var pendingResize: Pair<Int, Int>? = null
 
         val renderer = EditorGlRenderer { width, height ->
             viewportCalls += width to height
         }.apply {
-            requestSurfaceRedraw = {
-                redrawRequests++
-                pendingRender = true
-            }
             frameDrawSeam = { geometry -> drawn += geometry }
         }
 
@@ -264,16 +310,29 @@ class EditorGlRendererSurfaceSyncTest {
             pendingRender = true
         }
 
-        fun surface(width: Int, height: Int) {
-            renderer.onSurfaceChanged(null, width, height)
+        /** Mirrors `GLSurfaceView.onWindowResize`: pending render + size change. */
+        fun windowResize(width: Int, height: Int) {
+            pendingRender = true
+            pendingResize = width to height
         }
 
-        fun drain(): Boolean {
-            if (!pendingRender) return false
-            pendingRender = false
+        /**
+         * One GLThread loop pass: a pending resize applies `onSurfaceChanged` and then runs the
+         * framework-guaranteed `onDrawFrame`; otherwise a pending main render runs one draw.
+         */
+        fun glThreadStep(): Int {
             val before = drawn.size
-            renderer.onDrawFrame(null)
-            return drawn.size > before
+            val resize = pendingResize
+            if (resize != null) {
+                pendingResize = null
+                pendingRender = false
+                renderer.onSurfaceChanged(null, resize.first, resize.second)
+                renderer.onDrawFrame(null)
+            } else if (pendingRender) {
+                pendingRender = false
+                renderer.onDrawFrame(null)
+            }
+            return drawn.size - before
         }
     }
 }
