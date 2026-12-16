@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -636,6 +637,107 @@ class AiModelDownloadManagerTest {
         assertFalse(
             "canceled A must not publish or overwrite B with its bytes",
             managerB.modelFile(specB).readBytes().contentEquals(wrongPayload)
+        )
+    }
+
+    @Test
+    fun shouldNotDeleteExistingPartOrOpenOutput_whenBlockedOpenReturnsAfterCancellation() = runBlocking {
+        val urlA = "https://mirror.example/late-open-a"
+        val urlB = "https://mirror.example/late-open-b"
+        val specA = spec(
+            listOf(urlA),
+            id = "late-open-model",
+            fileName = "late.onnx",
+            byteSize = payload.size.toLong(),
+            sha256 = sha256Of(payload)
+        )
+        val specB = specA.copy(mirrorUrls = listOf(urlB))
+        val half = payload.size / 2
+        val partial = payload.copyOfRange(0, half)
+        val part = manager(FakeHttpSource(emptyMap())).partFile(specA).apply {
+            parentFile?.mkdirs()
+            writeBytes(partial)
+        }
+        val openEntered = CountDownLatch(1)
+        val openRelease = CountDownLatch(1)
+        val bodyReads = AtomicInteger(0)
+        val sourceA = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse {
+                openEntered.countDown()
+                openRelease.await(5, TimeUnit.SECONDS)
+                return ModelHttpResponse(
+                    statusCode = 200,
+                    totalBytes = payload.size.toLong(),
+                    body = object : InputStream() {
+                        override fun read(): Int {
+                            bodyReads.incrementAndGet()
+                            return -1
+                        }
+
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            bodyReads.incrementAndGet()
+                            return -1
+                        }
+                    }
+                )
+            }
+        }
+        val managerA = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceA,
+            ioDispatcher = Dispatchers.IO
+        )
+        val tokenA = AiModelDownloadCancellation()
+        val jobA = async(Dispatchers.Default) {
+            managerA.download(specA, cancellation = tokenA)
+        }
+        assertTrue("open should block", openEntered.await(5, TimeUnit.SECONDS))
+        tokenA.cancel()
+        openRelease.countDown()
+        val resultA = withTimeout(5_000) { jobA.await() }
+
+        assertTrue("canceled open must not succeed", resultA.isFailure)
+        assertTrue("existing resume part must stay in place", part.isFile)
+        assertEquals(half.toLong(), part.length())
+        assertTrue(part.readBytes().contentEquals(partial))
+        assertEquals("canceled open must not read/write an output body", 0, bodyReads.get())
+        assertEquals(
+            setOf("late.onnx.part", ".probe.properties"),
+            managerA.modelDir(specA).listFiles()?.map { it.name }?.toSet()
+        )
+
+        var requestedRange = -1L
+        val sourceB = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse {
+                requestedRange = rangeStart
+                val body = if (rangeStart > 0L) {
+                    payload.copyOfRange(rangeStart.toInt(), payload.size)
+                } else {
+                    payload
+                }
+                return ModelHttpResponse(
+                    statusCode = if (rangeStart > 0L) 206 else 200,
+                    totalBytes = body.size.toLong(),
+                    body = ByteArrayInputStream(body)
+                )
+            }
+        }
+        val managerB = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceB,
+            ioDispatcher = Dispatchers.IO
+        )
+
+        val resultB = withTimeout(5_000) { managerB.download(specB) }
+
+        assertTrue("next download must resume and install", resultB.isSuccess)
+        assertEquals(half.toLong(), requestedRange)
+        assertTrue(managerB.isInstalled(specB))
+        assertTrue(managerB.modelFile(specB).readBytes().contentEquals(payload))
+        assertFalse(managerB.partFile(specB).exists())
+        assertEquals(
+            setOf("late.onnx", ".probe.properties"),
+            managerB.modelDir(specB).listFiles()?.map { it.name }?.toSet()
         )
     }
 

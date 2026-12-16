@@ -72,6 +72,8 @@ internal object AiModelTransferHelper {
         onProgress: (Float) -> Unit,
         cancellation: AiModelDownloadCancellation? = null
     ): WriteOutcome {
+        currentCoroutineContext().ensureActive()
+        if (cancellation?.isCancelled == true) return WriteOutcome.CANCELLED
         FileOutputStream(partFile, alreadyWritten > 0L).use { output ->
             val buffer = ByteArray(BUFFER_BYTES)
             var written = alreadyWritten

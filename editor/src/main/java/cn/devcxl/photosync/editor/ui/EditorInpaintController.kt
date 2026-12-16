@@ -268,13 +268,34 @@ internal class EditorInpaintController(
 
     override fun onInpaintInferenceProgress(percent: Int) {
         val token = synchronized(installLock) { inferenceBarToken } ?: return
+        postInferenceProgress(token, percent)
+    }
+
+    /** Posts one batch label only while [barToken] still owns both the run and shared bar. */
+    private fun postInferenceLabel(barToken: Long, label: CharSequence) {
+        scope.launch(mainDispatcher) {
+            val ownsBar = synchronized(installLock) {
+                inferenceBarToken == barToken
+            }
+            if (!ownsBar) return@launch
+            inferenceBar.updateLabelIfCurrent(barToken, label)
+        }
+    }
+
+    /** Testable entry point for the batch-label path used by [runInpaint]. */
+    internal fun postCurrentInferenceBatchLabel(label: CharSequence) {
+        val token = synchronized(installLock) { inferenceBarToken } ?: return
+        postInferenceLabel(token, label)
+    }
+
+    private fun postInferenceProgress(barToken: Long, percent: Int) {
         val clamped = percent.coerceIn(0, 100)
         scope.launch(mainDispatcher) {
             val ownsBar = synchronized(installLock) {
-                inferenceBarToken == token
+                inferenceBarToken == barToken
             }
             if (!ownsBar) return@launch
-            inferenceBar.updateProgressIfCurrent(token, clamped)
+            inferenceBar.updateProgressIfCurrent(barToken, clamped)
         }
     }
 
@@ -355,6 +376,7 @@ internal class EditorInpaintController(
         val selection = inpainter.resolveModel().getOrElse { return Result.failure(it) }
         val batches = InpaintBatchPlanner.plan(plan)
         val variantKey = selection.variant.name
+        val barToken = synchronized(installLock) { inferenceBarToken }
         val runner = InpaintProgressiveRunner(
             batches = batches,
             executeBatch = { tiles, onTileProgress ->
@@ -376,11 +398,24 @@ internal class EditorInpaintController(
             },
             onMemoryPressure = sessions::onMemoryPressure,
             onBatchStarted = { batch, total ->
-                inferenceBar.updateLabel(
-                    context.getString(R.string.editor_inpaint_batch_progress, batch.index + 1, total)
+                val label = context.getString(
+                    R.string.editor_inpaint_batch_progress,
+                    batch.index + 1,
+                    total
                 )
+                if (barToken != null) {
+                    postInferenceLabel(barToken, label)
+                } else {
+                    postCurrentInferenceBatchLabel(label)
+                }
             },
-            onProgress = { percent -> onProgress(percent.coerceIn(0, 100)) }
+            onProgress = { percent ->
+                if (barToken != null) {
+                    postInferenceProgress(barToken, percent)
+                } else {
+                    onProgress(percent.coerceIn(0, 100))
+                }
+            }
         )
         return try {
             when (val outcome = runner.run()) {

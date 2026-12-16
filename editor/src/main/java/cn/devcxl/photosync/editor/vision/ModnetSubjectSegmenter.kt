@@ -84,7 +84,7 @@ internal class OnnxModnetInference : ModnetInference {
  * The class is stateful only for its reused direct input buffer; [segment] is safe to call from a
  * background coroutine and must not be called concurrently with itself.
  */
-class ModnetSubjectSegmenter(
+open class ModnetSubjectSegmenter(
     private val sessions: OrtSessionManager,
     private val assets: AiAssetStore,
     private val inference: ModnetInference = OnnxModnetInference()
@@ -95,7 +95,7 @@ class ModnetSubjectSegmenter(
     /** True when [modelFile] exists and looks like the pinned artifact; no inference is attempted. */
     fun isModelAvailable(modelFile: File): Boolean = modelFile.isFile && modelFile.length() > 0L
 
-    override fun segment(image: SubjectImage, modelFile: File): Result<SubjectMask> {
+    open override fun segment(image: SubjectImage, modelFile: File): Result<SubjectMask> {
         if (!isModelAvailable(modelFile)) {
             return Result.failure(IllegalStateException("MODNet model file is missing"))
         }
@@ -126,7 +126,7 @@ class ModnetSubjectSegmenter(
      * @return The reference to store in `EditGraph.subject.maskRef`, or `null` when encoding or the
      *   atomic write failed.
      */
-    fun saveMask(photoId: Long, mask: SubjectMask): AiAssetRef? {
+    open fun saveMask(photoId: Long, mask: SubjectMask): AiAssetRef? {
         val payload = SubjectMaskCodec.encode(mask) ?: return null
         return assets.write(photoId, AiAssetKind.SUBJECT_MASK, payload)
     }

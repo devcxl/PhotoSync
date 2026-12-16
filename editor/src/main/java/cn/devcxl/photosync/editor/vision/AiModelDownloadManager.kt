@@ -122,6 +122,9 @@ open class AiModelDownloadManager(
         if (!spec.isDownloadable) {
             return installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
+        if (stopIfCancelled(spec, cancellation)) {
+            return installFailure(AiModelFailureReason.TRANSPORT)
+        }
         if (!forceRedownload) {
             val cached = verifiedFileOnDisk(spec)
             if (cached != null) {
@@ -132,6 +135,9 @@ open class AiModelDownloadManager(
         if (!ensureModelDir(spec)) {
             probes.record(spec, AiModelProbeOutcome.FAILED, AiModelFailureReason.STORAGE_FAILURE)
             return installFailure(AiModelFailureReason.STORAGE_FAILURE)
+        }
+        if (stopIfCancelled(spec, cancellation)) {
+            return installFailure(AiModelFailureReason.TRANSPORT)
         }
         if (!forceRedownload) discardInvalidFinalFile(spec)
         val failures = mutableListOf<AiModelFailureReason>()
@@ -265,6 +271,7 @@ open class AiModelDownloadManager(
             probes.record(reportSpec, AiModelProbeOutcome.FAILED, reason)
             return installFailure(reason, cause)
         }
+        currentCoroutineContext().ensureActive()
         if (!ensureModelsRoot()) {
             return fail(AiModelFailureReason.STORAGE_FAILURE)
         }
@@ -276,6 +283,7 @@ open class AiModelDownloadManager(
         }
         try {
             val bound = pinned.maxByOrNull { it.byteSize } ?: pinned.first()
+            currentCoroutineContext().ensureActive()
             FileOutputStream(staging).use { output ->
                 AiModelTransferHelper.copyBounded(bound, input, output, onProgress)?.let { failure ->
                     return fail(failure)
@@ -349,6 +357,13 @@ open class AiModelDownloadManager(
         if (file.isFile && file.length() != spec.byteSize) file.delete()
     }
 
+    private suspend fun transferCancelled(
+        cancellation: AiModelDownloadCancellation?
+    ): Boolean {
+        currentCoroutineContext().ensureActive()
+        return cancellation?.isCancelled == true
+    }
+
     private suspend fun transfer(
         spec: AiModelSpec,
         url: String,
@@ -357,18 +372,30 @@ open class AiModelDownloadManager(
     ): TransferOutcome {
         var response: ModelHttpResponse? = null
         return try {
-            val resumeFrom = partFile(spec).takeIf { it.isFile }?.length() ?: 0L
+            if (transferCancelled(cancellation)) return TransferOutcome.CANCELLED
+            val part = partFile(spec)
+            val resumeFrom = part.takeIf { it.isFile }?.length() ?: 0L
             val canResume = resumeFrom in 1L until spec.byteSize
-            if (resumeFrom > 0L && !canResume) partFile(spec).delete()
+            if (resumeFrom > 0L && !canResume) {
+                if (transferCancelled(cancellation)) return TransferOutcome.CANCELLED
+                part.delete()
+            }
             val start = if (canResume) resumeFrom else 0L
+            if (transferCancelled(cancellation)) return TransferOutcome.CANCELLED
             response = http.open(url, start)
+            // A blocked open may return long after cancellation; never delete or open output for it.
+            if (transferCancelled(cancellation)) return TransferOutcome.CANCELLED
             classifyHttpStatus(response.statusCode)?.let { return TransferOutcome.Failed(it) }
             val append = start > 0L && response.statusCode == HTTP_PARTIAL_CONTENT
-            if (!append) partFile(spec).delete()
+            if (!append) {
+                if (transferCancelled(cancellation)) return TransferOutcome.CANCELLED
+                part.delete()
+            }
+            if (transferCancelled(cancellation)) return TransferOutcome.CANCELLED
             when (
                 AiModelTransferHelper.writeBody(
                     spec = spec,
-                    partFile = partFile(spec),
+                    partFile = part,
                     body = response.body,
                     alreadyWritten = if (append) start else 0L,
                     onProgress = onProgress,

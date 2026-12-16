@@ -4,7 +4,10 @@ import java.io.File
 
 import android.content.Context
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -23,15 +26,20 @@ import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
  * Kept apart from [EditorSubjectController] so the controller owns only the interaction policy
  * (mode chips, install prompts, undo commits) while the inference progress, failure toasts and
  * asset write live in one place.
+ *
+ * Every bar mutation carries the token of the run that owns it and runs on [mainDispatcher]; a late
+ * progress, label, failure or dismissal from an older run can never overwrite or hide another
+ * tool's shared inference bar.
  */
-internal class SubjectInferenceRunner(
+internal open class SubjectInferenceRunner(
     private val context: Context,
     private val photoId: Long,
     private val inferenceBar: AiInferenceBarController,
     private val sourceProvider: () -> EditorSource?,
     private val composites: SubjectCompositeRefresher,
     private val segmenter: ModnetSubjectSegmenter,
-    private val feedback: EditorFeedback = NoOpEditorFeedback
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) {
 
     /** What one successful inference produced. */
@@ -42,37 +50,75 @@ internal class SubjectInferenceRunner(
      *
      * @return The persisted mask reference and its composite, or `null` after a localized failure.
      */
-    suspend fun run(modelFile: File): Result? {
+    open suspend fun run(modelFile: File): Result? {
         val source = sourceProvider()
         val image = source?.let { composites.subjectImage(it) }
         if (image == null) {
-            feedback.show(R.string.editor_subject_inference_failed)
+            withContext(NonCancellable + mainDispatcher) {
+                feedback.show(R.string.editor_subject_inference_failed)
+            }
             return null
         }
-        inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
-        inferenceBar.updateProgress(PROGRESS_INFERENCE_START)
-        val segmented = withContext(Dispatchers.Default) { segmenter.segment(image, modelFile) }
-        currentCoroutineContext().ensureActive()
-        inferenceBar.updateProgress(PROGRESS_INFERENCE_DONE)
-        val mask = segmented.getOrElse { error ->
-            Timber.e(error, "MODNet subject segmentation failed")
-            inferenceBar.dismiss()
-            feedback.show(R.string.editor_subject_inference_failed)
-            return null
+        val token = withContext(mainDispatcher) {
+            inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
         }
-        val reference = segmenter.saveMask(photoId, mask)
-        if (reference == null) {
-            inferenceBar.dismiss()
-            feedback.show(R.string.editor_subject_inference_failed)
-            return null
+        try {
+            updateProgress(token, PROGRESS_INFERENCE_START)
+            val segmented = withContext(Dispatchers.Default) { segmenter.segment(image, modelFile) }
+            currentCoroutineContext().ensureActive()
+            updateProgress(token, PROGRESS_INFERENCE_DONE)
+            val mask = segmented.getOrElse { error ->
+                Timber.e(error, "MODNet subject segmentation failed")
+                currentCoroutineContext().ensureActive()
+                failInference(token)
+                return null
+            }
+            val reference = segmenter.saveMask(photoId, mask)
+            currentCoroutineContext().ensureActive()
+            if (reference == null) {
+                failInference(token)
+                return null
+            }
+            withContext(mainDispatcher) {
+                inferenceBar.updateLabelIfCurrent(
+                    token,
+                    context.getString(R.string.editor_subject_refine_label)
+                )
+            }
+            val composite = withContext(Dispatchers.Default) {
+                SubjectCompositeLoader.fromSource(source, mask)
+            }
+            currentCoroutineContext().ensureActive()
+            dismissBar(token)
+            return Result(reference.relativePath, composite)
+        } catch (cancelled: CancellationException) {
+            dismissBar(token)
+            throw cancelled
+        } catch (error: Throwable) {
+            Timber.e(error, "MODNet subject inference failed")
+            dismissBar(token)
+            throw error
         }
-        inferenceBar.updateLabel(context.getString(R.string.editor_subject_refine_label))
-        val composite = withContext(Dispatchers.Default) {
-            SubjectCompositeLoader.fromSource(source, mask)
+    }
+
+    private suspend fun updateProgress(token: Long, percent: Int) {
+        withContext(mainDispatcher) {
+            inferenceBar.updateProgressIfCurrent(token, percent)
         }
-        currentCoroutineContext().ensureActive()
-        inferenceBar.dismiss()
-        return Result(reference.relativePath, composite)
+    }
+
+    private suspend fun failInference(token: Long) {
+        withContext(NonCancellable + mainDispatcher) {
+            if (inferenceBar.dismissIfCurrent(token)) {
+                feedback.show(R.string.editor_subject_inference_failed)
+            }
+        }
+    }
+
+    private suspend fun dismissBar(token: Long) {
+        withContext(NonCancellable + mainDispatcher) {
+            inferenceBar.dismissIfCurrent(token)
+        }
     }
 
     private companion object {

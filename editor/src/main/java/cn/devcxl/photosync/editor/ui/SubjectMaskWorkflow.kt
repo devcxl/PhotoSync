@@ -7,6 +7,7 @@ import android.content.Context
 import android.view.View
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -28,7 +29,9 @@ import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
  *
  * [EditorSubjectController] keeps the synchronous policy (mode chips, ORIGINAL resets, dial release);
  * this workflow owns the pending-dial state, the install/download prompts and every coroutine that
- * can outlive one tap. Cancel always leaves the graph untouched.
+ * can outlive one tap. Every async branch captures a monotonic flow generation; mode/color changes,
+ * cancel and new work both cancel the carrier jobs and bump the generation so a late inference can
+ * never commit its old graph or mutate the newer flow's state.
  */
 internal class SubjectMaskWorkflow(
     private val context: Context,
@@ -40,7 +43,11 @@ internal class SubjectMaskWorkflow(
     private val scope: CoroutineScope
 ) {
 
+    @Volatile
     private var job: Job? = null
+    @Volatile
+    private var flowGeneration: Long = 0L
+
     private var pendingMode: SubjectBackgroundMode? = null
     private var pendingColor: Int = SubjectOps.DEFAULT_BG_COLOR_ARGB
 
@@ -55,13 +62,14 @@ internal class SubjectMaskWorkflow(
 
     /** Stops the in-flight download/inference; the graph is left as it was. */
     fun cancel() {
-        job?.cancel()
-        job = null
-        installer.cancel()
-        pendingMode = null
-        pendingGrading = null
-        awaitingMask = false
-        promptAnchor = null
+        invalidateRunningWork()
+        resetPendingState()
+    }
+
+    /** Invalidates the current flow before a mode/color selection that may commit directly. */
+    fun cancelPendingForModeChange() {
+        invalidateRunningWork()
+        resetPendingState()
     }
 
     /** Releases the tool-owned jobs; the shared ORT manager stays alive. */
@@ -91,12 +99,13 @@ internal class SubjectMaskWorkflow(
             return
         }
         awaitingMask = true
-        launchWork {
+        launchWork { generation ->
             generateWithModel(
                 installer.modelFile(),
-                undoController.currentGraph,
+                graph,
                 graph.subject.bgMode,
-                graph.subject.bgColorArgb
+                graph.subject.bgColorArgb,
+                generation
             )
         }
     }
@@ -114,14 +123,18 @@ internal class SubjectMaskWorkflow(
         pendingGrading = target
         if (graph.subject.maskRef.isNotBlank()) {
             if (awaitingMask) return
-            launchWork {
+            launchWork { generation ->
                 val current = undoController.currentGraph
                 val composite = composites.load(current)
+                currentCoroutineContext().ensureActive()
+                if (!isCurrentFlow(generation)) return@launchWork
                 if (composite == null) {
                     recoverMissingMask(current)
                     return@launchWork
                 }
+                if (!isCurrentFlow(generation)) return@launchWork
                 committer.stage(composite)
+                if (!isCurrentFlow(generation)) return@launchWork
                 pendingGrading = null
                 commitGrading(current.copy(subject = committer.applyGrading(current.subject, subject)))
             }
@@ -129,12 +142,16 @@ internal class SubjectMaskWorkflow(
         }
         if (job?.isActive == true || awaitingMask) return
         awaitingMask = true
+        val mode = target.bgMode
+        val color = target.bgColorArgb
         if (!installer.isInstalled()) {
-            showInstallPrompt(graph, target, anchor = promptAnchor)
+            val generation = invalidateRunningWork()
+            awaitingMask = true
+            showPromptForFlow(generation, graph, mode, color, promptAnchor)
             return
         }
-        launchWork {
-            generateWithModel(installer.modelFile(), graph, target.bgMode, target.bgColorArgb)
+        launchWork { generation ->
+            generateWithModel(installer.modelFile(), graph, mode, color, generation)
         }
     }
 
@@ -143,22 +160,27 @@ internal class SubjectMaskWorkflow(
         if (!graph.subject.requiresMaskProcessing()) return
         if (graph.subject.maskRef.isBlank()) {
             if (graph.subject.bgMode != SubjectBackgroundMode.ORIGINAL) {
-                awaitingMask = false
-                committer.commit(
-                    graph.copy(subject = graph.subject.copy(bgMode = SubjectBackgroundMode.ORIGINAL)),
-                    null
-                )
+                val generation = invalidateRunningWork()
+                if (isCurrentFlow(generation)) {
+                    awaitingMask = false
+                    committer.commit(
+                        graph.copy(subject = graph.subject.copy(bgMode = SubjectBackgroundMode.ORIGINAL)),
+                        null
+                    )
+                }
             }
             return
         }
-        launchWork {
+        launchWork { generation ->
             val composite = composites.load(graph)
+            currentCoroutineContext().ensureActive()
+            if (!isCurrentFlow(generation)) return@launchWork
             val current = undoController.currentGraph
             if (composite == null) {
                 val fallback = current.subject.copy(bgMode = SubjectBackgroundMode.ORIGINAL)
-                commitOnMain(current.copy(subject = fallback), null)
+                commitOnMain(generation, current.copy(subject = fallback), null)
             } else {
-                commitOnMain(current, composite)
+                commitOnMain(generation, current, composite)
             }
         }
     }
@@ -166,14 +188,24 @@ internal class SubjectMaskWorkflow(
     /** Persists a user-selected `.onnx` file and continues the pending mask generation. */
     fun importModel(input: InputStream) {
         val graph = undoController.currentGraph
+        val mode = pendingMode ?: graph.subject.bgMode
+        val color = pendingColor
+        val generation = invalidateRunningWork()
+        pendingMode = mode
+        pendingColor = color
+        awaitingMask = true
         installer.import(
             input = input,
             onReady = { model ->
-                generateWithModel(model, graph, pendingMode ?: graph.subject.bgMode, pendingColor)
+                if (isCurrentFlow(generation)) {
+                    generateWithModel(model, graph, mode, color, generation)
+                }
             },
             onFailed = {
-                installer.showUnavailable()
-                promptModelInstall()
+                if (isCurrentFlow(generation)) {
+                    installer.showUnavailable()
+                    promptModelInstall(generation, graph, mode, color)
+                }
             }
         )
     }
@@ -185,15 +217,24 @@ internal class SubjectMaskWorkflow(
         color: Int = graph.subject.bgColorArgb,
         anchor: View? = null
     ) {
-        launchWork {
+        val generation = invalidateRunningWork()
+        pendingMode = mode
+        pendingColor = color
+        promptAnchor = anchor
+        awaitingMask = true
+        startWork(generation) { currentGeneration ->
             val composite = composites.load(graph)
+            currentCoroutineContext().ensureActive()
+            if (!isCurrentFlow(currentGeneration)) return@startWork
             if (composite == null) {
                 generateMask(graph.copy(subject = graph.subject.copy(maskRef = "")), mode, color, anchor)
-                return@launchWork
+                return@startWork
             }
+            val current = undoController.currentGraph
             commitOnMain(
-                undoController.currentGraph.copy(
-                    subject = undoController.currentGraph.subject.copy(
+                currentGeneration,
+                current.copy(
+                    subject = current.subject.copy(
                         bgMode = mode,
                         bgColorArgb = color
                     )
@@ -210,73 +251,114 @@ internal class SubjectMaskWorkflow(
         color: Int,
         anchor: View? = null
     ) {
+        val generation = invalidateRunningWork()
         pendingMode = mode
         pendingColor = color
         promptAnchor = anchor
+        awaitingMask = true
         if (!installer.isInstalled()) {
-            installer.showPrompt(
-                onDownload = { downloadModel(graph, mode, color) },
-                trigger = promptAnchor
-            )
+            showPromptForFlow(generation, graph, mode, color, anchor)
             return
         }
-        launchWork {
-            generateWithModel(installer.modelFile(), graph, mode, color)
+        startWork(generation) { currentGeneration ->
+            generateWithModel(
+                installer.modelFile(),
+                graph,
+                mode,
+                color,
+                currentGeneration
+            )
         }
     }
 
     private fun recoverMissingMask(current: EditGraph) {
+        val generation = invalidateRunningWork()
+        pendingMode = current.subject.bgMode
+        pendingColor = current.subject.bgColorArgb
+        awaitingMask = true
         if (!installer.isInstalled()) {
-            awaitingMask = true
-            showInstallPrompt(current, current.subject, anchor = promptAnchor)
+            showPromptForFlow(
+                generation,
+                current,
+                current.subject.bgMode,
+                current.subject.bgColorArgb,
+                promptAnchor
+            )
             return
         }
-        awaitingMask = true
-        launchWork {
+        startWork(generation) { currentGeneration ->
             generateWithModel(
                 installer.modelFile(),
                 current,
                 current.subject.bgMode,
-                current.subject.bgColorArgb
+                current.subject.bgColorArgb,
+                currentGeneration
             )
         }
     }
 
-    private fun showInstallPrompt(
+    private fun showPromptForFlow(
+        generation: Long,
         graph: EditGraph,
-        grading: SubjectOps,
-        mode: SubjectBackgroundMode = grading.bgMode,
-        color: Int = grading.bgColorArgb,
-        anchor: View? = null
+        mode: SubjectBackgroundMode,
+        color: Int,
+        anchor: View?
     ) {
+        if (!isCurrentFlow(generation)) return
         installer.showPrompt(
-            onDownload = { downloadModel(graph, mode, color) },
-            onDismiss = {
-                if (!installer.isInstalled() && !installer.isBusy()) awaitingMask = false
+            onDownload = {
+                if (isCurrentFlow(generation)) {
+                    downloadModel(generation, graph, mode, color)
+                }
             },
-            trigger = anchor
+            onDismiss = {
+                if (isCurrentFlow(generation) && !installer.isInstalled() && !installer.isBusy()) {
+                    awaitingMask = false
+                }
+            },
+            trigger = anchor ?: promptAnchor
         )
     }
 
-    private fun downloadModel(graph: EditGraph, mode: SubjectBackgroundMode, color: Int) {
+    private fun downloadModel(
+        generation: Long,
+        graph: EditGraph,
+        mode: SubjectBackgroundMode,
+        color: Int
+    ) {
+        if (!isCurrentFlow(generation)) return
         installer.download(
-            onReady = { model -> generateWithModel(model, graph, mode, color) },
+            onReady = { model ->
+                if (isCurrentFlow(generation)) {
+                    generateWithModel(model, graph, mode, color, generation)
+                }
+            },
             onFailed = {
-                installer.showUnavailable()
-                promptModelInstall()
+                if (isCurrentFlow(generation)) {
+                    installer.showUnavailable()
+                    promptModelInstall(generation, graph, mode, color)
+                }
             }
         )
     }
 
-    private fun promptModelInstall() {
-        val graph = undoController.currentGraph
+    private fun promptModelInstall(
+        generation: Long,
+        graph: EditGraph,
+        mode: SubjectBackgroundMode,
+        color: Int
+    ) {
+        if (!isCurrentFlow(generation)) return
         installer.showPrompt(
             onDownload = {
-                downloadModel(
-                    graph = graph,
-                    mode = pendingMode ?: graph.subject.bgMode,
-                    color = pendingColor
-                )
+                if (isCurrentFlow(generation)) {
+                    downloadModel(generation, graph, mode, color)
+                }
+            },
+            onDismiss = {
+                if (isCurrentFlow(generation) && !installer.isInstalled() && !installer.isBusy()) {
+                    awaitingMask = false
+                }
             },
             trigger = promptAnchor
         )
@@ -285,15 +367,18 @@ internal class SubjectMaskWorkflow(
     private suspend fun generateWithModel(
         modelFile: File,
         graph: EditGraph,
-        mode: SubjectBackgroundMode = graph.subject.bgMode,
-        color: Int = graph.subject.bgColorArgb
+        mode: SubjectBackgroundMode,
+        color: Int,
+        generation: Long
     ) {
+        if (!isCurrentFlow(generation)) return
         val result = inference.run(modelFile) ?: run {
-            awaitingMask = false
+            if (isCurrentFlow(generation)) awaitingMask = false
             return
         }
         // A canceled install/inference coroutine must not commit its late result over a newer run.
         currentCoroutineContext().ensureActive()
+        if (!isModeCurrent(generation, mode)) return
         val current = undoController.currentGraph
         val base = current.subject.copy(
             maskRef = result.maskRef,
@@ -301,9 +386,10 @@ internal class SubjectMaskWorkflow(
             bgColorArgb = color
         )
         val graded = pendingGrading?.let { committer.applyGrading(target = base, grading = it) } ?: base
+        if (!isModeCurrent(generation, mode)) return
         pendingGrading = null
         awaitingMask = false
-        commitOnMain(current.copy(subject = graded), result.composite)
+        commitOnMain(generation, current.copy(subject = graded), result.composite)
     }
 
     /** Commits one coalesced dial tick; the undo snapshot merges inside the 300 ms window. */
@@ -311,14 +397,48 @@ internal class SubjectMaskWorkflow(
         committer.commitGrading(graph)
     }
 
-    private fun commitOnMain(graph: EditGraph, composite: SubjectComposite?) {
+    private fun commitOnMain(generation: Long, graph: EditGraph, composite: SubjectComposite?) {
+        if (!isCurrentFlow(generation)) return
         awaitingMask = false
         committer.commit(graph, composite)
     }
 
-    private fun launchWork(block: suspend CoroutineScope.() -> Unit) {
-        job?.cancel()
-        job = scope.launch { block() }
+    private fun launchWork(block: suspend (Long) -> Unit) {
+        val generation = invalidateRunningWork()
+        startWork(generation, block)
     }
 
+    private fun startWork(generation: Long, block: suspend (Long) -> Unit) {
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
+            block(generation)
+        }
+        job = launched
+        launched.invokeOnCompletion {
+            if (job === launched) job = null
+        }
+        launched.start()
+    }
+
+    private fun invalidateRunningWork(): Long {
+        flowGeneration++
+        job?.cancel()
+        job = null
+        installer.cancel()
+        return flowGeneration
+    }
+
+    private fun resetPendingState() {
+        pendingMode = null
+        pendingGrading = null
+        awaitingMask = false
+        promptAnchor = null
+    }
+
+    private fun isCurrentFlow(generation: Long): Boolean = generation == flowGeneration
+
+    private fun isModeCurrent(generation: Long, mode: SubjectBackgroundMode): Boolean {
+        if (!isCurrentFlow(generation)) return false
+        val desired = pendingMode ?: undoController.currentGraph.subject.bgMode
+        return mode == desired
+    }
 }

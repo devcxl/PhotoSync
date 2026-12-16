@@ -1,0 +1,313 @@
+package cn.devcxl.photosync.editor.ui
+
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Looper
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
+
+import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.domain.AiAssetRef
+import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.render.EditorSource
+import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
+import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
+import cn.devcxl.photosync.editor.vision.OrtSessionManager
+import cn.devcxl.photosync.editor.vision.SubjectMask
+
+/**
+ * Seam under test: [SubjectInferenceRunner] — bar progress, label, failure and dismissal are
+ * token-scoped, main-thread only, and cannot overwrite or hide another tool's shared bar.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "land-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class SubjectInferenceRunnerTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private lateinit var application: Application
+    private lateinit var scope: CoroutineScope
+
+    @Before
+    fun setUp() {
+        application = RuntimeEnvironment.getApplication()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    @Test
+    fun shouldUpdateProgressLabelAndFinishOnMain_whenCurrentRunCompletes() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = FakeSegmenter(
+            root = temporaryFolder.root,
+            outcome = { Result.success(maskOf(4)) }
+        )
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        val job = scope.launch { runner.run(model) }
+
+        assertTrue(segmenter.started.await(5, TimeUnit.SECONDS))
+        segmenter.gate.countDown()
+        pumpUntil { job.isCompleted }
+
+        assertNotNull("current inference should finish normally", job)
+        assertEquals(emptyList<String>(), feedback.messages)
+        assertEquals(
+            application.getString(R.string.editor_subject_inference_label),
+            host.labels.first()
+        )
+        assertTrue(host.labels.contains(application.getString(R.string.editor_subject_refine_label)))
+        assertTrue(host.progressValues.contains(35))
+        assertTrue(host.progressValues.contains(75))
+        assertFalse(bar.isVisible)
+        assertFalse(host.barVisible)
+        assertTrue(host.progressThreads.isNotEmpty())
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.labelThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
+    }
+
+    @Test
+    fun shouldNotOverwriteOrHideNewBarOwner_whenLateSuccessUpdatesArrive() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = FakeSegmenter(
+            root = temporaryFolder.root,
+            outcome = { Result.success(maskOf(4)) }
+        )
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        val job = scope.launch { runner.run(model) }
+
+        assertTrue(segmenter.started.await(5, TimeUnit.SECONDS))
+        bar.show("B tool", initialProgress = 60)
+        assertEquals("B tool", host.label)
+        assertEquals(60, host.progressValue)
+
+        segmenter.gate.countDown()
+        pumpUntil { job.isCompleted }
+
+        assertTrue("old end must not hide the new owner", bar.isVisible)
+        assertEquals(60, bar.progress)
+        assertEquals(60, host.progressValue)
+        assertEquals("B tool", host.label)
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.labelThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
+    }
+
+    @Test
+    fun shouldNotHideOrWriteFeedbackOverNewBarOwner_whenLateFailureArrives() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = FakeSegmenter(
+            root = temporaryFolder.root,
+            outcome = { Result.failure(IllegalStateException("segment failed")) }
+        )
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        val job = scope.launch { runner.run(model) }
+
+        assertTrue(segmenter.started.await(5, TimeUnit.SECONDS))
+        bar.show("B tool", initialProgress = 55)
+        assertEquals("B tool", host.label)
+        assertEquals(55, host.progressValue)
+
+        segmenter.gate.countDown()
+        pumpUntil { job.isCompleted }
+
+        assertTrue("old failure must not hide the new owner", bar.isVisible)
+        assertEquals(55, bar.progress)
+        assertEquals(55, host.progressValue)
+        assertEquals("B tool", host.label)
+        assertTrue("stale failure feedback must be gated", feedback.messages.isEmpty())
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.labelThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
+    }
+
+    @Test
+    fun shouldShowFailureFeedbackAndDismissOwnBarOnMain_whenCurrentInferenceFails() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = FakeSegmenter(
+            root = temporaryFolder.root,
+            outcome = { Result.failure(IllegalStateException("segment failed")) }
+        )
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+
+        val result = runBlocking {
+            val job = scope.launch { runner.run(model) }
+            assertTrue(segmenter.started.await(5, TimeUnit.SECONDS))
+            segmenter.gate.countDown()
+            withTimeout(5_000) {
+                while (!job.isCompleted) {
+                    ShadowLooper.idleMainLooper()
+                    Thread.sleep(5)
+                }
+            }
+            job.join()
+            null
+        }
+
+        assertNull(result)
+        assertFalse(bar.isVisible)
+        assertEquals(
+            listOf(application.getString(R.string.editor_subject_inference_failed)),
+            feedback.messages
+        )
+        assertTrue(feedback.threads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.labelThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
+    }
+
+    private fun runner(
+        bar: AiInferenceBarController,
+        segmenter: FakeSegmenter,
+        feedback: EditorFeedback
+    ): SubjectInferenceRunner {
+        val source = tinySource()
+        val composites = SubjectCompositeRefresher(
+            filesDir = temporaryFolder.root,
+            sourceProvider = { source },
+            scope = scope,
+            onCompositeReady = {},
+            onRepaintRequested = {}
+        )
+        return SubjectInferenceRunner(
+            context = application,
+            photoId = 1L,
+            inferenceBar = bar,
+            sourceProvider = { source },
+            composites = composites,
+            segmenter = segmenter,
+            feedback = feedback
+        )
+    }
+
+    private fun tinySource(): EditorSource {
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(80, 140, 210))
+        }
+        return EditorSource.BitmapSource(full = bitmap, proxy = bitmap)
+    }
+
+    private fun maskOf(size: Int): SubjectMask =
+        SubjectMask(size, size, FloatArray(size * size) { 0.5f })
+
+    private fun pumpUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
+        assertTrue("condition timed out", condition())
+    }
+
+    private class FakeSegmenter(
+        root: File,
+        private val outcome: () -> Result<SubjectMask>
+    ) : ModnetSubjectSegmenter(
+        sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
+        assets = AiAssetStore(root)
+    ) {
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+
+        override fun segment(image: cn.devcxl.photosync.editor.vision.SubjectImage, modelFile: File): Result<SubjectMask> {
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            return outcome()
+        }
+
+        override fun saveMask(photoId: Long, mask: SubjectMask): AiAssetRef =
+            AiAssetRef("edits/$photoId/subject_mask_test.png", "test")
+    }
+
+    private class ThreadRecordingBarHost : AiInferenceBarController.Host {
+        var barVisible = false
+        var label = ""
+        var progressValue = -1
+        val labels = mutableListOf<String>()
+        val progressValues = mutableListOf<Int>()
+        val progressThreads = mutableListOf<Thread>()
+        val labelThreads = mutableListOf<Thread>()
+        val visibilityThreads = mutableListOf<Thread>()
+
+        override fun setVisible(visible: Boolean) {
+            barVisible = visible
+            visibilityThreads += Thread.currentThread()
+        }
+
+        override fun setLabel(label: CharSequence) {
+            this.label = label.toString()
+            labels += this.label
+            labelThreads += Thread.currentThread()
+        }
+
+        override fun setProgress(percent: Int) {
+            progressValue = percent
+            progressValues += percent
+            progressThreads += Thread.currentThread()
+        }
+    }
+
+    private class ThreadRecordingFeedback : EditorFeedback {
+        val messages = mutableListOf<String>()
+        val threads = mutableListOf<Thread>()
+
+        override fun show(messageRes: Int) {
+            messages += RuntimeEnvironment.getApplication().getString(messageRes)
+            threads += Thread.currentThread()
+        }
+
+        override fun show(message: CharSequence) {
+            messages += message.toString()
+            threads += Thread.currentThread()
+        }
+    }
+}

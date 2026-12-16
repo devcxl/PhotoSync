@@ -193,6 +193,44 @@ class EditorInpaintModelInstallTest {
     }
 
     @Test
+    fun shouldUpdateBatchLabelOnMainAndIgnoreLateLabelAfterAnotherToolTakesBar() {
+        val barHost = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(barHost) {}
+        val controller = controller(
+            inferenceBar = bar,
+            modalRequester = { true }
+        )
+        try {
+            controller.onInpaintInferenceStarted()
+            assertEquals(
+                application.getString(R.string.editor_inpaint_inference_running),
+                barHost.label
+            )
+
+            runOnBackground { controller.postCurrentInferenceBatchLabel("Batch 1/2") }
+            ShadowLooper.idleMainLooper()
+            assertEquals("Batch 1/2", barHost.label)
+            assertTrue(
+                "batch label must be applied on the main thread",
+                barHost.labelThreads.isNotEmpty() &&
+                    barHost.labelThreads.all { it === Looper.getMainLooper().thread }
+            )
+
+            bar.show("B tool", initialProgress = 55)
+            assertEquals("B tool", barHost.label)
+            assertEquals(55, barHost.progressValue)
+
+            runOnBackground { controller.postCurrentInferenceBatchLabel("late batch 2/2") }
+            ShadowLooper.idleMainLooper()
+            assertEquals("late batch label must not overwrite the new owner", "B tool", barHost.label)
+            assertEquals(55, barHost.progressValue)
+            assertTrue(bar.isVisible)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
     fun shouldWaitForCanceledDownloadToExitBeforeStartingNextDownload() {
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val requests = mutableListOf<EditorModalRequest>()
@@ -336,11 +374,13 @@ class EditorInpaintModelInstallTest {
         @Volatile
         var label = ""
         val progressThreads = mutableListOf<Thread>()
+        val labelThreads = mutableListOf<Thread>()
 
         override fun setVisible(visible: Boolean) = Unit
 
         override fun setLabel(label: CharSequence) {
             this.label = label.toString()
+            labelThreads += Thread.currentThread()
         }
 
         override fun setProgress(percent: Int) {
