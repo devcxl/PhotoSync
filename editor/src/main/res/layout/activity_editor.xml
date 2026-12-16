@@ -161,6 +161,7 @@
                         android:layout_height="44dp"
                         android:background="@drawable/bg_editor_icon_btn"
                         android:contentDescription="@string/editor_drawer_close"
+                        android:focusable="true"
                         android:padding="10dp"
                         android:scaleType="centerInside"
                         android:src="@drawable/ic_editor_close_24"
@@ -868,5 +869,18 @@
                 app:tint="@color/editor_text_primary" />
         </FrameLayout>
     </LinearLayout>
+
+    <!-- Modal scrim: retains the current frame underneath and blocks all editor input while a
+         single approved application modal is active; never recomputes layout. -->
+    <View
+        android:id="@+id/editorModalScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/editor_modal_scrim"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
 
 </FrameLayout>

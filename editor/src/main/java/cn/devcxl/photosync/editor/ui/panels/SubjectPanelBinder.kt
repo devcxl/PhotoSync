@@ -27,21 +27,22 @@ internal class SubjectPanelBinder(
 
     /** Host actions behind the panel. */
     interface Host {
-        /** The user selected a background mode. */
-        fun onSubjectModeRequested(mode: SubjectBackgroundMode)
+        /** The user selected a background mode; [anchor] is the clicked control. */
+        fun onSubjectModeRequested(mode: SubjectBackgroundMode, anchor: View?)
 
-        /** The user picked a solid background colour. */
-        fun onSubjectColorRequested(argb: Int)
+        /** The user picked a solid background colour; [anchor] is the clicked swatch. */
+        fun onSubjectColorRequested(argb: Int, anchor: View?)
     }
 
     private val panel = binding.subjectPanel.root
 
     init {
         panel.listener = object : SubjectPanelView.Listener {
-            override fun onModeSelected(mode: SubjectBackgroundMode) =
-                host.onSubjectModeRequested(mode)
+            override fun onModeSelected(mode: SubjectBackgroundMode, anchor: View) =
+                host.onSubjectModeRequested(mode, anchor)
 
-            override fun onColorSelected(argb: Int) = host.onSubjectColorRequested(argb)
+            override fun onColorSelected(argb: Int, anchor: View) =
+                host.onSubjectColorRequested(argb, anchor)
         }
     }
 

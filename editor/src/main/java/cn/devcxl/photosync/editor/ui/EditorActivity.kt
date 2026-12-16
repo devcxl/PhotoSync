@@ -52,6 +52,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
@@ -102,6 +103,15 @@ class EditorActivity : AppCompatActivity(),
 
     private val settleFullQualityRunnable = Runnable { renderCoordinator.renderCurrentGraph(useProxy = false) }
 
+    /**
+     * Routes every approved application modal request into the workspace controller's arbiter.
+     *
+     * Modal requests only occur after `onCreate` finishes, so the controller is initialized by then.
+     */
+    private val modalRequester = EditorModalRequester { request ->
+        if (::workspaceController.isInitialized) workspaceController.requestModal(request) else false
+    }
+
     private val workspaceBackCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             if (::workspaceController.isInitialized && workspaceController.handleBackPressed()) return
@@ -147,6 +157,7 @@ class EditorActivity : AppCompatActivity(),
             lutStore,
             this,
             feedback = statusSlot,
+            modalRequester = modalRequester,
             editLock = editLock
         )
         overlaySync = EditorOverlaySync(
@@ -334,7 +345,8 @@ class EditorActivity : AppCompatActivity(),
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
             onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() },
-            feedback = statusSlot
+            feedback = statusSlot,
+            modalRequester = modalRequester
         )
         EditorSyncPhotoChip(
             statusSlot = statusSlot,
@@ -382,6 +394,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        if (::workspaceController.isInitialized) workspaceController.release()
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
@@ -496,8 +509,16 @@ class EditorActivity : AppCompatActivity(),
         if (!editLock.isLocked) aiTools.requestSubjectMode(mode)
     }
 
+    override fun onSubjectModeRequested(mode: SubjectBackgroundMode, anchor: View?) {
+        if (!editLock.isLocked) aiTools.requestSubjectMode(mode, anchor)
+    }
+
     override fun onSubjectColorRequested(argb: Int) {
         if (!editLock.isLocked) aiTools.requestSubjectColor(argb)
+    }
+
+    override fun onSubjectColorRequested(argb: Int, anchor: View?) {
+        if (!editLock.isLocked) aiTools.requestSubjectColor(argb, anchor)
     }
 
     override fun onSkySelected(sky: SkyOps) {

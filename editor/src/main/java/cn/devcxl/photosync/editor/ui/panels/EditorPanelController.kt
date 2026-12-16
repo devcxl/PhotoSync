@@ -26,7 +26,9 @@ import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
 
 /**
  * Binds the three-tier drawer to the edit graph: the horizontal sub-tool chips of the active
@@ -45,6 +47,7 @@ internal class EditorPanelController(
     lutStore: CubeLutStore,
     owner: LifecycleOwner,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
+    private val modalRequester: EditorModalRequester? = null,
     private val editLock: EditorEditLock = EditorEditLock()
 ) {
 
@@ -70,8 +73,16 @@ internal class EditorPanelController(
         /** The user selected a subject background mode; may start model download/inference. */
         fun onSubjectModeRequested(mode: SubjectBackgroundMode)
 
+        /** Anchor-aware variant receiving the actual clicked mode chip. */
+        fun onSubjectModeRequested(mode: SubjectBackgroundMode, anchor: View?) =
+            onSubjectModeRequested(mode)
+
         /** The user picked a solid subject background colour. */
         fun onSubjectColorRequested(argb: Int)
+
+        /** Anchor-aware variant receiving the actual clicked swatch. */
+        fun onSubjectColorRequested(argb: Int, anchor: View?) =
+            onSubjectColorRequested(argb)
 
         /** True when the P4 cloud switch is on, so the AI group may offer the cloud sub-tool. */
         fun isCloudToolAvailable(): Boolean
@@ -146,7 +157,10 @@ internal class EditorPanelController(
             }
         }
     )
-    private val rotateFlipPanel = RotateFlipPanelBinder(binding, ::commit)
+    private val rotateFlipPanel = RotateFlipPanelBinder(binding) { key, anchor, transform ->
+        lastGeometryTrigger = anchor
+        commit(key, transform)
+    }
     private val colorPanels = ColorPanelsBinder(
         binding = binding,
         undoController = undoController,
@@ -206,12 +220,12 @@ internal class EditorPanelController(
     private val subjectPanels = SubjectPanelBinder(
         binding = binding,
         host = object : SubjectPanelBinder.Host {
-            override fun onSubjectModeRequested(mode: SubjectBackgroundMode) {
-                if (!editLock.isLocked) host.onSubjectModeRequested(mode)
+            override fun onSubjectModeRequested(mode: SubjectBackgroundMode, anchor: View?) {
+                if (!editLock.isLocked) host.onSubjectModeRequested(mode, anchor)
             }
 
-            override fun onSubjectColorRequested(argb: Int) {
-                if (!editLock.isLocked) host.onSubjectColorRequested(argb)
+            override fun onSubjectColorRequested(argb: Int, anchor: View?) {
+                if (!editLock.isLocked) host.onSubjectColorRequested(argb, anchor)
             }
         }
     )
@@ -257,10 +271,13 @@ internal class EditorPanelController(
 
             override fun onLiveTetherPresetChanged(presetId: String?) = Unit
         },
+        modalRequester = modalRequester,
         isEditLocked = { editLock.isLocked },
         onControlsChanged = { onControlsRefreshed?.invoke() }
     )
-    private val aspectRow = CropAspectChipRow(context, binding, ::applyAspectPreset)
+    private val aspectRow = CropAspectChipRow(context, binding) { preset, anchor ->
+        applyAspectPreset(preset, anchor)
+    }
     private val chipRow = SubToolChipRow(
         context = context,
         binding = binding,
@@ -272,6 +289,7 @@ internal class EditorPanelController(
     )
     private var dialTool: EditorTool? = null
     private var cloudPanelVisible = false
+    private var lastGeometryTrigger: View? = null
 
     /** Session store of per-(category, tool) panel sub-selections. */
     internal val subSelections = EditorPanelSubSelectionStore()
@@ -282,6 +300,16 @@ internal class EditorPanelController(
 
     /** Key of the currently highlighted preset chip, for session-state regression tests. */
     internal fun currentPresetSelectedKey(): String? = presetPanels.currentSelectedKey()
+
+    /**
+     * Last visible geometry control that initiated a geometry write, when it can hold focus.
+     *
+     * Used by the cloud geometry guard to return focus to the rotate/aspect control after the
+     * conflict modal closes; canvas overlay gestures are non-focusable and use the visible
+     * category rail fallback instead.
+     */
+    internal fun geometryModalAnchor(): View? =
+        lastGeometryTrigger?.takeIf(EditorModalFocusAnchors::isUsableFocusAnchor)
 
     /** True while the selected sub-tool chip awaits its next layout pass before scrolling. */
     internal val isSubToolChipScrollPending: Boolean
@@ -444,8 +472,9 @@ internal class EditorPanelController(
     }
 
     /** Releases or installs the crop aspect lock and re-fits the crop rectangle. */
-    fun applyAspectPreset(preset: CropAspectPreset) {
+    fun applyAspectPreset(preset: CropAspectPreset, anchor: View? = null) {
         if (editLock.isLocked) return
+        if (anchor != null) lastGeometryTrigger = anchor
         val frameAspect = host.previewAspect().takeIf { it.isFinite() && it > 0.0f } ?: 1.0f
         val aspect = preset.aspectOf(frameAspect)
         lockedAspect = aspect

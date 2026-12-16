@@ -32,6 +32,8 @@ internal object AiModelPromptDialog {
      * @param onImport Invoked when the user prefers a local `.onnx` file.
      * @param onDismiss Invoked after the sheet closes for any reason, so a caller can clear a
      *   "prompt already shown" guard.
+     * @param onCancel Invoked when the sheet is declined with its cancel button.
+     * @return The shown dialog.
      */
     fun show(
         context: Context,
@@ -40,8 +42,9 @@ internal object AiModelPromptDialog {
         onImport: () -> Unit,
         onDismiss: () -> Unit = {},
         failureReason: AiModelFailureReason? = null,
-        state: AiModelInstallUiState? = null
-    ) {
+        state: AiModelInstallUiState? = null,
+        onCancel: () -> Unit = {}
+    ): AlertDialog {
         val megabytes = spec.byteSize / BYTES_PER_MB.toDouble()
         val effectiveReason = state?.failureReason ?: failureReason
         val message = buildString {
@@ -63,7 +66,7 @@ internal object AiModelPromptDialog {
         val builder = AlertDialog.Builder(context)
             .setTitle(R.string.editor_subject_model_dialog_title)
             .setMessage(message)
-            .setNegativeButton(R.string.editor_subject_model_cancel, null)
+            .setNegativeButton(R.string.editor_subject_model_cancel) { _, _ -> onCancel() }
             .setOnDismissListener { onDismiss() }
         if (downloadOffered) {
             builder.setPositiveButton(
@@ -77,7 +80,7 @@ internal object AiModelPromptDialog {
         if (importOffered) {
             builder.setNeutralButton(R.string.editor_subject_model_import) { _, _ -> onImport() }
         }
-        builder.show()
+        return builder.show()
     }
 
     private const val BYTES_PER_MB = 1_000_000L
