@@ -143,15 +143,19 @@ internal object EditorStateStore {
      * version, belongs to another photo or carries an invalid category/tool pair that must fall
      * back to defaults.
      *
+     * When [expectedPhotoId] is provided the snapshot must carry a valid, matching photo id:
+     * a missing id, the `-1` sentinel, a negative id or another photo's id all reject the snapshot
+     * so navigation state can never leak across photos.
+     *
      * @param savedState Saved instance-state bundle.
-     * @param expectedPhotoId When non-null, a snapshot saved for a different photo is rejected.
+     * @param expectedPhotoId When non-null, the snapshot must contain this exact valid photo id.
      */
     fun restore(savedState: Bundle?, expectedPhotoId: Long? = null): EditorSavedNavigationState? {
         if (savedState == null) return null
         return runCatching { parse(savedState) }.getOrNull()?.let { state ->
-            val savedPhotoId = state.photoId
-            if (savedPhotoId != null && expectedPhotoId != null && savedPhotoId != expectedPhotoId) {
-                null
+            if (expectedPhotoId != null) {
+                val savedPhotoId = state.photoId
+                if (savedPhotoId == null || savedPhotoId != expectedPhotoId) null else state
             } else {
                 state
             }
@@ -174,7 +178,7 @@ internal object EditorStateStore {
 
         val photoId = if (savedState.containsKey(KEY_PHOTO_ID)) {
             savedState.getLong(KEY_PHOTO_ID).let { raw ->
-                if (raw == NO_PHOTO_ID) null else raw
+                if (raw < 0L) null else raw
             }
         } else {
             null

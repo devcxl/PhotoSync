@@ -421,6 +421,31 @@ internal class EditorPanelController(
         return resolved == tool
     }
 
+    /**
+     * Restores only the category/tool shell before the persisted graph has loaded.
+     *
+     * Chip row, labels and tier-1 control visibility follow the restored selection, but restored
+     * sub-selections are not applied, the graph-dependent panels are not refreshed, and the host
+     * is not notified until [restoreSelection] runs from the graph-loaded callback.
+     *
+     * @return True when the exact saved tool shell could be selected.
+     */
+    fun restoreSelectionShell(group: EditorGroup, tool: EditorTool): Boolean {
+        val tools = availableTools(group)
+        if (tools.isEmpty()) return false
+        val resolved = tools.firstOrNull { it.tool == tool }?.tool ?: tools.first().tool
+        currentGroup = group
+        chipRow.build(tools)
+        applyToolSelection(
+            tool = resolved,
+            applyInstantAction = false,
+            restoreState = false,
+            refresh = false,
+            notifyHost = false
+        )
+        return resolved == tool
+    }
+
     /** Selects a category and, when it has tools, its first sub-tool. */
     fun selectGroup(group: EditorGroup) {
         captureSubSelection()
@@ -449,7 +474,9 @@ internal class EditorPanelController(
     private fun applyToolSelection(
         tool: EditorTool,
         applyInstantAction: Boolean,
-        restoreState: Boolean
+        restoreState: Boolean,
+        refresh: Boolean = true,
+        notifyHost: Boolean = true
     ) {
         val spec = EditorToolCatalog.specFor(tool) ?: return
         if (spec.group != currentGroup) {
@@ -466,8 +493,8 @@ internal class EditorPanelController(
             commit(spec.parameterKey) { action(it) }
         }
         if (restoreState) restoreSubSelection(tool)
-        refresh()
-        host.onEditorToolChanged(tool)
+        if (refresh) refresh()
+        if (notifyHost) host.onEditorToolChanged(tool)
     }
 
     private fun captureSubSelection() {

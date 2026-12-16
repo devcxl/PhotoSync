@@ -58,6 +58,7 @@ internal class SkyPanelView @JvmOverloads constructor(
     private var pendingDeleteSha256: String? = null
     private var pendingDeleteSelectionSignature: String? = null
     private var deleteTriggerChip: View? = null
+    private var hasBoundCustomAssets: Boolean = false
 
     /** Signature of the currently selected sky asset for session memory. */
     fun selectionSignature(): String = signatureOf(selectedSky)
@@ -114,11 +115,14 @@ internal class SkyPanelView @JvmOverloads constructor(
      */
     fun bind(sky: SkyOps, customAssets: List<SkyCustomAsset>, hasSky: Boolean) {
         val currentSelectionSignature = signatureOf(sky)
-        val assetsChanged = this.customAssets != customAssets
+        // The first bind only initializes the asset list. A confirmation restored before the
+        // first bind must survive it when the same selection and asset are still present.
+        val assetsChanged = hasBoundCustomAssets && this.customAssets != customAssets
         val previousPending = pendingDeleteSha256
         val previousPendingSelection = pendingDeleteSelectionSignature
         selectedSky = sky
         this.customAssets = customAssets
+        hasBoundCustomAssets = true
         if (previousPending != null &&
             (previousPendingSelection != currentSelectionSignature ||
                 assetsChanged ||

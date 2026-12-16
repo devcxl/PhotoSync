@@ -165,6 +165,7 @@ class EditorWorkspaceController(
     private var lastNonEmptyCanvasRect: CanvasRect? = null
     private var pendingLayoutWhileModal = false
     private var released = false
+    private var deferringRestoredScroll = false
     private var pendingFocusAnchor: View? = null
     private val lockedTopBarViews = mutableMapOf<View, Pair<Boolean, Float>>()
     private val lockedControls = mutableMapOf<View, Boolean>()
@@ -353,6 +354,7 @@ class EditorWorkspaceController(
         if (released) return
         released = true
         pendingScrollY = null
+        deferringRestoredScroll = false
         pendingLayoutWhileModal = false
         binding.root.removeCallbacks(focusRestoreRunnable)
         pendingFocusAnchor = null
@@ -521,6 +523,55 @@ class EditorWorkspaceController(
      */
     internal fun restoreNavigationState(state: EditorSavedNavigationState): Boolean {
         if (released || isModalActive) return false
+        if (!applyRestoredSelection(state)) return false
+        host.onNavigationStateRestored(state.group, state.tool)
+        host.onDrawerExpandedChanged(isDrawerExpanded)
+        if (isDrawerExpanded) {
+            pendingScrollY = (scrollPositions[currentKey()] ?: 0).coerceAtLeast(0)
+        }
+        recomputeLayout()
+        if (isDrawerExpanded) restoreScrollForCurrentSelection()
+        return true
+    }
+
+    /**
+     * Restores only the navigation shell before the persisted EditGraph has loaded.
+     *
+     * Rail selection, selected category/tool, drawer expansion and remembered scroll offsets are
+     * applied immediately, but the saved scroll target is not queued until the graph-dependent
+     * panel sub-selections have been restored by the caller via
+     * [resumeRestoredNavigationScroll]. This prevents an early layout from consuming or clamping
+     * the marker against unloaded panel content.
+     *
+     * @param state Saved navigation snapshot.
+     * @return True when the state was valid and applied.
+     */
+    internal fun restoreNavigationShell(state: EditorSavedNavigationState): Boolean {
+        if (released || isModalActive) return false
+        if (!applyRestoredSelection(state)) return false
+        deferringRestoredScroll = true
+        try {
+            recomputeLayout()
+        } finally {
+            deferringRestoredScroll = false
+        }
+        host.onDrawerExpandedChanged(isDrawerExpanded)
+        return true
+    }
+
+    /**
+     * Queues the remembered scroll target for the restored selection once panel sub-selections
+     * have been aligned with the loaded graph.
+     *
+     * @return True when the drawer is expanded and a scroll restore is pending.
+     */
+    internal fun resumeRestoredNavigationScroll(): Boolean {
+        if (released || !isDrawerExpanded) return false
+        restoreScrollForCurrentSelection()
+        return true
+    }
+
+    private fun applyRestoredSelection(state: EditorSavedNavigationState): Boolean {
         val spec = EditorToolCatalog.specFor(state.tool) ?: return false
         if (spec.group != state.group || state.tool == EditorTool.NONE) return false
         val restoredScrolls = state.scrollPositions.filter { (key, offset) ->
@@ -535,13 +586,6 @@ class EditorWorkspaceController(
         scrollPositions.putAll(restoredScrolls)
         pendingScrollY = null
         updateRailSelection()
-        host.onNavigationStateRestored(state.group, state.tool)
-        host.onDrawerExpandedChanged(isDrawerExpanded)
-        if (isDrawerExpanded) {
-            pendingScrollY = (restoredScrolls[currentKey()] ?: 0).coerceAtLeast(0)
-        }
-        recomputeLayout()
-        if (isDrawerExpanded) restoreScrollForCurrentSelection()
         return true
     }
 
@@ -848,7 +892,8 @@ class EditorWorkspaceController(
             drawerExpanded = isDrawerExpanded
         )
         if (computed == currentLayout) return
-        val preserveScroll = currentLayout != null && isDrawerExpanded && pendingScrollY == null
+        val preserveScroll = currentLayout != null && isDrawerExpanded &&
+            pendingScrollY == null && !deferringRestoredScroll
         if (preserveScroll) {
             val actual = binding.drawerScroll.scrollY.coerceAtLeast(0)
             scrollPositions[currentKey()] = actual

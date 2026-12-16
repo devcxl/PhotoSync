@@ -389,6 +389,147 @@ class EditorProcessRecreationTest {
     }
 
     @Test
+    fun shouldRestoreCustomSkyDeleteConfirmationOnlyAfterGraphLoads_whenProcessRecreated() {
+        val customSky = customSkyAsset()
+        val persistedGraph = EditGraph(
+            sky = SkyOps(
+                assetType = SkyAssetType.CUSTOM,
+                assetIdOrRelPath = "skies/sky_${customSky.sha256}.jpg",
+                assetSha256 = customSky.sha256
+            )
+        )
+        val first = createSession(
+            initialGraph = persistedGraph,
+            skyAssets = listOf(customSky)
+        )
+        first.controller.setDrawerExpanded(true)
+        first.controller.selectCategory(EditorGroup.AI)
+        first.controller.selectTool(EditorTool.AI_SKY)
+        layout(first, 800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(first, 800f, 360f)
+        val skyChip = findText(
+            first.binding.skyPanel.root,
+            first.binding.root.context.getString(R.string.editor_sky_custom_name, 1)
+        )
+        assertNotNull(skyChip)
+        assertTrue(skyChip!!.performLongClick())
+        layout(first, 800f, 360f)
+        assertEquals(View.VISIBLE, first.binding.skyPanel.skyDeleteConfirmRow.visibility)
+
+        val saved = Bundle()
+        EditorStateStore.save(
+            saved,
+            first.controller.snapshotNavigationState(42L, first.panel.snapshotSubSelections())
+        )
+        val restored = requireNotNull(EditorStateStore.restore(saved, expectedPhotoId = 42L))
+        val savedSky = restored.panelSubSelections[EditorPanelKey(EditorGroup.AI, EditorTool.AI_SKY)]
+        assertEquals(customSky.sha256, savedSky?.skyConfirmState)
+
+        // A fresh process has no persisted graph yet: only the navigation shell is restored.
+        val second = createSession(
+            initialGraph = EditGraph(),
+            skyAssets = listOf(customSky),
+            selectDefaultGroup = false
+        )
+        val pending = EditorPendingNavigationRestore(second.controller, second.panel)
+        assertTrue(pending.restoreShell(restored))
+        assertTrue(pending.hasPendingState)
+        assertEquals(EditorGroup.AI, second.controller.selectedGroup)
+        assertEquals(EditorTool.AI_SKY, second.controller.selectedTool)
+        assertEquals(EditorTool.AI_SKY, second.panel.currentTool)
+        layout(second, 800f, 360f)
+        assertTrue("layout before graph load must not consume the restore marker", pending.hasPendingState)
+        assertTrue(second.panel.subSelections.keys().isEmpty())
+        assertNull(second.controller.pendingScrollTarget)
+        assertEquals(View.GONE, second.binding.skyPanel.skyDeleteConfirmRow.visibility)
+
+        // The persisted graph arrives and the deferred panel restore runs exactly once.
+        second.undo.resetTo(persistedGraph)
+        assertTrue(pending.onGraphLoaded())
+        assertFalse(pending.hasPendingState)
+        assertFalse("second graph-loaded callback must not replay restore", pending.onGraphLoaded())
+        layout(second, 800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(second, 800f, 360f)
+        assertEquals(View.VISIBLE, second.binding.skyPanel.skyDeleteConfirmRow.visibility)
+        assertEquals(
+            second.binding.root.context.getString(R.string.editor_sky_delete_target, 1),
+            second.binding.skyPanel.skyDeleteConfirmTarget.text.toString()
+        )
+        assertNull(second.controller.pendingScrollTarget)
+
+        // Further layouts keep the restored confirmation and never re-consume the marker.
+        layout(second, 800f, 360f)
+        assertEquals(View.VISIBLE, second.binding.skyPanel.skyDeleteConfirmRow.visibility)
+        assertFalse(pending.hasPendingState)
+    }
+
+    @Test
+    fun shouldRestoreManualRawIsoCollapsedOnlyAfterGraphLoads_whenProcessRecreated() {
+        val persistedGraph = EditGraph(
+            rawDenoise = RawDenoiseOps(enabled = true, strength = 70, isoOverride = 1600)
+        )
+        val first = createSession(initialGraph = persistedGraph)
+        first.controller.setDrawerExpanded(true)
+        first.controller.selectCategory(EditorGroup.AI)
+        first.controller.selectTool(EditorTool.AI_RAW_DENOISE)
+        layout(first, 800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(first, 800f, 360f)
+        assertEquals(View.VISIBLE, first.binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.VISIBLE, first.binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
+        assertTrue(first.binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.performClick())
+        layout(first, 800f, 360f)
+        assertEquals(View.GONE, first.binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
+
+        val saved = Bundle()
+        EditorStateStore.save(
+            saved,
+            first.controller.snapshotNavigationState(42L, first.panel.snapshotSubSelections())
+        )
+        val restored = requireNotNull(EditorStateStore.restore(saved, expectedPhotoId = 42L))
+        val savedRaw = restored.panelSubSelections[
+            EditorPanelKey(EditorGroup.AI, EditorTool.AI_RAW_DENOISE)
+        ]
+        assertEquals(true, savedRaw?.rawIsoManual)
+        assertEquals(false, savedRaw?.rawIsoExpanded)
+
+        // Before the graph loads the raw panel cannot resolve manual ISO state and stays pending.
+        val second = createSession(
+            initialGraph = EditGraph(),
+            selectDefaultGroup = false
+        )
+        val pending = EditorPendingNavigationRestore(second.controller, second.panel)
+        assertTrue(pending.restoreShell(restored))
+        layout(second, 800f, 360f)
+        assertTrue(pending.hasPendingState)
+        assertEquals(EditorTool.AI_RAW_DENOISE, second.controller.selectedTool)
+        assertEquals(EditorTool.AI_RAW_DENOISE, second.panel.currentTool)
+        assertTrue(second.panel.subSelections.keys().isEmpty())
+        assertNull(second.controller.pendingScrollTarget)
+        assertEquals(View.GONE, second.binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
+
+        second.undo.resetTo(persistedGraph)
+        assertTrue(pending.onGraphLoaded())
+        assertFalse(pending.hasPendingState)
+        assertFalse(pending.onGraphLoaded())
+        layout(second, 800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(second, 800f, 360f)
+        assertEquals(View.VISIBLE, second.binding.rawDenoisePanel.rawDenoiseIsoSelectorRow.visibility)
+        assertEquals(View.GONE, second.binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
+        assertEquals(
+            false,
+            second.panel.subSelections.get(
+                EditorPanelKey(EditorGroup.AI, EditorTool.AI_RAW_DENOISE)
+            ).rawIsoExpanded
+        )
+        layout(second, 800f, 360f)
+        assertEquals(View.GONE, second.binding.rawDenoisePanel.rawDenoiseIsoOptionScroll.visibility)
+    }
+
+    @Test
     fun shouldFallBackToDefaults_whenStateIsMissingOldInvalidOrToolUnavailable() {
         val validKey = EditorPanelKey(EditorGroup.COLOR, EditorTool.HSL)
         val validState = EditorSavedNavigationState(
@@ -412,6 +553,19 @@ class EditorProcessRecreationTest {
         assertNull(EditorStateStore.restore(null))
         assertNull(EditorStateStore.restore(Bundle()))
         assertNull(EditorStateStore.restore(saved, expectedPhotoId = 99L))
+        val missingPhotoId = Bundle(saved).apply { remove(EditorStateStore.KEY_PHOTO_ID) }
+        assertNull(EditorStateStore.restore(missingPhotoId, expectedPhotoId = 7L))
+        val sentinelPhotoId = Bundle(saved).apply {
+            putLong(EditorStateStore.KEY_PHOTO_ID, -1L)
+        }
+        assertNull(EditorStateStore.restore(sentinelPhotoId, expectedPhotoId = 7L))
+        val negativePhotoId = Bundle(saved).apply {
+            putLong(EditorStateStore.KEY_PHOTO_ID, -2L)
+        }
+        assertNull(EditorStateStore.restore(negativePhotoId, expectedPhotoId = 7L))
+        val otherPhotoId = Bundle(saved).apply { putLong(EditorStateStore.KEY_PHOTO_ID, 8L) }
+        assertNull(EditorStateStore.restore(otherPhotoId, expectedPhotoId = 7L))
+        assertEquals(validState, EditorStateStore.restore(saved, expectedPhotoId = 7L))
 
         val oldVersion = Bundle(saved).apply {
             putInt(EditorStateStore.KEY_VERSION, EditorStateStore.STATE_VERSION + 1)
@@ -617,7 +771,8 @@ class EditorProcessRecreationTest {
         initialGraph: EditGraph,
         presets: List<UserPresetRecord> = emptyList(),
         skyAssets: List<SkyCustomAsset> = emptyList(),
-        cloudAvailable: Boolean = true
+        cloudAvailable: Boolean = true,
+        selectDefaultGroup: Boolean = true
     ): Session {
         val application: Application = RuntimeEnvironment.getApplication()
         val context = ContextThemeWrapper(
@@ -671,7 +826,7 @@ class EditorProcessRecreationTest {
         panel.onControlsRefreshed = { controller.refreshEditLockViews() }
         installFakeCloudListener(binding)
         controller.bind()
-        panel.selectGroup(EditorGroup.TONE)
+        if (selectDefaultGroup) panel.selectGroup(EditorGroup.TONE)
         ShadowLooper.idleMainLooper()
         return Session(
             binding = binding,
