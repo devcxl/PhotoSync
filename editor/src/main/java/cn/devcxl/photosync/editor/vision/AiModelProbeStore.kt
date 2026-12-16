@@ -76,14 +76,16 @@ internal enum class AiModelRecoveryPhase {
     PROBE_WRITING,
     PROBE_WRITTEN,
     COMMITTING,
-    COMMITTED
+    COMMITTED,
+    ROLLBACK_INTENT
 }
 
 /**
  * Write-ahead recovery journal persisted beside the model before any model/probe/backup mutation.
  *
- * @property phase Durable transaction stage; [AiModelRecoveryPhase.COMMITTING] is the commit
- *   intent linearization point, every earlier phase must be rolled back on recovery.
+ * @property phase Durable transaction stage; [AiModelRecoveryPhase.COMMITTED] is the commit
+ *   point, [AiModelRecoveryPhase.ROLLBACK_INTENT] records a durable intent before rollback edits
+ *   files or probes, and every earlier non-commit phase rolls back on recovery.
  * @property finalFileName Final model file name inside the model directory (new path).
  * @property stagingFileName Unique staging file name under the models root, when still known.
  * @property backupFileName Old model backup file name inside the model directory (old path).
@@ -93,8 +95,21 @@ internal enum class AiModelRecoveryPhase {
  * @property backupTempFileName Temporary file used to build/restore the backup atomically.
  * @property action Explicit restore action derived from the journal phase and old model state.
  * @property probeSnapshot Probe journal to restore before clearing the journal.
- * @property version Journal format version; 2 is the current verified-backup format.
+ * @property version Journal format version; 2 is the current verified-backup format with
+ *   trusted old-model size/digest evidence.
  */
+/** Result of attempting to write one durable journal/probe file. */
+internal enum class AiModelJournalWriteOutcome {
+    /** The temporary file was synced, atomically replaced the target and the directory was synced. */
+    PERSISTED,
+
+    /** The target was not replaced; the old target (if any) remains in place. */
+    NOT_REPLACED,
+
+    /** The atomic rename replaced the target, but the post-rename directory fsync failed. */
+    REPLACED_NOT_DURABLE
+}
+
 internal data class AiModelRecoveryState(
     val phase: AiModelRecoveryPhase,
     val finalFileName: String,
@@ -326,11 +341,19 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
 
     /** Writes and fsyncs the durable recovery journal atomically. */
     @Synchronized
-    fun writeRecovery(spec: AiModelSpec, state: AiModelRecoveryState): Boolean {
+    fun writeRecovery(spec: AiModelSpec, state: AiModelRecoveryState): Boolean =
+        writeRecoveryOutcome(spec, state) == AiModelJournalWriteOutcome.PERSISTED
+
+    /** Writes the journal and reports whether the previous journal remained untouched on failure. */
+    @Synchronized
+    fun writeRecoveryOutcome(
+        spec: AiModelSpec,
+        state: AiModelRecoveryState
+    ): AiModelJournalWriteOutcome {
         val directory = File(modelsRootDir, spec.id)
         if (!directory.isDirectory && !directory.mkdirs()) {
             Timber.w("Could not create the recovery directory of %s", spec.id)
-            return false
+            return AiModelJournalWriteOutcome.NOT_REPLACED
         }
         val properties = Properties().apply {
             setProperty(KEY_VERSION, state.version.toString())
@@ -346,7 +369,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             setProperty(KEY_PROBE_EXISTED, state.probeSnapshot.existed.toString())
             state.probeSnapshot.bytes?.let { setProperty(KEY_PROBE_BYTES, it.toHex()) }
         }
-        return writePropertiesAtomically(
+        return writePropertiesAtomicallyOutcome(
             directory = directory,
             target = recoveryFile(spec),
             properties = properties,
@@ -401,35 +424,40 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             )
         }
         if (explicitVersion == null || explicitVersion < 2) {
-            // Legacy journals: either round-9 fields (phase present) or round-8 rollback fields
-            // (backupName/removeFinal/probe fields only, no phase/finalName/action).
-            val hasPhase = properties.getProperty(KEY_PHASE) != null
-            if (!hasPhase && properties.getProperty(KEY_REMOVE_FINAL) == null &&
-                properties.getProperty(KEY_BACKUP_NAME) == null &&
-                properties.getProperty(KEY_OLD_MODEL_EXISTED) == null
-            ) {
-                return Result.failure(
-                    IOException("Recovery journal of ${spec.id} has no recognizable fields")
-                )
-            }
-            return parseLegacyRecovery(
-                spec = spec,
-                properties = properties,
-                hasPhase = hasPhase,
-                explicitVersion = explicitVersion
-            )
+            return parseLegacyRecovery(spec, properties, explicitVersion)
         }
         val version = explicitVersion
+        val allowedKeys = setOf(
+            KEY_VERSION,
+            KEY_PHASE,
+            KEY_FINAL_NAME,
+            KEY_STAGING_NAME,
+            KEY_BACKUP_NAME,
+            KEY_OLD_MODEL_EXISTED,
+            KEY_OLD_MODEL_SIZE,
+            KEY_OLD_MODEL_DIGEST,
+            KEY_BACKUP_TEMP_NAME,
+            KEY_ACTION,
+            KEY_PROBE_EXISTED,
+            KEY_PROBE_BYTES
+        )
+        if (properties.stringPropertyNames().any { it !in allowedKeys }) {
+            return Result.failure(
+                IOException("Recovery marker of ${spec.id} contains unknown fields")
+            )
+        }
         val phase = properties.getProperty(KEY_PHASE)
             ?.let { runCatching { AiModelRecoveryPhase.valueOf(it) }.getOrNull() }
             ?: return Result.failure(
                 IOException("Recovery marker of ${spec.id} has no valid phase")
             )
         val finalName = properties.getProperty(KEY_FINAL_NAME)
-            ?.takeIf { it.isNotBlank() }
             ?: return Result.failure(
                 IOException("Recovery marker of ${spec.id} has no final path")
             )
+        validateFinalName(spec, finalName)?.let { return Result.failure(it) }
+        val stagingName = properties.getProperty(KEY_STAGING_NAME)
+        stagingName?.let { validateStagingName(it)?.let { error -> return Result.failure(error) } }
         val oldModelExisted = properties.getProperty(KEY_OLD_MODEL_EXISTED)
             ?.toBooleanStrictOrNull()
             ?: return Result.failure(
@@ -440,6 +468,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             ?: return Result.failure(
                 IOException("Recovery marker of ${spec.id} has no action")
             )
+        validateAction(spec, phase, oldModelExisted, action)?.let { return Result.failure(it) }
         val probeExisted = properties.getProperty(KEY_PROBE_EXISTED)
             ?.toBooleanStrictOrNull()
             ?: return Result.failure(
@@ -452,50 +481,89 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                 IOException("Recovery marker of ${spec.id} has invalid bytes")
             )
         }
-        if (version >= 2) {
-            val sizeRaw = properties.getProperty(KEY_OLD_MODEL_SIZE)
-            val oldModelSize = sizeRaw?.toLongOrNull()
-            if (oldModelExisted && (oldModelSize == null || oldModelSize < 0L)) {
+        if (probeExisted && probeBytes == null) {
+            return Result.failure(
+                IOException("Recovery marker of ${spec.id} has no probe bytes")
+            )
+        }
+        if (!probeExisted && probeBytes != null) {
+            return Result.failure(
+                IOException("Recovery marker of ${spec.id} has unexpected probe bytes")
+            )
+        }
+        val backupNameRaw = properties.getProperty(KEY_BACKUP_NAME)
+        val backupName = if (oldModelExisted) {
+            backupNameRaw ?: return Result.failure(
+                IOException("Recovery marker of ${spec.id} has no backup path")
+            )
+        } else {
+            if (backupNameRaw != null) {
+                return Result.failure(
+                    IOException("Recovery marker of ${spec.id} has an unexpected backup path")
+                )
+            }
+            null
+        }
+        backupName?.let { validateModelAuxName(spec, it)?.let { error -> return Result.failure(error) } }
+        val backupTempRaw = properties.getProperty(KEY_BACKUP_TEMP_NAME)
+        val backupTempName = if (oldModelExisted) {
+            backupTempRaw
+        } else {
+            if (backupTempRaw != null) {
+                return Result.failure(
+                    IOException("Recovery marker of ${spec.id} has an unexpected backup temp path")
+                )
+            }
+            null
+        }
+        backupTempName?.let {
+            validateModelAuxName(spec, it)?.let { error -> return Result.failure(error) }
+        }
+        val sizeRaw = properties.getProperty(KEY_OLD_MODEL_SIZE)
+        val oldModelSize = if (sizeRaw == null) {
+            if (oldModelExisted) {
                 return Result.failure(
                     IOException("Recovery marker of ${spec.id} has no old model size")
                 )
             }
-            val digest = properties.getProperty(KEY_OLD_MODEL_DIGEST)
-            if (oldModelExisted && digest.isNullOrBlank()) {
+            -1L
+        } else {
+            val parsed = sizeRaw.toLongOrNull()
+                ?: return Result.failure(
+                    IOException("Recovery marker of ${spec.id} has an invalid old model size")
+                )
+            if (parsed < -1L || (oldModelExisted && parsed < 0L)) {
                 return Result.failure(
-                    IOException("Recovery marker of ${spec.id} has no old model digest")
+                    IOException("Recovery marker of ${spec.id} has a negative old model size")
                 )
             }
-            return Result.success(
-                AiModelRecoveryState(
-                    phase = phase,
-                    finalFileName = finalName,
-                    stagingFileName = properties.getProperty(KEY_STAGING_NAME),
-                    backupFileName = properties.getProperty(KEY_BACKUP_NAME),
-                    oldModelExisted = oldModelExisted,
-                    action = action,
-                    probeSnapshot = AiModelProbeSnapshot(probeExisted, probeBytes),
-                    version = version,
-                    oldModelSize = oldModelSize ?: -1L,
-                    oldModelDigest = digest,
-                    backupTempFileName = properties.getProperty(KEY_BACKUP_TEMP_NAME)
+            parsed
+        }
+        val digest = properties.getProperty(KEY_OLD_MODEL_DIGEST)
+        if (oldModelExisted) {
+            if (digest.isNullOrBlank() || digest.any { it !in HEX_CHARS }) {
+                return Result.failure(
+                    IOException("Recovery marker of ${spec.id} has no valid old model digest")
                 )
+            }
+        } else if (digest != null && (digest.isBlank() || digest.any { it !in HEX_CHARS })) {
+            return Result.failure(
+                IOException("Recovery marker of ${spec.id} has an invalid old model digest")
             )
         }
-        val oldModelSize = properties.getProperty(KEY_OLD_MODEL_SIZE)?.toLongOrNull() ?: -1L
         return Result.success(
             AiModelRecoveryState(
                 phase = phase,
                 finalFileName = finalName,
-                stagingFileName = properties.getProperty(KEY_STAGING_NAME),
-                backupFileName = properties.getProperty(KEY_BACKUP_NAME),
+                stagingFileName = stagingName,
+                backupFileName = backupName,
                 oldModelExisted = oldModelExisted,
                 action = action,
                 probeSnapshot = AiModelProbeSnapshot(probeExisted, probeBytes),
-                version = 1,
+                version = version,
                 oldModelSize = oldModelSize,
-                oldModelDigest = properties.getProperty(KEY_OLD_MODEL_DIGEST),
-                backupTempFileName = properties.getProperty(KEY_BACKUP_TEMP_NAME)
+                oldModelDigest = digest,
+                backupTempFileName = backupTempName
             )
         )
     }
@@ -503,75 +571,291 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
     private fun parseLegacyRecovery(
         spec: AiModelSpec,
         properties: Properties,
-        hasPhase: Boolean,
         explicitVersion: Int?
     ): Result<AiModelRecoveryState> {
-        val backupName = properties.getProperty(KEY_BACKUP_NAME)
-        val removeFinal = properties.getProperty(KEY_REMOVE_FINAL)?.toBooleanStrictOrNull()
-        val oldModelExistedKey = properties.getProperty(KEY_OLD_MODEL_EXISTED)
-            ?.toBooleanStrictOrNull()
-        val actionRaw = properties.getProperty(KEY_ACTION)
-            ?.let { runCatching { AiModelRecoveryAction.valueOf(it) }.getOrNull() }
-        val oldModelExisted = oldModelExistedKey ?: when {
-            backupName != null -> true
-            removeFinal != null -> !removeFinal
-            actionRaw == AiModelRecoveryAction.RESTORE_BACKUP -> true
-            actionRaw == AiModelRecoveryAction.REMOVE_FINAL -> false
-            else -> return Result.failure(
-                IOException("Legacy recovery journal of ${spec.id} has no model state")
+        val hasPhase = properties.getProperty(KEY_PHASE) != null
+        return when {
+            (explicitVersion == null && !hasPhase) || explicitVersion == 0 -> {
+                if (hasPhase) {
+                    Result.failure(IOException("Legacy v0 journal of ${spec.id} has a phase"))
+                } else {
+                    parseLegacyV0Recovery(spec, properties)
+                }
+            }
+            explicitVersion == null || explicitVersion == 1 -> {
+                if (!hasPhase) {
+                    Result.failure(IOException("Legacy v1 journal of ${spec.id} has no phase"))
+                } else {
+                    parseLegacyV1Recovery(spec, properties)
+                }
+            }
+            else -> Result.failure(
+                IOException("Unsupported recovery journal version $explicitVersion for ${spec.id}")
             )
         }
+    }
+
+    private fun parseLegacyV0Recovery(
+        spec: AiModelSpec,
+        properties: Properties
+    ): Result<AiModelRecoveryState> {
+        val allowedKeys = setOf(
+            KEY_VERSION,
+            KEY_REMOVE_FINAL,
+            KEY_PROBE_EXISTED,
+            KEY_PROBE_BYTES,
+            KEY_BACKUP_NAME
+        )
+        if (properties.stringPropertyNames().any { it !in allowedKeys }) {
+            return Result.failure(
+                IOException("Legacy v0 journal of ${spec.id} contains unknown fields")
+            )
+        }
+        val removeFinal = properties.getProperty(KEY_REMOVE_FINAL)
+            ?.toBooleanStrictOrNull()
+            ?: return Result.failure(
+                IOException("Legacy v0 journal of ${spec.id} has no valid removeFinal")
+            )
         val probeExisted = properties.getProperty(KEY_PROBE_EXISTED)
             ?.toBooleanStrictOrNull()
-            ?: false
+            ?: return Result.failure(
+                IOException("Legacy v0 journal of ${spec.id} has no valid probe state")
+            )
         val probeBytesRaw = properties.getProperty(KEY_PROBE_BYTES)
         val probeBytes = probeBytesRaw?.hexToBytesOrNull()
         if (probeBytesRaw != null && probeBytes == null) {
             return Result.failure(
-                IOException("Legacy recovery journal of ${spec.id} has invalid bytes")
+                IOException("Legacy v0 journal of ${spec.id} has invalid bytes")
             )
         }
-        // A legacy snapshot without bytes cannot be restored; clear the probe safely instead of
-        // blocking the transaction forever.
-        val probeSnapshot = if (probeExisted && probeBytes != null) {
-            AiModelProbeSnapshot(existed = true, bytes = probeBytes)
-        } else {
-            AiModelProbeSnapshot(existed = false, bytes = null)
+        if (probeExisted && probeBytes == null) {
+            return Result.failure(
+                IOException("Legacy v0 journal of ${spec.id} has no probe bytes")
+            )
         }
-        val phase = if (hasPhase) {
-            properties.getProperty(KEY_PHASE)
-                ?.let { runCatching { AiModelRecoveryPhase.valueOf(it) }.getOrNull() }
-                ?: return Result.failure(
-                    IOException("Legacy recovery journal of ${spec.id} has no valid phase")
+        if (!probeExisted && probeBytes != null) {
+            return Result.failure(
+                IOException("Legacy v0 journal of ${spec.id} has unexpected probe bytes")
+            )
+        }
+        val oldModelExisted = !removeFinal
+        val backupName = properties.getProperty(KEY_BACKUP_NAME)
+        if (oldModelExisted) {
+            if (backupName == null) {
+                return Result.failure(
+                    IOException("Legacy v0 journal of ${spec.id} has no backup path")
                 )
-        } else {
-            AiModelRecoveryPhase.PREPARED
+            }
+            validateModelAuxName(spec, backupName)?.let { return Result.failure(it) }
+        } else if (backupName != null) {
+            return Result.failure(
+                IOException("Legacy v0 journal of ${spec.id} has an unexpected backup path")
+            )
+        }
+        return Result.success(
+            AiModelRecoveryState(
+                phase = AiModelRecoveryPhase.PREPARED,
+                finalFileName = spec.fileName,
+                stagingFileName = null,
+                backupFileName = backupName,
+                oldModelExisted = oldModelExisted,
+                action = if (oldModelExisted) {
+                    AiModelRecoveryAction.RESTORE_BACKUP
+                } else {
+                    AiModelRecoveryAction.REMOVE_FINAL
+                },
+                probeSnapshot = AiModelProbeSnapshot(probeExisted, probeBytes),
+                version = 0,
+                oldModelSize = -1L,
+                oldModelDigest = null,
+                backupTempFileName = null
+            )
+        )
+    }
+
+    private fun parseLegacyV1Recovery(
+        spec: AiModelSpec,
+        properties: Properties
+    ): Result<AiModelRecoveryState> {
+        val allowedKeys = setOf(
+            KEY_VERSION,
+            KEY_PHASE,
+            KEY_FINAL_NAME,
+            KEY_STAGING_NAME,
+            KEY_BACKUP_NAME,
+            KEY_OLD_MODEL_EXISTED,
+            KEY_OLD_MODEL_SIZE,
+            KEY_OLD_MODEL_DIGEST,
+            KEY_ACTION,
+            KEY_PROBE_EXISTED,
+            KEY_PROBE_BYTES
+        )
+        if (properties.stringPropertyNames().any { it !in allowedKeys }) {
+            return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} contains unknown fields")
+            )
+        }
+        val phase = properties.getProperty(KEY_PHASE)
+            ?.let { runCatching { AiModelRecoveryPhase.valueOf(it) }.getOrNull() }
+            ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no valid phase")
+            )
+        if (phase == AiModelRecoveryPhase.ROLLBACK_INTENT || phase == AiModelRecoveryPhase.COMMITTED) {
+            return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has an unsupported phase")
+            )
         }
         val finalName = properties.getProperty(KEY_FINAL_NAME)
-            ?.takeIf { it.isNotBlank() }
-            ?: spec.fileName
-        val action = actionRaw ?: if (oldModelExisted) {
-            AiModelRecoveryAction.RESTORE_BACKUP
-        } else {
-            AiModelRecoveryAction.REMOVE_FINAL
+            ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no final path")
+            )
+        validateFinalName(spec, finalName)?.let { return Result.failure(it) }
+        val stagingName = properties.getProperty(KEY_STAGING_NAME)
+            ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no staging path")
+            )
+        validateStagingName(stagingName)?.let { return Result.failure(it) }
+        val oldModelExisted = properties.getProperty(KEY_OLD_MODEL_EXISTED)
+            ?.toBooleanStrictOrNull()
+            ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no model state")
+            )
+        val action = properties.getProperty(KEY_ACTION)
+            ?.let { runCatching { AiModelRecoveryAction.valueOf(it) }.getOrNull() }
+            ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no action")
+            )
+        validateAction(spec, phase, oldModelExisted, action)?.let { return Result.failure(it) }
+        val probeExisted = properties.getProperty(KEY_PROBE_EXISTED)
+            ?.toBooleanStrictOrNull()
+            ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no valid probe state")
+            )
+        val probeBytesRaw = properties.getProperty(KEY_PROBE_BYTES)
+        val probeBytes = probeBytesRaw?.hexToBytesOrNull()
+        if (probeBytesRaw != null && probeBytes == null) {
+            return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has invalid bytes")
+            )
         }
-        val legacyVersion = explicitVersion ?: if (hasPhase) 1 else 0
+        if (probeExisted && probeBytes == null) {
+            return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no probe bytes")
+            )
+        }
+        if (!probeExisted && probeBytes != null) {
+            return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has unexpected probe bytes")
+            )
+        }
+        val backupNameRaw = properties.getProperty(KEY_BACKUP_NAME)
+        val backupName = if (oldModelExisted) {
+            backupNameRaw ?: return Result.failure(
+                IOException("Legacy v1 journal of ${spec.id} has no backup path")
+            )
+        } else {
+            if (backupNameRaw != null) {
+                return Result.failure(
+                    IOException("Legacy v1 journal of ${spec.id} has an unexpected backup path")
+                )
+            }
+            null
+        }
+        backupName?.let { validateModelAuxName(spec, it)?.let { error -> return Result.failure(error) } }
+        val sizeRaw = properties.getProperty(KEY_OLD_MODEL_SIZE)
+        val digestRaw = properties.getProperty(KEY_OLD_MODEL_DIGEST)
+        val oldModelSize: Long
+        val oldModelDigest: String?
+        if (sizeRaw != null || digestRaw != null) {
+            if (sizeRaw == null || digestRaw == null || !oldModelExisted) {
+                return Result.failure(
+                    IOException("Legacy v1 journal of ${spec.id} has incomplete integrity evidence")
+                )
+            }
+            oldModelSize = sizeRaw.toLongOrNull()?.takeIf { it >= 0L }
+                ?: return Result.failure(
+                    IOException("Legacy v1 journal of ${spec.id} has an invalid old model size")
+                )
+            oldModelDigest = digestRaw.takeIf { it.isNotBlank() && it.all { c -> c in HEX_CHARS } }
+                ?: return Result.failure(
+                    IOException("Legacy v1 journal of ${spec.id} has an invalid old model digest")
+                )
+        } else {
+            oldModelSize = -1L
+            oldModelDigest = null
+        }
         return Result.success(
             AiModelRecoveryState(
                 phase = phase,
                 finalFileName = finalName,
-                stagingFileName = properties.getProperty(KEY_STAGING_NAME),
+                stagingFileName = stagingName,
                 backupFileName = backupName,
                 oldModelExisted = oldModelExisted,
                 action = action,
-                probeSnapshot = probeSnapshot,
-                version = legacyVersion,
-                oldModelSize = -1L,
-                oldModelDigest = null,
-                backupTempFileName = properties.getProperty(KEY_BACKUP_TEMP_NAME)
+                probeSnapshot = AiModelProbeSnapshot(probeExisted, probeBytes),
+                version = 1,
+                oldModelSize = oldModelSize,
+                oldModelDigest = oldModelDigest,
+                backupTempFileName = null
             )
         )
     }
+
+    private fun validateFinalName(spec: AiModelSpec, name: String): IOException? {
+        if (!isSimpleEntryName(name) || name != spec.fileName) {
+            return IOException("Recovery journal of ${spec.id} has an invalid final path")
+        }
+        return null
+    }
+
+    private fun validateModelAuxName(spec: AiModelSpec, name: String): IOException? {
+        if (!isSimpleEntryName(name) ||
+            !name.startsWith("${spec.fileName}.") ||
+            name == PROBE_FILE_NAME ||
+            name == RECOVERY_FILE_NAME
+        ) {
+            return IOException("Recovery journal of ${spec.id} has an invalid auxiliary path")
+        }
+        return null
+    }
+
+    private fun validateStagingName(name: String): IOException? {
+        if (!isSimpleEntryName(name) ||
+            !(name.startsWith(".download-") || name.startsWith(".import-")) ||
+            !name.endsWith(".part")
+        ) {
+            return IOException("Recovery journal has an invalid staging path")
+        }
+        return null
+    }
+
+    private fun validateAction(
+        spec: AiModelSpec,
+        phase: AiModelRecoveryPhase,
+        oldModelExisted: Boolean,
+        action: AiModelRecoveryAction
+    ): IOException? {
+        val expected = when (phase) {
+            AiModelRecoveryPhase.COMMITTING,
+            AiModelRecoveryPhase.COMMITTED -> AiModelRecoveryAction.FINISH_COMMIT
+            else -> if (oldModelExisted) {
+                AiModelRecoveryAction.RESTORE_BACKUP
+            } else {
+                AiModelRecoveryAction.REMOVE_FINAL
+            }
+        }
+        if (action != expected) {
+            return IOException("Recovery journal of ${spec.id} has an inconsistent action")
+        }
+        return null
+    }
+
+    private fun isSimpleEntryName(name: String): Boolean =
+        name.isNotBlank() &&
+            name != "." &&
+            name != ".." &&
+            !File(name).isAbsolute &&
+            name.none { it == '/' || it == '\\' || it == '\u0000' }
 
     /** Clears the recovery journal strictly; only explicit absence or successful delete succeeds. */
     @Synchronized
@@ -626,10 +910,24 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         target: File,
         properties: Properties,
         tempPrefix: String
-    ): Boolean {
-        return writeFileAtomically(directory, target, tempPrefix) { stream ->
-            properties.store(stream, null)
-        }
+    ): Boolean = writePropertiesAtomicallyOutcome(
+        directory = directory,
+        target = target,
+        properties = properties,
+        tempPrefix = tempPrefix
+    ) == AiModelJournalWriteOutcome.PERSISTED
+
+    private fun writePropertiesAtomicallyOutcome(
+        directory: File,
+        target: File,
+        properties: Properties,
+        tempPrefix: String
+    ): AiModelJournalWriteOutcome = writeFileAtomicallyOutcome(
+        directory = directory,
+        target = target,
+        tempPrefix = tempPrefix
+    ) { stream ->
+        properties.store(stream, null)
     }
 
     private fun writeBytesAtomically(
@@ -637,26 +935,28 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         target: File,
         bytes: ByteArray,
         tempPrefix: String
-    ): Boolean {
-        return writeFileAtomically(directory, target, tempPrefix) { stream ->
-            stream.write(bytes)
-        }
-    }
+    ): Boolean = writeFileAtomicallyOutcome(
+        directory = directory,
+        target = target,
+        tempPrefix = tempPrefix
+    ) { stream ->
+        stream.write(bytes)
+    } == AiModelJournalWriteOutcome.PERSISTED
 
-    private fun writeFileAtomically(
+    private fun writeFileAtomicallyOutcome(
         directory: File,
         target: File,
         tempPrefix: String,
         write: (FileOutputStream) -> Unit
-    ): Boolean {
+    ): AiModelJournalWriteOutcome {
         val temporary = try {
             File.createTempFile(tempPrefix, ".tmp", directory)
         } catch (e: IOException) {
             Timber.w(e, "Could not create a temporary journal file in %s", directory.name)
-            return false
+            return AiModelJournalWriteOutcome.NOT_REPLACED
         } catch (e: SecurityException) {
             Timber.w(e, "Could not create a temporary journal file in %s", directory.name)
-            return false
+            return AiModelJournalWriteOutcome.NOT_REPLACED
         }
         try {
             FileOutputStream(temporary).use { stream ->
@@ -669,7 +969,7 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             AiModelFileDurability.syncDirectory(directory)
         } catch (e: Throwable) {
             Timber.w(e, "Could not durably write temporary journal %s", temporary.name)
-            return false
+            return AiModelJournalWriteOutcome.NOT_REPLACED
         }
         val replaced = try {
             AiModelFileDurability.atomicReplace(temporary, target)
@@ -679,14 +979,14 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         }
         if (!replaced) {
             Timber.w("Atomic rename failed for %s; keeping old target and temp", target.name)
-            return false
+            return AiModelJournalWriteOutcome.NOT_REPLACED
         }
         return try {
             AiModelFileDurability.syncDirectory(directory)
-            true
+            AiModelJournalWriteOutcome.PERSISTED
         } catch (e: Throwable) {
             Timber.w(e, "Could not fsync directory after replacing %s", target.name)
-            false
+            AiModelJournalWriteOutcome.REPLACED_NOT_DURABLE
         }
     }
 

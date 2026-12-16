@@ -32,6 +32,7 @@ class AiModelPathInspectorTest {
     @After
     fun tearDown() {
         AiModelPathInspector.deleteOverride = null
+        AiModelPathInspector.beforeRecursiveDirectoryOpenHook = null
         AiModelPathInspector.deleteRecursivelyIfExists(tempDir)
     }
 
@@ -141,6 +142,57 @@ class AiModelPathInspectorTest {
         assertTrue(outsideDir.isDirectory)
         assertTrue(outsideFile.isFile)
         assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(9, 8, 7)))
+    }
+
+    @Test
+    fun shouldRefuseDeletionThroughParentPathSymlink() {
+        val outsideDir = File(tempDir, "outside-parent").apply { mkdirs() }
+        val outsideFile = File(outsideDir, "keep.bin").apply {
+            writeBytes(byteArrayOf(4, 5, 6))
+        }
+        val parentLink = File(tempDir, "parent-link").also {
+            Files.createSymbolicLink(it.toPath(), outsideDir.toPath())
+        }
+        val throughLink = File(parentLink, "keep.bin")
+
+        val single = AiModelPathInspector.deleteIfExists(throughLink)
+        assertTrue(single is AiModelDeleteOutcome.Failed)
+        val recursive = AiModelPathInspector.deleteRecursivelyIfExists(throughLink)
+        assertTrue(recursive is AiModelDeleteOutcome.Failed)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(4, 5, 6)))
+    }
+
+    @Test
+    fun shouldNotEscape_whenDirectoryIsReplacedBySymlinkAfterInspection() {
+        val outsideDir = File(tempDir, "outside-race").apply { mkdirs() }
+        val outsideFile = File(outsideDir, "keep.bin").apply {
+            writeBytes(byteArrayOf(7, 8, 9))
+        }
+        val victim = File(tempDir, "victim-dir").apply { mkdirs() }
+        val moved = File(tempDir, "victim-dir-moved")
+        File(victim, "inside.bin").writeBytes(byteArrayOf(1, 2, 3))
+        var swapped = false
+        AiModelPathInspector.beforeRecursiveDirectoryOpenHook = {
+            if (!swapped) {
+                swapped = true
+                Files.move(victim.toPath(), moved.toPath())
+                Files.createSymbolicLink(victim.toPath(), outsideDir.toPath())
+            }
+        }
+
+        val outcome = AiModelPathInspector.deleteRecursivelyIfExists(victim)
+
+        assertTrue(swapped)
+        assertTrue(outcome is AiModelDeleteOutcome.Failed)
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(7, 8, 9)))
+        assertTrue(File(moved, "inside.bin").isFile)
+        AiModelPathInspector.beforeRecursiveDirectoryOpenHook = null
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(moved))
+        assertEquals(AiModelDeleteOutcome.Deleted, AiModelPathInspector.deleteRecursivelyIfExists(victim))
+        assertTrue(outsideFile.isFile)
+        assertTrue(outsideFile.readBytes().contentEquals(byteArrayOf(7, 8, 9)))
     }
 
     @Test
