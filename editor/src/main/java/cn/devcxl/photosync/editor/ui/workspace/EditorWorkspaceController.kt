@@ -41,7 +41,8 @@ import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
 class EditorWorkspaceController(
     private val binding: ActivityEditorBinding,
     private val host: EditorWorkspaceHost,
-    private val imeController: EditorImeController = AndroidEditorImeController(binding.root)
+    private val imeController: EditorImeController = AndroidEditorImeController(binding.root),
+    val statusSlot: EditorStatusSlot = EditorStatusSlot(binding)
 ) {
 
     /** Currently selected category; defaults to tone on first entry. */
@@ -341,14 +342,42 @@ class EditorWorkspaceController(
         return false
     }
 
+    /**
+     * Mirrors the press-and-hold compare state into the status slot.
+     *
+     * The activity forwards canvas long-press compare through this entry, while the top bar button
+     * updates it directly; [EditorWorkspaceHost.onCompareChanged] is still emitted separately by
+     * the action that initiated the compare.
+     *
+     * @param comparing True while the original should be shown.
+     */
+    fun setComparing(comparing: Boolean) {
+        statusSlot.setComparing(comparing)
+    }
+
+    /** Shows inline status-slot feedback from the resource string [messageRes]. */
+    fun showFeedback(messageRes: Int) = statusSlot.show(messageRes)
+
+    /** Shows inline status-slot feedback with an already localized [message]. */
+    fun showFeedback(message: CharSequence) = statusSlot.show(message)
+
+    /** Records one synced photo for the status-slot chip. */
+    fun recordSyncedPhoto() = statusSlot.recordSyncedPhoto()
+
     @SuppressLint("ClickableViewAccessibility")
     private fun bindTopBarChrome() {
         binding.btnUndo.setOnClickListener { host.onUndoRequested() }
         binding.btnRedo.setOnClickListener { host.onRedoRequested() }
         binding.btnCompare.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> host.onCompareChanged(true)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> host.onCompareChanged(false)
+                MotionEvent.ACTION_DOWN -> {
+                    statusSlot.setComparing(true)
+                    host.onCompareChanged(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    statusSlot.setComparing(false)
+                    host.onCompareChanged(false)
+                }
             }
             false
         }

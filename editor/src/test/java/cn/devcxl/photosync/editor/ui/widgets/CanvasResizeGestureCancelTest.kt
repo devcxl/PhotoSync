@@ -40,12 +40,13 @@ import cn.devcxl.photosync.editor.ui.EditorGestureFactory
 import cn.devcxl.photosync.editor.ui.EditorGestureHost
 import cn.devcxl.photosync.editor.ui.EditorHistoryCoordinator
 import cn.devcxl.photosync.editor.ui.EditorPortraitHost
-import cn.devcxl.photosync.editor.ui.EditorTopBarBinder
 import cn.devcxl.photosync.editor.ui.LiquifyGestures
 import cn.devcxl.photosync.editor.ui.LiquifyStrokeProjection
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
+import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
+import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlotContent
 import cn.devcxl.photosync.editor.ui.panels.InpaintBrushController
 import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
 
@@ -362,7 +363,7 @@ class CanvasResizeGestureCancelTest {
             onStateChanged = {}
         )
         val renderer = EditorGlRenderer()
-        val topBar = EditorTopBarBinder(binding, history)
+        val statusSlot = EditorStatusSlot(binding)
         val portraitHost = EditorPortraitHost(
             context = application,
             filesDir = File("build/portrait-compare-unused"),
@@ -380,13 +381,16 @@ class CanvasResizeGestureCancelTest {
         val gestureHost = EditorGestureHost(
             binding = binding,
             renderer = renderer,
-            topBar = topBar,
             historyCoordinator = history,
             portraitHost = portraitHost,
             renderCoordinatorProvider = { error("unused") },
             cancelSettle = {},
             redraw = EditorCanvasRedrawGate { redraws++ }
         )
+        val onCompareHold: (Boolean) -> Unit = { comparing ->
+            gestureHost.onCompareChanged(comparing)
+            statusSlot.setComparing(comparing)
+        }
         val overlay = binding.cropOverlayView.apply {
             canvasRect = initialRect
             frameAspect = 1.5f
@@ -398,7 +402,7 @@ class CanvasResizeGestureCancelTest {
                 onDragged = {},
                 onFinished = {},
                 onCanvasTransformChanged = {},
-                onCompareHold = gestureHost::onCompareChanged
+                onCompareHold = onCompareHold
             )
         }
         val image = CanvasLetterbox.imageRect(initialRect, 1.5f, 1f, 0f, 0f)
@@ -410,7 +414,8 @@ class CanvasResizeGestureCancelTest {
         overlay.applyCanvasGeometry(resizedRect, resizedTransform)
         ShadowLooper.idleMainLooper(COMPARE_HOLD_DELAY_MS + 100L, TimeUnit.MILLISECONDS)
         assertFalse(renderer.compareOriginal)
-        assertEquals(android.view.View.GONE, binding.compareStatusPill.visibility)
+        assertEquals(EditorStatusSlotContent.NONE, statusSlot.content)
+        assertEquals(android.view.View.GONE, binding.editorStatusSlotText.visibility)
         assertFalse(overlay.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, localX + 10f, localY)))
         assertFalse(overlay.dispatchTouchEvent(event(MotionEvent.ACTION_UP, localX + 10f, localY)))
 
@@ -427,12 +432,18 @@ class CanvasResizeGestureCancelTest {
         assertTrue(overlay.dispatchTouchEvent(event(MotionEvent.ACTION_DOWN, newX, newY)))
         ShadowLooper.idleMainLooper(COMPARE_HOLD_DELAY_MS + 100L, TimeUnit.MILLISECONDS)
         assertTrue(renderer.compareOriginal)
-        assertEquals(android.view.View.VISIBLE, binding.compareStatusPill.visibility)
+        assertEquals(EditorStatusSlotContent.COMPARE, statusSlot.content)
+        assertEquals(
+            binding.root.context.getString(cn.devcxl.photosync.editor.R.string.editor_comparing_original),
+            statusSlot.displayedText.toString()
+        )
+        assertEquals(android.view.View.VISIBLE, binding.editorStatusSlotText.visibility)
 
-        // Active compare is restored to After when the canvas changes again.
+        // Active compare is restored to After and the status slot when the canvas changes again.
         overlay.applyCanvasGeometry(CanvasRect(8f, 52f, 300f, 220f), CanvasTransform())
         assertFalse(renderer.compareOriginal)
-        assertEquals(android.view.View.GONE, binding.compareStatusPill.visibility)
+        assertEquals(EditorStatusSlotContent.NONE, statusSlot.content)
+        assertEquals(android.view.View.GONE, binding.editorStatusSlotText.visibility)
         assertFalse(overlay.dispatchTouchEvent(event(MotionEvent.ACTION_UP, newX, newY)))
         assertTrue(redraws > 0)
     }

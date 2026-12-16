@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.widget.Toast
 
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -53,6 +52,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
+import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceLayout
@@ -83,6 +83,7 @@ class EditorActivity : AppCompatActivity(),
     private lateinit var rawDenoiseCoordinator: EditorRawDenoiseCoordinator
     private lateinit var gestureHost: EditorGestureHost
     private lateinit var aiTools: EditorAiToolHost
+    private lateinit var statusSlot: EditorStatusSlot
     private lateinit var workspaceController: EditorWorkspaceController
     private val modelImport = EditorModelImportLauncher(this)
     private val renderer = EditorGlRenderer()
@@ -117,6 +118,7 @@ class EditorActivity : AppCompatActivity(),
         binding = ActivityEditorBinding.inflate(layoutInflater)
         setContentView(binding.root)
         redrawGate = EditorCanvasRedrawGate { binding.glSurfaceView.requestRender() }
+        statusSlot = EditorStatusSlot(binding)
         applyImmersiveMode()
         applyScreenOnPolicy()
         // One coherent settings snapshot per editor session: preview resolution, quality and undo
@@ -135,7 +137,15 @@ class EditorActivity : AppCompatActivity(),
         preferLinearSource = canvas.configureSurfaceView()
         canvas.attachOverlays()
         topBar = EditorTopBarBinder(binding, historyCoordinator)
-        panel = EditorPanelController(this, binding, undoController, this, lutStore, this)
+        panel = EditorPanelController(
+            this,
+            binding,
+            undoController,
+            this,
+            lutStore,
+            this,
+            feedback = statusSlot
+        )
         overlaySync = EditorOverlaySync(
             binding = binding,
             panel = panel,
@@ -149,7 +159,8 @@ class EditorActivity : AppCompatActivity(),
         onBackPressedDispatcher.addCallback(this, workspaceBackCallback)
         workspaceController = EditorWorkspaceController(
             binding = binding,
-            host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost()
+            host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost(),
+            statusSlot = statusSlot
         ).also { it.bind() }
         panel.selectGroup(EditorGroup.TONE)
         loadInitialPhotoAndEditState()
@@ -277,11 +288,7 @@ class EditorActivity : AppCompatActivity(),
 
         override fun onDenoiseFailed(reason: RawDenoiseFailure) {
             if (reason == RawDenoiseFailure.CANCELLED) return
-            Toast.makeText(
-                this@EditorActivity,
-                R.string.editor_raw_denoise_failed,
-                Toast.LENGTH_SHORT
-            ).show()
+            statusSlot.show(R.string.editor_raw_denoise_failed)
         }
 
         override fun currentGraph(): EditGraph = undoController.currentGraph
@@ -291,7 +298,6 @@ class EditorActivity : AppCompatActivity(),
         gestureHost = EditorGestureHost(
             binding = binding,
             renderer = renderer,
-            topBar = topBar,
             historyCoordinator = historyCoordinator,
             portraitHost = portraitHost,
             renderCoordinatorProvider = { renderCoordinator },
@@ -322,10 +328,11 @@ class EditorActivity : AppCompatActivity(),
             launchImport = modelImport::launch,
             panelProvider = { panel },
             onPreviewGraph = renderCoordinator::renderTransientGraph,
-            onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() }
+            onRawDenoiseCancel = { rawDenoiseCoordinator.cancel() },
+            feedback = statusSlot
         )
-        EditorSyncPhotoPill(
-            binding = binding,
+        EditorSyncPhotoChip(
+            statusSlot = statusSlot,
             scope = lifecycleScope,
             lifecycle = lifecycle,
             events = EditorHostRegistry.tetheredPhotoEvents
@@ -333,7 +340,13 @@ class EditorActivity : AppCompatActivity(),
     }
 
     private fun initMediaHosts() {
-        lutImporter = EditorLutImportCoordinator(this, lutStore, undoController, previewSession) {
+        lutImporter = EditorLutImportCoordinator(
+            activity = this,
+            lutStore = lutStore,
+            undoController = undoController,
+            previewSession = previewSession,
+            feedback = statusSlot
+        ) {
             renderCoordinator.renderCurrentGraph(useProxy = false)
             renderCoordinator.updateHistoryButtons()
         }
@@ -505,7 +518,10 @@ class EditorActivity : AppCompatActivity(),
         gestureHost.onBodyGuidesChanged(waistY, hipY)
 
     override fun onBodyGuidesCommitted() = gestureHost.onBodyGuidesCommitted()
-    override fun onCompareChanged(comparing: Boolean) = gestureHost.onCompareChanged(comparing)
+    override fun onCompareChanged(comparing: Boolean) {
+        gestureHost.onCompareChanged(comparing)
+        if (::workspaceController.isInitialized) workspaceController.setComparing(comparing)
+    }
 
     private fun onBaseLookSelected(baseLook: BaseLook) {
         val current = undoController.currentGraph
@@ -532,7 +548,7 @@ class EditorActivity : AppCompatActivity(),
             onSaved = ::finishWithSavedEdit,
             onSaveFailed = {
                 topBar.setSaving(false)
-                Toast.makeText(this, R.string.editor_save_failed, Toast.LENGTH_SHORT).show()
+                statusSlot.show(R.string.editor_save_failed)
             }
         )
     }
@@ -563,7 +579,7 @@ class EditorActivity : AppCompatActivity(),
         lifecycleScope.launch {
             val loaded = sessionLoader.load(sourcePath, isRaw, preferLinearSource)
             if (!loaded.hasSource) {
-                Toast.makeText(this@EditorActivity, R.string.editor_source_missing, Toast.LENGTH_SHORT).show()
+                statusSlot.show(R.string.editor_source_missing)
                 finish()
                 return@launch
             }

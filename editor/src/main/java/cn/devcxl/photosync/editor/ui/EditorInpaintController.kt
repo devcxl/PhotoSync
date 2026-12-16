@@ -4,7 +4,6 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
-import android.widget.Toast
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -95,6 +94,7 @@ internal class EditorInpaintController(
     private val onPatchesApplied: () -> Unit,
     private val onImportRequested: () -> Unit,
     private val onConfirmRequested: () -> Unit,
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val sourceReader: InpaintSourceReader = InpaintSourceReader()
 ) : InpaintBrushController.Host {
 
@@ -212,23 +212,23 @@ internal class EditorInpaintController(
 
     override fun onInpaintFailed(cause: Throwable) {
         when (cause) {
-            is InpaintUserMessageException -> showToast(
+            is InpaintUserMessageException -> showFeedback(
                 cause.messageRes,
                 *cause.messageArgs.toTypedArray()
             )
             is MiGanInpaintException -> when (cause.reason) {
                 MiGanFailureReason.MODEL_MISSING -> promptModelInstall()
-                else -> showToast(R.string.editor_inpaint_failed)
+                else -> showFeedback(R.string.editor_inpaint_failed)
             }
             else -> {
                 Timber.e(cause, "Inpainting failed")
-                showToast(R.string.editor_inpaint_failed)
+                showFeedback(R.string.editor_inpaint_failed)
             }
         }
     }
 
     override fun onInpaintNoStrokes() {
-        showToast(R.string.editor_inpaint_no_strokes)
+        showFeedback(R.string.editor_inpaint_no_strokes)
     }
 
     override fun onInpaintStrokesCleared() = Unit
@@ -478,11 +478,11 @@ internal class EditorInpaintController(
 
     private fun showInstallFailure(error: Throwable) {
         val reason = (error as? AiModelInstallException)?.reason
-        showToast(AiModelFailureUiCopy.of(reason).messageRes)
+        showFeedback(AiModelFailureUiCopy.of(reason).messageRes)
     }
 
-    private fun showToast(messageRes: Int, vararg args: Any) {
-        Toast.makeText(context, context.getString(messageRes, *args), Toast.LENGTH_SHORT).show()
+    private fun showFeedback(messageRes: Int, vararg args: Any) {
+        feedback.show(context.getString(messageRes, *args))
     }
 
     private companion object {

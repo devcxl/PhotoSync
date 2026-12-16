@@ -14,7 +14,6 @@ import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 internal class EditorGestureHost(
     private val binding: ActivityEditorBinding,
     private val renderer: EditorGlRenderer,
-    private val topBar: EditorTopBarBinder,
     private val historyCoordinator: EditorHistoryCoordinator,
     private val portraitHost: EditorPortraitHost,
     private val renderCoordinatorProvider: () -> EditorRenderCoordinator,
@@ -52,7 +51,6 @@ internal class EditorGestureHost(
     fun onCompareChanged(comparing: Boolean) {
         if (renderer.compareOriginal == comparing) return
         renderer.compareOriginal = comparing
-        topBar.setComparePillVisible(comparing)
         redraw.request()
     }
 

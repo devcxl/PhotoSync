@@ -56,44 +56,6 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
-        <!-- Compare-original status pill (ticket 03 migrates this into the status slot) -->
-        <TextView
-            android:id="@+id/compareStatusPill"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top|center_horizontal"
-            android:layout_marginTop="12dp"
-            android:background="@color/editor_glass_bg"
-            android:paddingStart="14dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="6dp"
-            android:text="@string/editor_comparing_original"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            android:visibility="gone"
-            tools:visibility="visible" />
-
-        <!-- Quiet "+N new photos" pill: background ingest must never steal focus from a gesture -->
-        <TextView
-            android:id="@+id/newSyncedPhotoPill"
-            android:layout_width="wrap_content"
-            android:layout_height="28dp"
-            android:layout_gravity="top|center_horizontal"
-            android:layout_marginTop="48dp"
-            android:background="@drawable/bg_editor_new_photos_pill"
-            android:clickable="true"
-            android:focusable="false"
-            android:gravity="center"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            android:visibility="gone"
-            tools:text="+3 新照片"
-            tools:visibility="visible" />
     </FrameLayout>
 
     <!-- Right-side push drawer: fixed header + one vertical scroll region -->
@@ -791,7 +753,7 @@
                 tools:visibility="visible" />
         </FrameLayout>
 
-        <!-- Center status slot placeholder for ticket 07 content (compare/feedback/new photos) -->
+        <!-- Center status slot: compare > transient inline feedback > new-photo chip -->
         <FrameLayout
             android:id="@+id/editorStatusSlot"
             android:layout_width="0dp"
@@ -800,7 +762,29 @@
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:clickable="false"
-            android:focusable="false" />
+            android:focusable="false">
+
+            <TextView
+                android:id="@+id/editorStatusSlotText"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:layout_gravity="center"
+                android:clickable="false"
+                android:ellipsize="end"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
+                android:gravity="center"
+                android:maxLines="1"
+                android:singleLine="true"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/editor_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone"
+                tools:text="+3 新照片"
+                tools:visibility="visible" />
+        </FrameLayout>
 
         <FrameLayout
             android:id="@+id/btnUndoSlot"

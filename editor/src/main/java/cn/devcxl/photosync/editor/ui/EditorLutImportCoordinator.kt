@@ -1,7 +1,6 @@
 package cn.devcxl.photosync.editor.ui
 
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
@@ -26,6 +25,7 @@ internal class EditorLutImportCoordinator(
     private val lutStore: CubeLutStore,
     private val undoController: EditorUndoController,
     private val previewSession: EditorPreviewSession,
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val onGraphChanged: () -> Unit
 ) {
 
@@ -46,16 +46,16 @@ internal class EditorLutImportCoordinator(
 
     private fun import(uri: Uri) {
         activity.lifecycleScope.launch {
-            Toast.makeText(activity, R.string.editor_lut_importing, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_lut_importing)
             val imported = withContext(Dispatchers.IO) {
                 EditorLutImporter.import(activity.contentResolver, lutStore, uri)
             }
             if (imported == null) {
-                Toast.makeText(activity, R.string.editor_lut_import_failed, Toast.LENGTH_SHORT).show()
+                feedback.show(R.string.editor_lut_import_failed)
                 return@launch
             }
             bindLut(imported.id)
-            Toast.makeText(activity, R.string.editor_lut_imported, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_lut_imported)
         }
     }
 

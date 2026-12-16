@@ -4,7 +4,6 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
-import android.widget.Toast
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,7 +32,8 @@ internal class RawDenoiseModelInstaller(
     filesDir: File,
     private val scope: CoroutineScope,
     private val inferenceBar: AiInferenceBarController,
-    private val onImportRequested: () -> Unit
+    private val onImportRequested: () -> Unit,
+    private val feedback: EditorFeedback = NoOpEditorFeedback
 ) {
 
     private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
@@ -137,7 +137,7 @@ internal class RawDenoiseModelInstaller(
         } else {
             context.getString(R.string.editor_subject_model_unavailable)
         }
-        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        feedback.show(message)
         installStarted = false
         pendingReady = null
     }

@@ -7,7 +7,6 @@ import android.content.Context
 import android.view.View
 import android.widget.EditText
 import android.widget.PopupMenu
-import android.widget.Toast
 
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.Lifecycle
@@ -27,6 +26,8 @@ import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.PresetGraphMerger
+import cn.devcxl.photosync.editor.ui.EditorFeedback
+import cn.devcxl.photosync.editor.ui.NoOpEditorFeedback
 import cn.devcxl.photosync.editor.ui.widgets.PresetPanelView
 
 /**
@@ -42,6 +43,7 @@ internal class PresetPanelBinder(
     private val binding: ActivityEditorBinding,
     private val undoController: EditorUndoController,
     private val owner: LifecycleOwner,
+    private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val host: Host
 ) {
 
@@ -121,26 +123,22 @@ internal class PresetPanelBinder(
 
     private fun clearPresetAxes() {
         if (!host.onPresetCleared()) {
-            Toast.makeText(context, R.string.editor_preset_already_clear, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_preset_already_clear)
             return
         }
-        Toast.makeText(context, R.string.editor_preset_cleared, Toast.LENGTH_SHORT).show()
+        feedback.show(R.string.editor_preset_cleared)
     }
 
     private fun applyPreset(preset: UserPresetRecord) {
         val target = EditGraphJsonCodec.decode(preset.graphSubsetJson)
         if (target == null) {
             Timber.w("Preset %s carries corrupt JSON", preset.id)
-            Toast.makeText(context, R.string.editor_preset_save_failed, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_preset_save_failed)
             return
         }
         val merged = PresetGraphMerger.applyPreset(target, undoController.currentGraph)
         commitPresetStep(merged)
-        Toast.makeText(
-            context,
-            context.getString(R.string.editor_preset_applied, preset.name),
-            Toast.LENGTH_SHORT
-        ).show()
+        feedback.show(context.getString(R.string.editor_preset_applied, preset.name))
     }
 
     private fun commitPresetStep(graph: EditGraph) {
@@ -152,7 +150,7 @@ internal class PresetPanelBinder(
     private fun saveCurrentGraphAsPreset() {
         val graph = undoController.currentGraph
         if (graph.isIdentity()) {
-            Toast.makeText(context, R.string.editor_preset_save_failed, Toast.LENGTH_SHORT).show()
+            feedback.show(R.string.editor_preset_save_failed)
             return
         }
         // Persist the whole appearance (grade + portrait work) but never this frame's crop:
@@ -171,17 +169,13 @@ internal class PresetPanelBinder(
         owner.lifecycleScope.launch {
             try {
                 currentStore.savePreset(preset)
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.editor_preset_saved, name),
-                    Toast.LENGTH_SHORT
-                ).show()
+                feedback.show(context.getString(R.string.editor_preset_saved, name))
             } catch (io: IOException) {
                 Timber.e(io, "Failed to persist a user preset")
-                Toast.makeText(context, R.string.editor_preset_save_failed, Toast.LENGTH_SHORT).show()
+                feedback.show(R.string.editor_preset_save_failed)
             } catch (error: RuntimeException) {
                 Timber.e(error, "Database failure persisting a user preset")
-                Toast.makeText(context, R.string.editor_preset_save_failed, Toast.LENGTH_SHORT).show()
+                feedback.show(R.string.editor_preset_save_failed)
             }
         }
     }
@@ -223,7 +217,7 @@ internal class PresetPanelBinder(
         } else {
             R.string.editor_preset_live_on
         }
-        Toast.makeText(context, messageRes, Toast.LENGTH_SHORT).show()
+        feedback.show(messageRes)
     }
 
     private fun showRenamePrompt(preset: UserPresetRecord) {
