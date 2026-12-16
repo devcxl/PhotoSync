@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 import org.junit.After
@@ -204,9 +206,113 @@ class SubjectInferenceRunnerTest {
         assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
     }
 
+    @Test
+    fun shouldSerializeBlockedOldInferenceBeforeStartingNewInference() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = ConcurrencySegmenter(temporaryFolder.root)
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        var oldResult: SubjectInferenceRunner.Result? = null
+        var newResult: SubjectInferenceRunner.Result? = null
+        val oldJob = scope.launch { oldResult = runner.run(model) }
+        assertTrue("old inference should start", segmenter.firstStarted.await(5, TimeUnit.SECONDS))
+
+        oldJob.cancel()
+        val newJob = scope.launch { newResult = runner.run(model) }
+
+        assertFalse(
+            "new inference must wait for the old synchronous segmenter call to exit",
+            segmenter.secondStarted.await(250, TimeUnit.MILLISECONDS)
+        )
+        assertEquals(1, segmenter.calls.get())
+        assertEquals(1, segmenter.maxActive.get())
+
+        segmenter.firstRelease.countDown()
+        pumpUntil { oldJob.isCompleted && newJob.isCompleted }
+
+        assertEquals(2, segmenter.calls.get())
+        assertEquals("segmenter calls must never overlap", 1, segmenter.maxActive.get())
+        assertNull("canceled old inference must not return a result", oldResult)
+        assertNotNull("new inference must complete normally", newResult)
+        assertEquals("edits/1/subject_mask_new.png", newResult!!.maskRef)
+        assertTrue(
+            "new mask must carry the new call's values",
+            segmenter.lastMask!!.alpha.all { kotlin.math.abs(it - 0.75f) < 1e-3f }
+        )
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+    }
+
+    @Test
+    fun shouldNotShowOrHideNewBarOwner_whenHandoffTokenIsStale() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = FakeSegmenter(
+            root = temporaryFolder.root,
+            outcome = { Result.success(maskOf(4)) }
+        )
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        val downloadToken = bar.show("downloading", initialProgress = 20)
+        bar.show("B tool", initialProgress = 60)
+        var result: SubjectInferenceRunner.Result? = null
+        val job = scope.launch {
+            result = withContext(SubjectInferenceHandoff(downloadToken)) { runner.run(model) }
+        }
+
+        assertTrue(segmenter.started.await(5, TimeUnit.SECONDS))
+        segmenter.gate.countDown()
+        pumpUntil { job.isCompleted }
+
+        assertNotNull(result)
+        assertTrue("stale handoff must not hide the new owner", bar.isVisible)
+        assertEquals(60, bar.progress)
+        assertEquals(60, host.progressValue)
+        assertEquals("B tool", host.label)
+        assertFalse(host.labels.contains(application.getString(R.string.editor_subject_inference_label)))
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.labelThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
+    }
+
+    @Test
+    fun shouldReuseInheritedTokenWithoutShowing_whenHandoffTokenStillCurrent() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val segmenter = FakeSegmenter(
+            root = temporaryFolder.root,
+            outcome = { Result.success(maskOf(4)) }
+        )
+        val runner = runner(bar, segmenter, feedback)
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        val downloadToken = bar.show("downloading", initialProgress = 20)
+        var result: SubjectInferenceRunner.Result? = null
+        val job = scope.launch {
+            result = withContext(SubjectInferenceHandoff(downloadToken)) { runner.run(model) }
+        }
+
+        assertTrue(segmenter.started.await(5, TimeUnit.SECONDS))
+        segmenter.gate.countDown()
+        pumpUntil { job.isCompleted }
+
+        assertNotNull(result)
+        assertFalse("current inference should finish and hide its bar", bar.isVisible)
+        assertEquals("handoff must not call show again", 1, host.visibleTrueCount)
+        assertTrue(host.labels.contains(application.getString(R.string.editor_subject_inference_label)))
+        assertTrue(host.labels.contains(application.getString(R.string.editor_subject_refine_label)))
+        assertTrue(host.progressValues.contains(35))
+        assertTrue(host.progressValues.contains(75))
+        assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.labelThreads.all { it === Looper.getMainLooper().thread })
+        assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
+    }
+
     private fun runner(
         bar: AiInferenceBarController,
-        segmenter: FakeSegmenter,
+        segmenter: ModnetSubjectSegmenter,
         feedback: EditorFeedback
     ): SubjectInferenceRunner {
         val source = tinySource()
@@ -268,8 +374,53 @@ class SubjectInferenceRunnerTest {
             AiAssetRef("edits/$photoId/subject_mask_test.png", "test")
     }
 
+    private class ConcurrencySegmenter(root: File) : ModnetSubjectSegmenter(
+        sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
+        assets = AiAssetStore(root)
+    ) {
+        val calls = AtomicInteger(0)
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val firstStarted = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val firstRelease = CountDownLatch(1)
+
+        @Volatile
+        var lastMask: SubjectMask? = null
+
+        override fun segment(
+            image: cn.devcxl.photosync.editor.vision.SubjectImage,
+            modelFile: File
+        ): Result<SubjectMask> {
+            val call = calls.incrementAndGet()
+            val now = active.incrementAndGet()
+            maxActive.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+            try {
+                if (call == 1) {
+                    firstStarted.countDown()
+                    firstRelease.await(5, TimeUnit.SECONDS)
+                } else {
+                    secondStarted.countDown()
+                }
+                val alpha = if (call == 1) 0.25f else 0.75f
+                return Result.success(SubjectMask(4, 4, FloatArray(16) { alpha })).also {
+                    lastMask = it.getOrThrow()
+                }
+            } finally {
+                active.decrementAndGet()
+            }
+        }
+
+        override fun saveMask(photoId: Long, mask: SubjectMask): AiAssetRef =
+            AiAssetRef(
+                "edits/$photoId/subject_mask_${if (mask.alpha[0] > 0.5f) "new" else "old"}.png",
+                "test"
+            )
+    }
+
     private class ThreadRecordingBarHost : AiInferenceBarController.Host {
         var barVisible = false
+        var visibleTrueCount = 0
         var label = ""
         var progressValue = -1
         val labels = mutableListOf<String>()
@@ -280,6 +431,7 @@ class SubjectInferenceRunnerTest {
 
         override fun setVisible(visible: Boolean) {
             barVisible = visible
+            if (visible) visibleTrueCount++
             visibilityThreads += Thread.currentThread()
         }
 

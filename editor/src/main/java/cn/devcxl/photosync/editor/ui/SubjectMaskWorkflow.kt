@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -51,10 +52,10 @@ internal class SubjectMaskWorkflow(
     private var pendingMode: SubjectBackgroundMode? = null
     private var pendingColor: Int = SubjectOps.DEFAULT_BG_COLOR_ARGB
 
-    /** Dial values waiting for the first mask inference, applied once the mask is committed. */
+    /** Dial values waiting for the first mask inference/load, applied when it commits. */
     private var pendingGrading: SubjectOps? = null
 
-    /** True while a mask prompt/download/inference is already covering the pending dial values. */
+    /** True while a mask prompt/download/inference/load is already covering pending dial values. */
     private var awaitingMask = false
 
     /** Actual control that started the current subject flow, when one was available. */
@@ -98,14 +99,17 @@ internal class SubjectMaskWorkflow(
             Timber.i("Subject preset mask skipped: the MODNet model is not installed")
             return
         }
+        val generation = invalidateRunningWork()
+        pendingMode = graph.subject.bgMode
+        pendingColor = graph.subject.bgColorArgb
         awaitingMask = true
-        launchWork { generation ->
+        startWork(generation) { currentGeneration ->
             generateWithModel(
                 installer.modelFile(),
                 graph,
                 graph.subject.bgMode,
                 graph.subject.bgColorArgb,
-                generation
+                currentGeneration
             )
         }
     }
@@ -123,35 +127,44 @@ internal class SubjectMaskWorkflow(
         pendingGrading = target
         if (graph.subject.maskRef.isNotBlank()) {
             if (awaitingMask) return
-            launchWork { generation ->
-                val current = undoController.currentGraph
-                val composite = composites.load(current)
+            val generation = invalidateRunningWork()
+            pendingMode = graph.subject.bgMode
+            pendingColor = graph.subject.bgColorArgb
+            awaitingMask = true
+            startWork(generation) { currentGeneration ->
+                val loadingGraph = undoController.currentGraph
+                val composite = composites.load(loadingGraph)
                 currentCoroutineContext().ensureActive()
-                if (!isCurrentFlow(generation)) return@launchWork
+                if (!isCurrentFlow(currentGeneration)) return@startWork
                 if (composite == null) {
-                    recoverMissingMask(current)
-                    return@launchWork
+                    recoverMissingMask(undoController.currentGraph)
+                    return@startWork
                 }
-                if (!isCurrentFlow(generation)) return@launchWork
+                if (!isCurrentFlow(currentGeneration)) return@startWork
+                val current = undoController.currentGraph
+                val pending = pendingGrading
+                val merged = pending?.let { committer.applyGrading(current.subject, it) }
+                    ?: committer.applyGrading(current.subject, subject)
                 committer.stage(composite)
-                if (!isCurrentFlow(generation)) return@launchWork
-                pendingGrading = null
-                commitGrading(current.copy(subject = committer.applyGrading(current.subject, subject)))
+                if (!isCurrentFlow(currentGeneration)) return@startWork
+                commitGrading(current.copy(subject = merged))
+                clearPendingAfterCommit()
             }
             return
         }
         if (job?.isActive == true || awaitingMask) return
-        awaitingMask = true
         val mode = target.bgMode
         val color = target.bgColorArgb
+        val generation = invalidateRunningWork()
+        pendingMode = mode
+        pendingColor = color
+        awaitingMask = true
         if (!installer.isInstalled()) {
-            val generation = invalidateRunningWork()
-            awaitingMask = true
             showPromptForFlow(generation, graph, mode, color, promptAnchor)
             return
         }
-        launchWork { generation ->
-            generateWithModel(installer.modelFile(), graph, mode, color, generation)
+        startWork(generation) { currentGeneration ->
+            generateWithModel(installer.modelFile(), graph, mode, color, currentGeneration)
         }
     }
 
@@ -171,17 +184,23 @@ internal class SubjectMaskWorkflow(
             }
             return
         }
-        launchWork { generation ->
+        val generation = invalidateRunningWork()
+        pendingMode = graph.subject.bgMode
+        pendingColor = graph.subject.bgColorArgb
+        awaitingMask = true
+        startWork(generation) { currentGeneration ->
             val composite = composites.load(graph)
             currentCoroutineContext().ensureActive()
-            if (!isCurrentFlow(generation)) return@launchWork
+            if (!isCurrentFlow(currentGeneration)) return@startWork
             val current = undoController.currentGraph
-            if (composite == null) {
-                val fallback = current.subject.copy(bgMode = SubjectBackgroundMode.ORIGINAL)
-                commitOnMain(generation, current.copy(subject = fallback), null)
+            val base = if (composite == null) {
+                current.subject.copy(bgMode = SubjectBackgroundMode.ORIGINAL)
             } else {
-                commitOnMain(generation, current, composite)
+                current.subject
             }
+            val pending = pendingGrading
+            val merged = pending?.let { committer.applyGrading(base, it) } ?: base
+            commitOnMain(currentGeneration, current.copy(subject = merged), composite)
         }
     }
 
@@ -194,11 +213,11 @@ internal class SubjectMaskWorkflow(
         pendingMode = mode
         pendingColor = color
         awaitingMask = true
-        installer.import(
+        installer.importWithHandoff(
             input = input,
-            onReady = { model ->
+            onReady = { model, barToken ->
                 if (isCurrentFlow(generation)) {
-                    generateWithModel(model, graph, mode, color, generation)
+                    generateWithModel(model, graph, mode, color, generation, barToken)
                 }
             },
             onFailed = {
@@ -231,16 +250,13 @@ internal class SubjectMaskWorkflow(
                 return@startWork
             }
             val current = undoController.currentGraph
-            commitOnMain(
-                currentGeneration,
-                current.copy(
-                    subject = current.subject.copy(
-                        bgMode = mode,
-                        bgColorArgb = color
-                    )
-                ),
-                composite
+            val base = current.subject.copy(
+                bgMode = mode,
+                bgColorArgb = color
             )
+            val pending = pendingGrading
+            val merged = pending?.let { committer.applyGrading(base, it) } ?: base
+            commitOnMain(currentGeneration, current.copy(subject = merged), composite)
         }
     }
 
@@ -305,19 +321,16 @@ internal class SubjectMaskWorkflow(
         anchor: View?
     ) {
         if (!isCurrentFlow(generation)) return
-        installer.showPrompt(
+        val shown = installer.showPrompt(
             onDownload = {
                 if (isCurrentFlow(generation)) {
                     downloadModel(generation, graph, mode, color)
                 }
             },
-            onDismiss = {
-                if (isCurrentFlow(generation) && !installer.isInstalled() && !installer.isBusy()) {
-                    awaitingMask = false
-                }
-            },
+            onDismiss = { clearPendingAfterPrompt(generation) },
             trigger = anchor ?: promptAnchor
         )
+        if (!shown) clearPendingIfCurrent(generation)
     }
 
     private fun downloadModel(
@@ -327,10 +340,13 @@ internal class SubjectMaskWorkflow(
         color: Int
     ) {
         if (!isCurrentFlow(generation)) return
-        installer.download(
-            onReady = { model ->
+        pendingMode = mode
+        pendingColor = color
+        awaitingMask = true
+        installer.downloadWithHandoff(
+            onReady = { model, barToken ->
                 if (isCurrentFlow(generation)) {
-                    generateWithModel(model, graph, mode, color, generation)
+                    generateWithModel(model, graph, mode, color, generation, barToken)
                 }
             },
             onFailed = {
@@ -349,19 +365,31 @@ internal class SubjectMaskWorkflow(
         color: Int
     ) {
         if (!isCurrentFlow(generation)) return
-        installer.showPrompt(
+        val shown = installer.showPrompt(
             onDownload = {
                 if (isCurrentFlow(generation)) {
                     downloadModel(generation, graph, mode, color)
                 }
             },
-            onDismiss = {
-                if (isCurrentFlow(generation) && !installer.isInstalled() && !installer.isBusy()) {
-                    awaitingMask = false
-                }
-            },
+            onDismiss = { clearPendingAfterPrompt(generation) },
             trigger = promptAnchor
         )
+        if (!shown) clearPendingIfCurrent(generation)
+    }
+
+    private fun clearPendingAfterPrompt(generation: Long) {
+        if (!isCurrentFlow(generation)) return
+        if (!installer.isInstalled() && !installer.isBusy()) {
+            clearPendingIfCurrent(generation)
+        }
+    }
+
+    private fun clearPendingIfCurrent(generation: Long) {
+        if (!isCurrentFlow(generation)) return
+        awaitingMask = false
+        pendingMode = null
+        pendingColor = undoController.currentGraph.subject.bgColorArgb
+        pendingGrading = null
     }
 
     private suspend fun generateWithModel(
@@ -369,10 +397,17 @@ internal class SubjectMaskWorkflow(
         graph: EditGraph,
         mode: SubjectBackgroundMode,
         color: Int,
-        generation: Long
+        generation: Long,
+        handoffBarToken: Long? = null
     ) {
         if (!isCurrentFlow(generation)) return
-        val result = inference.run(modelFile) ?: run {
+        val result = if (handoffBarToken != null) {
+            withContext(SubjectInferenceHandoff(handoffBarToken)) {
+                inference.run(modelFile)
+            }
+        } else {
+            inference.run(modelFile)
+        } ?: run {
             if (isCurrentFlow(generation)) awaitingMask = false
             return
         }
@@ -387,8 +422,6 @@ internal class SubjectMaskWorkflow(
         )
         val graded = pendingGrading?.let { committer.applyGrading(target = base, grading = it) } ?: base
         if (!isModeCurrent(generation, mode)) return
-        pendingGrading = null
-        awaitingMask = false
         commitOnMain(generation, current.copy(subject = graded), result.composite)
     }
 
@@ -399,13 +432,15 @@ internal class SubjectMaskWorkflow(
 
     private fun commitOnMain(generation: Long, graph: EditGraph, composite: SubjectComposite?) {
         if (!isCurrentFlow(generation)) return
-        awaitingMask = false
         committer.commit(graph, composite)
+        clearPendingAfterCommit()
     }
 
-    private fun launchWork(block: suspend (Long) -> Unit) {
-        val generation = invalidateRunningWork()
-        startWork(generation, block)
+    private fun clearPendingAfterCommit() {
+        pendingMode = null
+        pendingColor = undoController.currentGraph.subject.bgColorArgb
+        pendingGrading = null
+        awaitingMask = false
     }
 
     private fun startWork(generation: Long, block: suspend (Long) -> Unit) {
@@ -429,6 +464,7 @@ internal class SubjectMaskWorkflow(
 
     private fun resetPendingState() {
         pendingMode = null
+        pendingColor = undoController.currentGraph.subject.bgColorArgb
         pendingGrading = null
         awaitingMask = false
         promptAnchor = null

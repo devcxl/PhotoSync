@@ -7,6 +7,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -31,14 +33,21 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
 
+import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.domain.AiAssetRef
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
+import cn.devcxl.photosync.editor.domain.SubjectOps
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
+import cn.devcxl.photosync.editor.render.EditorSource
+import cn.devcxl.photosync.editor.render.SubjectComposite
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
@@ -51,6 +60,7 @@ import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
 import cn.devcxl.photosync.editor.vision.ModelHttpResponse
 import cn.devcxl.photosync.editor.vision.ModelHttpSource
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
+import cn.devcxl.photosync.editor.vision.SubjectImage
 
 /**
  * Seam under test: [SubjectMaskWorkflow] — mode switches and cancellation invalidate both the
@@ -59,6 +69,7 @@ import cn.devcxl.photosync.editor.vision.OrtSessionManager
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "land-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SubjectMaskWorkflowTest {
 
     @get:Rule
@@ -183,6 +194,240 @@ class SubjectMaskWorkflowTest {
         assertFalse(bar.isVisible)
     }
 
+    @Test
+    fun shouldClearStalePendingStateAndCommitAdjustment_whenTransparentPromptDismissedThenSliderDownloaded() {
+        val root = temporaryFolder.root
+        val undo = EditorUndoController()
+        val previewSession = previewSession(root)
+        val barHost = RecordingProgressBarHost()
+        val bar = AiInferenceBarController(barHost) {}
+        val requests = mutableListOf<EditorModalRequest>()
+        var installed = false
+        val manager = object : AiModelDownloadManager(
+            modelsRootDir = File(root, AiModelCatalog.MODELS_DIR_NAME),
+            http = NoopHttpSource,
+            ioDispatcher = Dispatchers.Unconfined
+        ) {
+            override fun isInstalled(spec: AiModelSpec): Boolean = installed
+
+            override suspend fun download(
+                spec: AiModelSpec,
+                onProgress: (Float) -> Unit,
+                forceRedownload: Boolean,
+                cancellation: AiModelDownloadCancellation?
+            ): Result<File> {
+                installed = true
+                return Result.success(File(root, "modnet.onnx"))
+            }
+        }
+        val installer = installer(root, bar, requests, manager)
+        val composites = object : SubjectCompositeRefresher(root, { null }, scope, {}, {}) {
+            override suspend fun load(graph: EditGraph): SubjectComposite? = dummyComposite()
+        }
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = stubRunner(root, bar, composites),
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.generateMask(undo.currentGraph, SubjectBackgroundMode.TRANSPARENT, 0xFFFF0000.toInt())
+        val transparentPrompt = requests.single() as EditorModalRequest.AiModelInstall
+        transparentPrompt.onDismiss()
+
+        workflow.requestAdjustment(SubjectOps(blur = 40))
+        val downloadPrompt = requests.last() as EditorModalRequest.AiModelInstall
+        downloadPrompt.onDownload()
+        joinScope()
+
+        val afterFirst = undo.currentGraph.subject
+        assertTrue("slider-triggered download inference must commit", afterFirst.maskRef.isNotBlank())
+        assertEquals(SubjectBackgroundMode.ORIGINAL, afterFirst.bgMode)
+        assertEquals(40, afterFirst.blur)
+        assertEquals(1, commits.size)
+        assertFalse(bar.isVisible)
+
+        workflow.requestAdjustment(SubjectOps(blur = 75, fgTemp = 25))
+        joinScope()
+        assertEquals(75, undo.currentGraph.subject.blur)
+        assertEquals(25, undo.currentGraph.subject.fgTemp)
+        assertEquals(afterFirst.maskRef, undo.currentGraph.subject.maskRef)
+
+        workflow.requestAdjustment(SubjectOps(blur = 12, fgTemp = 25))
+        joinScope()
+        assertEquals(12, undo.currentGraph.subject.blur)
+        assertEquals(25, undo.currentGraph.subject.fgTemp)
+    }
+
+    @Test
+    fun shouldKeepHandedOffBarTokenAndNotStealOtherToolBar_afterDownloadHandoff() {
+        val root = temporaryFolder.root
+        val undo = EditorUndoController()
+        val previewSession = previewSession(root)
+        val barHost = RecordingProgressBarHost()
+        val bar = AiInferenceBarController(barHost) {}
+        val requests = mutableListOf<EditorModalRequest>()
+        var installed = false
+        val downloadStarted = CountDownLatch(1)
+        val downloadGate = CompletableDeferred<Unit>()
+        val manager = object : AiModelDownloadManager(
+            modelsRootDir = File(root, AiModelCatalog.MODELS_DIR_NAME),
+            http = NoopHttpSource,
+            ioDispatcher = Dispatchers.Unconfined
+        ) {
+            override fun isInstalled(spec: AiModelSpec): Boolean = installed
+
+            override suspend fun download(
+                spec: AiModelSpec,
+                onProgress: (Float) -> Unit,
+                forceRedownload: Boolean,
+                cancellation: AiModelDownloadCancellation?
+            ): Result<File> {
+                downloadStarted.countDown()
+                downloadGate.await()
+                installed = true
+                return Result.success(File(root, "modnet.onnx"))
+            }
+        }
+        val installer = installer(root, bar, requests, manager)
+        val source = tinySource()
+        val composites = SubjectCompositeRefresher(root, { source }, scope, {}, {})
+        val segmenter = ImmediateSegmenter(root)
+        val runner = SubjectInferenceRunner(
+            context = application,
+            photoId = 1L,
+            inferenceBar = bar,
+            sourceProvider = { source },
+            composites = composites,
+            segmenter = segmenter
+        )
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = runner,
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.generateMask(undo.currentGraph, SubjectBackgroundMode.TRANSPARENT, 0xFFFF0000.toInt())
+        val request = requests.single() as EditorModalRequest.AiModelInstall
+        request.onDownload()
+        assertTrue("download should start", downloadStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(bar.isVisible)
+
+        bar.show("B tool", initialProgress = 60)
+        assertEquals("B tool", barHost.label)
+        assertEquals(60, barHost.progressValue)
+
+        downloadGate.complete(Unit)
+        pumpUntil { commits.isNotEmpty() && scope.coroutineContext.job.children.none() }
+
+        assertTrue("old onReady/inference must not hide the new bar owner", bar.isVisible)
+        assertEquals(60, bar.progress)
+        assertEquals(60, barHost.progressValue)
+        assertEquals("B tool", barHost.label)
+        assertFalse(barHost.labels.contains(application.getString(R.string.editor_subject_inference_label)))
+        assertEquals(SubjectBackgroundMode.TRANSPARENT, undo.currentGraph.subject.bgMode)
+        assertEquals("edits/1/subject_mask_handoff.png", undo.currentGraph.subject.maskRef)
+    }
+
+    @Test
+    fun shouldMergePendingAdjustmentsIntoExistingMaskLoadCommit() {
+        val root = temporaryFolder.root
+        val maskRef = "edits/1/subject_mask_${"a".repeat(64)}.png"
+        val undo = EditorUndoController(
+            EditGraph(subject = SubjectOps(maskRef = maskRef, bgMode = SubjectBackgroundMode.ORIGINAL))
+        )
+        val previewSession = previewSession(root)
+        val bar = AiInferenceBarController(RecordingProgressBarHost()) {}
+        val installer = installer(root, bar, mutableListOf(), installedManager(root, true))
+        val composites = GatedComposites(root)
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = stubRunner(root, bar, composites),
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.applyExistingMask(undo.currentGraph, SubjectBackgroundMode.TRANSPARENT, 0xFFFF0000.toInt())
+        assertTrue("existing mask load should start", composites.started.await(5, TimeUnit.SECONDS))
+
+        workflow.requestAdjustment(SubjectOps(blur = 35))
+        workflow.requestAdjustment(SubjectOps(blur = 60, fgTemp = 25))
+        composites.release.complete(Unit)
+        joinScope()
+
+        val loaded = undo.currentGraph.subject
+        assertEquals(maskRef, loaded.maskRef)
+        assertEquals(SubjectBackgroundMode.TRANSPARENT, loaded.bgMode)
+        assertEquals(0xFFFF0000.toInt(), loaded.bgColorArgb)
+        assertEquals("latest pending strength must commit", 60, loaded.blur)
+        assertEquals("latest pending colour temperature must commit", 25, loaded.fgTemp)
+        assertEquals(1, commits.size)
+
+        workflow.requestAdjustment(SubjectOps(blur = 15, fgTemp = 25))
+        joinScope()
+        assertEquals(15, undo.currentGraph.subject.blur)
+        assertEquals(25, undo.currentGraph.subject.fgTemp)
+        assertEquals(2, commits.size)
+    }
+
+    @Test
+    fun shouldMergeLatestAdjustmentsWhileRequestingAdjustmentLoadsExistingMask() {
+        val root = temporaryFolder.root
+        val maskRef = "edits/1/subject_mask_${"b".repeat(64)}.png"
+        val undo = EditorUndoController(
+            EditGraph(subject = SubjectOps(maskRef = maskRef, bgMode = SubjectBackgroundMode.ORIGINAL))
+        )
+        val previewSession = previewSession(root)
+        val bar = AiInferenceBarController(RecordingProgressBarHost()) {}
+        val installer = installer(root, bar, mutableListOf(), installedManager(root, true))
+        val composites = GatedComposites(root)
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = stubRunner(root, bar, composites),
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.requestAdjustment(SubjectOps(blur = 30))
+        assertTrue("adjustment-triggered load should start", composites.started.await(5, TimeUnit.SECONDS))
+        workflow.requestAdjustment(SubjectOps(blur = 55, fgSat = 40))
+        composites.release.complete(Unit)
+        joinScope()
+
+        val committed = undo.currentGraph.subject
+        assertEquals(maskRef, committed.maskRef)
+        assertEquals(55, committed.blur)
+        assertEquals(40, committed.fgSat)
+        assertEquals(1, commits.size)
+
+        workflow.requestAdjustment(SubjectOps(blur = 10, fgSat = 40))
+        joinScope()
+        assertEquals(10, undo.currentGraph.subject.blur)
+        assertEquals(40, undo.currentGraph.subject.fgSat)
+        assertEquals(2, commits.size)
+    }
+
     private fun joinScope() {
         runBlocking {
             withTimeout(5_000) {
@@ -230,6 +475,192 @@ class SubjectMaskWorkflowTest {
                 totalBytes = 0L,
                 body = ByteArrayInputStream(ByteArray(0))
             )
+    }
+
+    private fun previewSession(root: File): EditorPreviewSession = EditorPreviewSession(
+        renderer = EditorGlRenderer(),
+        cacheDir = File(root, "preview-cache").apply { mkdirs() },
+        photoId = 1L,
+        lutStore = CubeLutStore(root),
+        filesDir = root
+    )
+
+    private fun installer(
+        root: File,
+        bar: AiInferenceBarController,
+        requests: MutableList<EditorModalRequest>,
+        manager: AiModelDownloadManager
+    ): SubjectModelInstaller = SubjectModelInstaller(
+        context = application,
+        filesDir = root,
+        scope = scope,
+        inferenceBar = bar,
+        onImportRequested = {},
+        modalRequester = { request ->
+            requests += request
+            true
+        },
+        downloads = manager
+    )
+
+    private fun workflow(
+        root: File,
+        undo: EditorUndoController,
+        previewSession: EditorPreviewSession,
+        bar: AiInferenceBarController,
+        installer: SubjectModelInstaller,
+        runner: SubjectInferenceRunner,
+        composites: SubjectCompositeRefresher,
+        commits: MutableList<EditGraph>
+    ): SubjectMaskWorkflow {
+        val committer = SubjectGraphCommitter(
+            composites = composites,
+            previewSession = previewSession,
+            undoController = undo,
+            onGraphCommitted = { graph, _ -> commits += graph }
+        )
+        return SubjectMaskWorkflow(
+            context = application,
+            installer = installer,
+            inference = runner,
+            composites = composites,
+            undoController = undo,
+            committer = committer,
+            scope = scope
+        )
+    }
+
+    private fun installedManager(root: File, installed: Boolean): AiModelDownloadManager =
+        object : AiModelDownloadManager(
+            modelsRootDir = File(root, AiModelCatalog.MODELS_DIR_NAME),
+            http = NoopHttpSource,
+            ioDispatcher = Dispatchers.Unconfined
+        ) {
+            override fun isInstalled(spec: AiModelSpec): Boolean = installed
+        }
+
+    private fun stubRunner(
+        root: File,
+        bar: AiInferenceBarController,
+        composites: SubjectCompositeRefresher
+    ): StubRunner = StubRunner(
+        context = application,
+        bar = bar,
+        composites = composites,
+        segmenter = ModnetSubjectSegmenter(
+            sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
+            assets = AiAssetStore(root)
+        )
+    )
+
+    private fun dummyComposite(): SubjectComposite = SubjectComposite(
+        width = 1,
+        height = 1,
+        alpha = floatArrayOf(0.5f),
+        foreground = floatArrayOf(0f, 0f, 0f),
+        background = floatArrayOf(1f, 1f, 1f)
+    )
+
+    private fun tinySource(): EditorSource {
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(80, 140, 210))
+        }
+        return EditorSource.BitmapSource(full = bitmap, proxy = bitmap)
+    }
+
+    private fun pumpUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
+        assertTrue("condition timed out", condition())
+    }
+
+    private class StubRunner(
+        context: Application,
+        bar: AiInferenceBarController,
+        composites: SubjectCompositeRefresher,
+        segmenter: ModnetSubjectSegmenter
+    ) : SubjectInferenceRunner(
+        context = context,
+        photoId = 1L,
+        inferenceBar = bar,
+        sourceProvider = { null },
+        composites = composites,
+        segmenter = segmenter
+    ) {
+        private val calls = AtomicInteger(0)
+
+        override suspend fun run(modelFile: File): Result? =
+            Result("edits/1/subject_mask_stub_${calls.incrementAndGet()}.png", null)
+    }
+
+    private class ImmediateSegmenter(root: File) : ModnetSubjectSegmenter(
+        sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
+        assets = AiAssetStore(root)
+    ) {
+        override fun segment(image: SubjectImage, modelFile: File): Result<cn.devcxl.photosync.editor.vision.SubjectMask> =
+            Result.success(
+                cn.devcxl.photosync.editor.vision.SubjectMask(
+                    4,
+                    4,
+                    FloatArray(16) { 0.5f }
+                )
+            )
+
+        override fun saveMask(
+            photoId: Long,
+            mask: cn.devcxl.photosync.editor.vision.SubjectMask
+        ): AiAssetRef = AiAssetRef("edits/1/subject_mask_handoff.png", "handoff")
+    }
+
+    private class GatedComposites(root: File) : SubjectCompositeRefresher(
+        filesDir = root,
+        sourceProvider = { null },
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+        onCompositeReady = {},
+        onRepaintRequested = {}
+    ) {
+        val started = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        private var gateFirst = true
+
+        override suspend fun load(graph: EditGraph): SubjectComposite? {
+            if (gateFirst) {
+                gateFirst = false
+                started.countDown()
+                release.await()
+            }
+            return SubjectComposite(
+                width = 1,
+                height = 1,
+                alpha = floatArrayOf(0.5f),
+                foreground = floatArrayOf(0f, 0f, 0f),
+                background = floatArrayOf(1f, 1f, 1f)
+            )
+        }
+    }
+
+    private class RecordingProgressBarHost : AiInferenceBarController.Host {
+        var barVisible = false
+        var label = ""
+        var progressValue = -1
+        val labels = mutableListOf<String>()
+
+        override fun setVisible(visible: Boolean) {
+            barVisible = visible
+        }
+
+        override fun setLabel(label: CharSequence) {
+            this.label = label.toString()
+            labels += this.label
+        }
+
+        override fun setProgress(percent: Int) {
+            progressValue = percent
+        }
     }
 
     private class RecordingBarHost : AiInferenceBarController.Host {

@@ -1,13 +1,13 @@
 package cn.devcxl.photosync.editor.vision
 
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentHashMap
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
+import kotlinx.coroutines.sync.Mutex
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.domain.AiAssetKind
@@ -81,8 +81,8 @@ internal class OnnxModnetInference : ModnetInference {
  *    grayscale PNG in [AiAssetStore]. The `subject.maskRef` in the edit graph points at that file,
  *    which makes reopening the editor reuse the cached mask without another inference.
  *
- * The class is stateful only for its reused direct input buffer; [segment] is safe to call from a
- * background coroutine and must not be called concurrently with itself.
+ * Each segment call uses a fresh input array and serializes execution per canonical model path, so
+ * concurrent/stale callers can never overwrite each other's input or mask buffers.
  */
 open class ModnetSubjectSegmenter(
     private val sessions: OrtSessionManager,
@@ -90,7 +90,12 @@ open class ModnetSubjectSegmenter(
     private val inference: ModnetInference = OnnxModnetInference()
 ) : SubjectSegmenter {
 
-    private var inputBuffer: FloatBuffer? = null
+    /**
+     * Suspendable lock used by asynchronous runners to wait for a blocking stale inference to exit
+     * without blocking the caller's dispatcher thread.
+     */
+    internal fun inferenceMutexFor(modelFile: File): Mutex =
+        inferenceMutexes.computeIfAbsent(modelLockKey(modelFile)) { Mutex() }
 
     /** True when [modelFile] exists and looks like the pinned artifact; no inference is attempted. */
     fun isModelAvailable(modelFile: File): Boolean = modelFile.isFile && modelFile.length() > 0L
@@ -99,25 +104,36 @@ open class ModnetSubjectSegmenter(
         if (!isModelAvailable(modelFile)) {
             return Result.failure(IllegalStateException("MODNet model file is missing"))
         }
-        val input = preprocess(image)
-        return try {
-            sessions.withSession(modelFile) { session ->
-                val output = inference.run(session, input)
-                toMask(output)
-            }.fold(
-                onSuccess = { mask -> Result.success(mask) },
-                onFailure = { error ->
-                    Timber.e(error, "MODNet subject inference failed")
-                    Result.failure(error)
-                }
-            )
-        } catch (oom: OutOfMemoryError) {
-            Timber.e(oom, "MODNet subject inference ran out of memory")
-            Result.failure(oom)
-        } catch (error: RuntimeException) {
-            Timber.e(error, "MODNet subject inference failed")
-            Result.failure(error)
+        return synchronized(segmentLockFor(modelFile)) {
+            val input = preprocess(image)
+            try {
+                sessions.withSession(modelFile) { session ->
+                    val output = inference.run(session, input)
+                    toMask(output)
+                }.fold(
+                    onSuccess = { mask -> Result.success(mask) },
+                    onFailure = { error ->
+                        Timber.e(error, "MODNet subject inference failed")
+                        Result.failure(error)
+                    }
+                )
+            } catch (oom: OutOfMemoryError) {
+                Timber.e(oom, "MODNet subject inference ran out of memory")
+                Result.failure(oom)
+            } catch (error: RuntimeException) {
+                Timber.e(error, "MODNet subject inference failed")
+                Result.failure(error)
+            }
         }
+    }
+
+    private fun segmentLockFor(modelFile: File): Any =
+        segmentLocks.computeIfAbsent(modelLockKey(modelFile)) { Any() }
+
+    private fun modelLockKey(modelFile: File): String = try {
+        modelFile.canonicalPath
+    } catch (_: Exception) {
+        modelFile.absoluteFile.normalize().path
     }
 
     /**
@@ -157,16 +173,13 @@ open class ModnetSubjectSegmenter(
     /**
      * Preprocesses [image] into the exact normalized `NCHW` tensor MODNet expects.
      *
-     * Visible for tests: the returned array is the reused input buffer, not a copy.
+     * Every call allocates an independent input array so concurrent/stale calls cannot corrupt each
+     * other's tensor values.
      */
     internal fun preprocess(image: SubjectImage): FloatArray {
         val planeSize = OnnxModnetInference.MODEL_SIZE * OnnxModnetInference.MODEL_SIZE
-        val buffer = inputBuffer
-            ?: ByteBuffer.allocateDirect(planeSize * OnnxModnetInference.CHANNELS * BYTES_PER_FLOAT)
-                .order(ByteOrder.nativeOrder())
-                .asFloatBuffer()
-                .also { inputBuffer = it }
-        buffer.rewind()
+        val values = FloatArray(planeSize * OnnxModnetInference.CHANNELS)
+        var index = 0
         for (channel in 0 until OnnxModnetInference.CHANNELS) {
             for (row in 0 until OnnxModnetInference.MODEL_SIZE) {
                 val v = (row + 0.5f) / OnnxModnetInference.MODEL_SIZE
@@ -177,12 +190,11 @@ open class ModnetSubjectSegmenter(
                         1 -> image.greenAt(u, v)
                         else -> image.blueAt(u, v)
                     }
-                    buffer.put((value - MEAN) / STANDARD_DEVIATION)
+                    values[index++] = (value - MEAN) / STANDARD_DEVIATION
                 }
             }
         }
-        buffer.rewind()
-        return FloatArray(planeSize * OnnxModnetInference.CHANNELS).also { buffer.get(it) }
+        return values
     }
 
     /**
@@ -200,7 +212,8 @@ open class ModnetSubjectSegmenter(
         SubjectMaskCodec.digestFromRef(maskRef)
 
     private companion object {
-        const val BYTES_PER_FLOAT = 4
+        val inferenceMutexes = ConcurrentHashMap<String, Mutex>()
+        val segmentLocks = ConcurrentHashMap<String, Any>()
         const val MEAN = 0.5f
         const val STANDARD_DEVIATION = 0.5f
     }

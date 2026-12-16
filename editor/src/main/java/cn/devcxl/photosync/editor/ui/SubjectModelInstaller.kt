@@ -148,6 +148,19 @@ internal class SubjectModelInstaller(
 
     /** Imports a user-selected `.onnx` and hands the verified file to [onReady]. */
     fun import(input: InputStream, onReady: suspend (File) -> Unit, onFailed: () -> Unit) {
+        importWithHandoff(
+            input = input,
+            onReady = { file, _ -> onReady(file) },
+            onFailed = onFailed
+        )
+    }
+
+    /** Imports and hands the owning bar token to the inference continuation. */
+    internal fun importWithHandoff(
+        input: InputStream,
+        onReady: suspend (File, Long) -> Unit,
+        onFailed: () -> Unit
+    ) {
         val start = beginTask(newCancellation = null)
         val generation = start.generation
         val launched = try {
@@ -167,12 +180,12 @@ internal class SubjectModelInstaller(
                         input = stream
                     )
                     if (!isCurrentTask(generation)) return@launchConsuming
-                    dismissTaskBar(generation, barToken)
-                    barToken = null
                     if (result.isSuccess) {
                         currentCoroutineContext().ensureActive()
-                        onReady(result.getOrThrow())
+                        onReady(result.getOrThrow(), shownToken)
                     } else {
+                        dismissTaskBar(generation, barToken)
+                        barToken = null
                         Timber.e(result.exceptionOrNull(), "The local MODNet model was rejected")
                         if (isCurrentTask(generation)) onFailed()
                     }
@@ -200,6 +213,17 @@ internal class SubjectModelInstaller(
 
     /** Downloads the model from the shared mirrors and hands the verified file to [onReady]. */
     fun download(onReady: suspend (File) -> Unit, onFailed: () -> Unit) {
+        downloadWithHandoff(
+            onReady = { file, _ -> onReady(file) },
+            onFailed = onFailed
+        )
+    }
+
+    /** Downloads and hands the owning bar token to the inference continuation. */
+    internal fun downloadWithHandoff(
+        onReady: suspend (File, Long) -> Unit,
+        onFailed: () -> Unit
+    ) {
         val token = AiModelDownloadCancellation()
         val start = beginTask(token)
         val generation = start.generation
@@ -224,25 +248,28 @@ internal class SubjectModelInstaller(
                     cancellation = token
                 )
                 if (!isCurrentTask(generation)) return@launch
-                dismissTaskBar(generation, barToken)
-                barToken = null
                 if (result.isSuccess) {
                     val model = result.getOrThrow()
                     val canHandOff = synchronized(taskLock) {
                         if (generation != taskGeneration) {
                             false
                         } else {
-                            // The download token ends here; the inference runs inside this job and
-                            // owns cancellation through the job itself.
+                            // The download token ends here; the handoff inference uses the same
+                            // bar token and cancels through the carrier job itself.
                             cancellation = null
                             true
                         }
                     }
-                    if (canHandOff) {
-                        currentCoroutineContext().ensureActive()
-                        onReady(model)
+                    if (!canHandOff) {
+                        dismissTaskBar(generation, barToken)
+                        barToken = null
+                        return@launch
                     }
+                    currentCoroutineContext().ensureActive()
+                    onReady(model, shownToken)
                 } else {
+                    dismissTaskBar(generation, barToken)
+                    barToken = null
                     Timber.e(result.exceptionOrNull(), "The MODNet model download failed")
                     if (isCurrentTask(generation)) onFailed()
                 }

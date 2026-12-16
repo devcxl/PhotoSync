@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -19,6 +20,16 @@ import cn.devcxl.photosync.editor.render.SubjectComposite
 import cn.devcxl.photosync.editor.render.SubjectCompositeLoader
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
+
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Carries the owning install bar token into the download -> inference handoff coroutine. */
+internal class SubjectInferenceHandoff(val token: Long) :
+    AbstractCoroutineContextElement(SubjectInferenceHandoff) {
+
+    companion object Key : CoroutineContext.Key<SubjectInferenceHandoff>
+}
 
 /**
  * Runs one MODNet pass and turns it into a persisted mask plus a source-space composite.
@@ -59,12 +70,28 @@ internal open class SubjectInferenceRunner(
             }
             return null
         }
-        val token = withContext(mainDispatcher) {
-            inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
+        val inheritedToken = currentCoroutineContext()[SubjectInferenceHandoff]?.token
+        val token = if (inheritedToken != null) {
+            withContext(mainDispatcher) {
+                inferenceBar.updateLabelIfCurrent(
+                    inheritedToken,
+                    context.getString(R.string.editor_subject_inference_label)
+                )
+            }
+            inheritedToken
+        } else {
+            withContext(mainDispatcher) {
+                inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
+            }
         }
         try {
             updateProgress(token, PROGRESS_INFERENCE_START)
-            val segmented = withContext(Dispatchers.Default) { segmenter.segment(image, modelFile) }
+            val segmented = withContext(Dispatchers.Default) {
+                segmenter.inferenceMutexFor(modelFile).withLock {
+                    currentCoroutineContext().ensureActive()
+                    segmenter.segment(image, modelFile)
+                }
+            }
             currentCoroutineContext().ensureActive()
             updateProgress(token, PROGRESS_INFERENCE_DONE)
             val mask = segmented.getOrElse { error ->
