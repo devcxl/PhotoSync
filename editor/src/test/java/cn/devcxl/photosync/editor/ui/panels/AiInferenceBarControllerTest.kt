@@ -2,6 +2,8 @@ package cn.devcxl.photosync.editor.ui.panels
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,9 +43,10 @@ class AiInferenceBarControllerTest {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }
 
-        controller.show("MODNet", initialProgress = 8)
+        val runId = controller.show("MODNet", initialProgress = 8)
 
         assertTrue(controller.isVisible)
+        assertEquals(runId, controller.activeRunId)
         assertTrue(host.barVisible)
         assertEquals("MODNet", host.labelText.toString())
         assertEquals(8, host.progressValue)
@@ -128,9 +131,9 @@ class AiInferenceBarControllerTest {
     fun shouldShowFailureWithZeroProgress_whenTheRunFails() {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }
-        controller.show("MODNet", initialProgress = 60)
+        val runId = controller.show("MODNet", initialProgress = 60)
 
-        controller.fail("MODNet failed")
+        controller.fail(runId, "MODNet failed")
 
         assertTrue(controller.isVisible)
         assertTrue(controller.isFailed)
@@ -146,11 +149,11 @@ class AiInferenceBarControllerTest {
     fun shouldIgnoreProgressAndLabelUpdates_whenFailed() {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }
-        controller.show("MODNet", initialProgress = 40)
-        controller.fail("MODNet failed")
+        val runId = controller.show("MODNet", initialProgress = 40)
+        controller.fail(runId, "MODNet failed")
 
-        controller.updateProgress(90)
-        controller.updateLabel("refine")
+        controller.updateProgress(runId, 90)
+        controller.updateLabel(runId, "refine")
 
         assertEquals(0, controller.progress)
         assertEquals(0, host.progressValue)
@@ -162,8 +165,8 @@ class AiInferenceBarControllerTest {
         val host = FakeHost()
         var cancelCount = 0
         val controller = AiInferenceBarController(host) { cancelCount++ }
-        controller.show("MODNet")
-        controller.fail("MODNet failed")
+        val runId = controller.show("MODNet")
+        controller.fail(runId, "MODNet failed")
 
         controller.onActionClicked()
         controller.onActionClicked()
@@ -196,15 +199,125 @@ class AiInferenceBarControllerTest {
     fun shouldIgnoreLateFailure_whenTheRunWasCancelled() {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }
-        controller.show("MI-GAN")
+        val runId = controller.show("MI-GAN")
         controller.cancel()
 
-        controller.fail("late failure")
+        controller.fail(runId, "late failure")
+        controller.updateProgress(runId, 80)
+        controller.dismiss(runId)
 
         assertFalse(controller.isVisible)
         assertFalse(controller.isFailed)
         assertFalse(host.barVisible)
         assertFalse(host.failedState)
         assertEquals(0, controller.progress)
+    }
+
+    @Test
+    fun shouldShowFreshFailureAfterCancel_whenNoRunIdMatchesTheCancelledRun() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        val cancelledRun = controller.show("MI-GAN")
+        controller.cancel()
+
+        controller.fail("source not ready")
+
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isFailed)
+        assertEquals(0, controller.progress)
+        assertEquals("source not ready", host.labelText.toString())
+        assertTrue(host.barVisible)
+        assertTrue(host.failedState)
+        val freshRun = checkNotNull(controller.activeRunId)
+        assertNotEquals(cancelledRun, freshRun)
+        assertFalse(controller.isRunCurrent(cancelledRun))
+        assertTrue(controller.isRunCurrent(freshRun))
+    }
+
+    @Test
+    fun shouldIgnoreLateCallbacksFromCancelledRun_whenNextRunStartedImmediately() {
+        val host = FakeHost()
+        var cancelCount = 0
+        val controller = AiInferenceBarController(host) { cancelCount++ }
+        val runA = controller.show("run A", initialProgress = 10)
+        controller.cancel()
+        val runB = controller.show("run B", initialProgress = 20)
+
+        controller.updateProgress(runA, 90)
+        controller.updateLabel(runA, "stale label")
+        controller.fail(runA, "stale failure")
+        controller.dismiss(runA)
+
+        assertEquals(1, cancelCount)
+        assertNotEquals(runA, runB)
+        assertTrue(controller.isVisible)
+        assertFalse(controller.isFailed)
+        assertEquals(runB, controller.activeRunId)
+        assertEquals(20, controller.progress)
+        assertEquals(20, host.progressValue)
+        assertEquals("run B", host.labelText.toString())
+        assertTrue(host.barVisible)
+        assertFalse(host.failedState)
+        assertEquals(host.progressValue, 20)
+    }
+
+    @Test
+    fun shouldIgnoreStaleFailCompletionAndProgress_whenOldRunFinishesAfterNewShow() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        val runA = controller.show("run A", initialProgress = 15)
+        val runB = controller.show("run B", initialProgress = 35)
+
+        controller.updateProgress(runA, 75)
+        controller.updateLabel(runA, "old progress")
+        controller.fail(runA, "old failure")
+        controller.dismiss(runA)
+
+        assertTrue(controller.isVisible)
+        assertFalse(controller.isFailed)
+        assertEquals(runB, controller.activeRunId)
+        assertEquals(35, controller.progress)
+        assertEquals(35, host.progressValue)
+        assertEquals("run B", host.labelText.toString())
+        assertTrue(host.barVisible)
+        assertFalse(host.failedState)
+
+        controller.fail(runB, "run B failed")
+        assertTrue(controller.isFailed)
+        assertEquals("run B failed", host.labelText.toString())
+    }
+
+    @Test
+    fun shouldIgnoreCallbacksAfterFailureClosed_whenSameRunReportsLate() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        val runId = controller.show("MODNet")
+        controller.fail(runId, "MODNet failed")
+
+        controller.onActionClicked()
+        controller.fail(runId, "late failure")
+        controller.updateProgress(runId, 50)
+        controller.dismiss(runId)
+
+        assertFalse(controller.isVisible)
+        assertFalse(controller.isFailed)
+        assertNull(controller.activeRunId)
+        assertFalse(host.barVisible)
+        assertEquals("MODNet failed", host.labelText.toString())
+    }
+
+    @Test
+    fun shouldKeepFailureVisible_whenSameRunCompletionArrivesAfterFailure() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        val runId = controller.show("MODNet")
+        controller.fail(runId, "MODNet failed")
+
+        controller.dismiss(runId)
+
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isFailed)
+        assertEquals("MODNet failed", host.labelText.toString())
+        assertTrue(host.failedState)
     }
 }

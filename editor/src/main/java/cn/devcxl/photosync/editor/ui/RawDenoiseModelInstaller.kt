@@ -91,19 +91,21 @@ internal class RawDenoiseModelInstaller(
         installStarted = true
         val cancellation = AiModelDownloadCancellation().also { this.cancellation = it }
         job = scope.launch {
-            inferenceBar.show(context.getString(R.string.editor_subject_model_downloading))
+            val runId = inferenceBar.show(
+                context.getString(R.string.editor_subject_model_downloading)
+            )
             val result = downloads.download(
                 spec = spec,
                 onProgress = { ratio ->
-                    inferenceBar.updateProgress((ratio * 100).toInt().coerceIn(0, 100))
+                    inferenceBar.updateProgress(runId, (ratio * 100).toInt().coerceIn(0, 100))
                 },
                 cancellation = cancellation
             )
             if (result.isSuccess) {
-                inferenceBar.dismiss()
+                inferenceBar.dismiss(runId)
                 finishInstall()
-            } else if (!inferenceBar.isCancelRequested) {
-                showFailure(result.exceptionOrNull())
+            } else if (inferenceBar.isRunCurrent(runId)) {
+                showFailure(runId, result.exceptionOrNull())
             }
         }
     }
@@ -111,13 +113,15 @@ internal class RawDenoiseModelInstaller(
     /** Imports a SAF-selected `.onnx` file and invokes the remembered readiness callback. */
     fun import(input: InputStream) {
         job = scope.launch {
-            inferenceBar.show(context.getString(R.string.editor_subject_model_importing))
+            val runId = inferenceBar.show(
+                context.getString(R.string.editor_subject_model_importing)
+            )
             val result = downloads.importLocal(spec, input)
             if (result.isSuccess) {
-                inferenceBar.dismiss()
+                inferenceBar.dismiss(runId)
                 finishInstall()
-            } else if (!inferenceBar.isCancelRequested) {
-                showFailure(result.exceptionOrNull())
+            } else if (inferenceBar.isRunCurrent(runId)) {
+                showFailure(runId, result.exceptionOrNull())
             }
         }
     }
@@ -129,7 +133,7 @@ internal class RawDenoiseModelInstaller(
         ready?.invoke()
     }
 
-    private fun showFailure(error: Throwable?) {
+    private fun showFailure(runId: Long, error: Throwable?) {
         Timber.e(error, "The TreeNet Light artifact could not be installed")
         val reason = downloads.lastProbeResult(spec).failureReason
         val message = if (reason != null) {
@@ -137,7 +141,7 @@ internal class RawDenoiseModelInstaller(
         } else {
             context.getString(R.string.editor_subject_model_unavailable)
         }
-        inferenceBar.fail(message)
+        inferenceBar.fail(runId, message)
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         installStarted = false
         pendingReady = null

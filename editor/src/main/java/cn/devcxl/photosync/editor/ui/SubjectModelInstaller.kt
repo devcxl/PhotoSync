@@ -92,17 +92,19 @@ internal class SubjectModelInstaller(
     /** Imports a user-selected `.onnx` and hands the verified file to [onReady]. */
     fun import(input: InputStream, onReady: suspend (File) -> Unit, onFailed: () -> Unit) {
         launchWork {
-            inferenceBar.show(context.getString(R.string.editor_subject_model_importing))
-            inferenceBar.updateProgress(IMPORT_PROGRESS)
+            val runId = inferenceBar.show(
+                context.getString(R.string.editor_subject_model_importing)
+            )
+            inferenceBar.updateProgress(runId, IMPORT_PROGRESS)
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(spec),
                 input = input
             )
             if (result.isSuccess) {
-                inferenceBar.dismiss()
+                inferenceBar.dismiss(runId)
                 onReady(result.getOrThrow())
-            } else if (!inferenceBar.isCancelRequested) {
-                inferenceBar.fail(failureMessage())
+            } else if (inferenceBar.isRunCurrent(runId)) {
+                inferenceBar.fail(runId, failureMessage())
                 Timber.e(result.exceptionOrNull(), "The local MODNet model was rejected")
                 onFailed()
             }
@@ -114,17 +116,19 @@ internal class SubjectModelInstaller(
         launchWork {
             val token = AiModelDownloadCancellation()
             cancellation = token
-            inferenceBar.show(context.getString(R.string.editor_subject_model_downloading))
+            val runId = inferenceBar.show(
+                context.getString(R.string.editor_subject_model_downloading)
+            )
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
-                scope.launch { inferenceBar.updateProgress(percent) }
+                scope.launch { inferenceBar.updateProgress(runId, percent) }
             }, cancellation = token)
             cancellation = null
             if (result.isSuccess) {
-                inferenceBar.dismiss()
+                inferenceBar.dismiss(runId)
                 onReady(result.getOrThrow())
-            } else if (!inferenceBar.isCancelRequested) {
-                inferenceBar.fail(failureMessage())
+            } else if (inferenceBar.isRunCurrent(runId)) {
+                inferenceBar.fail(runId, failureMessage())
                 Timber.e(result.exceptionOrNull(), "The MODNet model download failed")
                 onFailed()
             }

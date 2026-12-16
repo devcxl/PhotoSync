@@ -105,7 +105,6 @@ internal class EditorSubjectController(
     /** Stops the in-flight download/inference; the graph is left as it was. */
     fun cancel() {
         workflow.cancel()
-        if (inferenceBar.isVisible) inferenceBar.dismiss()
     }
 
     /** Releases the tool-owned jobs; the shared ORT manager stays alive. */

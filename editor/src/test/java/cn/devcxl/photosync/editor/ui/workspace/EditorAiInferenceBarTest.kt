@@ -86,7 +86,7 @@ class EditorAiInferenceBarTest {
         openAiDrawer()
         val label = "正在生成主体蒙版（MODNet）…"
 
-        bar.show(label, initialProgress = 35)
+        val runId = bar.show(label, initialProgress = 35)
         relayoutDrawer()
 
         assertTrue(bar.isVisible)
@@ -117,7 +117,7 @@ class EditorAiInferenceBarTest {
 
         binding.aiInferenceCancel.performClick()
         bar.dismiss()
-        bar.fail("迟到的失败")
+        bar.fail(runId, "迟到的失败")
         assertEquals(1, cancelCount)
         assertFalse(bar.isVisible)
         assertFalse(bar.isFailed)
@@ -129,10 +129,10 @@ class EditorAiInferenceBarTest {
     @Test
     fun shouldShowFailureWithoutProgressAndCloseIt_whenTaskFails() {
         openAiDrawer()
-        bar.show("正在分析天空区域…", initialProgress = 60)
+        val runId = bar.show("正在分析天空区域…", initialProgress = 60)
         relayoutDrawer()
 
-        bar.fail("天空蒙版生成失败，请重试")
+        bar.fail(runId, "天空蒙版生成失败，请重试")
         relayoutDrawer()
 
         assertTrue(bar.isVisible)
@@ -153,7 +153,7 @@ class EditorAiInferenceBarTest {
         assertEquals(View.VISIBLE, binding.railAiFailure.visibility)
         assertEquals(View.GONE, binding.railAiProgress.visibility)
 
-        bar.updateProgress(80)
+        bar.updateProgress(runId, 80)
         assertEquals(0, bar.progress)
         assertEquals(0, binding.aiInferenceProgress.progress)
         assertEquals(View.GONE, binding.railAiProgress.visibility)
@@ -181,7 +181,7 @@ class EditorAiInferenceBarTest {
 
     @Test
     fun shouldShowRailProgressAndOpenAiDrawerOnRailClick_whenDrawerCollapsed() {
-        bar.show("正在生成主体蒙版（MODNet）…", initialProgress = 20)
+        val runId = bar.show("正在生成主体蒙版（MODNet）…", initialProgress = 20)
         relayoutDrawer()
 
         assertEquals(View.GONE, binding.bottomPanel.visibility)
@@ -210,7 +210,7 @@ class EditorAiInferenceBarTest {
         assertEquals(View.GONE, binding.aiInferenceBar.visibility)
         assertEquals(View.VISIBLE, binding.railAiProgress.visibility)
 
-        bar.fail("主体蒙版生成失败，请重试")
+        bar.fail(runId, "主体蒙版生成失败，请重试")
         relayoutDrawer()
         assertEquals(View.VISIBLE, binding.railAiFailure.visibility)
         assertEquals(View.GONE, binding.railAiProgress.visibility)
@@ -251,7 +251,7 @@ class EditorAiInferenceBarTest {
         assertEquals(View.VISIBLE, binding.railAiDot.visibility)
         assertTrue(binding.railColor.isSelected)
 
-        bar.show("MODNet", initialProgress = 10)
+        val runningRun = bar.show("MODNet", initialProgress = 10)
         relayoutDrawer()
 
         assertEquals(View.VISIBLE, binding.railAiProgress.visibility)
@@ -261,7 +261,7 @@ class EditorAiInferenceBarTest {
         assertTrue(binding.railColor.isSelected)
         assertFalse(binding.railAi.isSelected)
 
-        bar.dismiss()
+        bar.dismiss(runningRun)
         relayoutDrawer()
 
         assertFalse(bar.isVisible)
@@ -273,8 +273,8 @@ class EditorAiInferenceBarTest {
         assertEquals(View.VISIBLE, binding.railColorDot.visibility)
         assertEquals(View.VISIBLE, binding.railAiDot.visibility)
 
-        bar.show("MI-GAN", initialProgress = 30)
-        bar.fail("消除失败，请重试")
+        val failedRun = bar.show("MI-GAN", initialProgress = 30)
+        bar.fail(failedRun, "消除失败，请重试")
         relayoutDrawer()
         assertEquals(View.VISIBLE, binding.railAiFailure.visibility)
         assertEquals(View.GONE, binding.railAiProgress.visibility)
@@ -303,7 +303,7 @@ class EditorAiInferenceBarTest {
         assertTrue(binding.drawerScroll.bottom <= binding.drawerRootColumn.height)
         val layoutWhileIdle = checkNotNull(controller.currentLayout)
 
-        bar.show("正在生成主体蒙版（MODNet）…", initialProgress = 50)
+        val runId = bar.show("正在生成主体蒙版（MODNet）…", initialProgress = 50)
         relayoutDrawer()
 
         assertTrue(binding.aiInferenceBar.height > 0)
@@ -313,7 +313,7 @@ class EditorAiInferenceBarTest {
         assertTrue(binding.drawerScroll.height > 0)
         assertEquals(layoutWhileIdle, controller.currentLayout)
 
-        bar.dismiss()
+        bar.dismiss(runId)
         relayoutDrawer()
 
         assertEquals(headerIdleHeight, binding.drawerHeader.height)
@@ -327,7 +327,7 @@ class EditorAiInferenceBarTest {
     fun shouldSupportAiRailIndicatorInDegradedAndSingleWindowModes() {
         layoutAt(600f, 300f)
         assertEquals(EditorLayoutMode.DEGRADED, checkNotNull(controller.currentLayout).mode)
-        bar.show("MODNet", initialProgress = 30)
+        val degradedRun = bar.show("MODNet", initialProgress = 30)
         relayoutDrawer()
 
         assertEquals(View.GONE, binding.aiInferenceBar.visibility)
@@ -340,13 +340,13 @@ class EditorAiInferenceBarTest {
         assertEquals(30, binding.aiInferenceProgress.progress)
         assertEquals(View.VISIBLE, binding.railAiProgress.visibility)
 
-        bar.dismiss()
+        bar.dismiss(degradedRun)
         controller.setDrawerExpanded(false)
         layoutAt(500f, 260f)
         assertEquals(EditorLayoutMode.SINGLE_WINDOW, checkNotNull(controller.currentLayout).mode)
         assertTrue(checkNotNull(controller.currentLayout).canvasVisible)
 
-        bar.show("MODNet", initialProgress = 40)
+        val singleRun = bar.show("MODNet", initialProgress = 40)
         relayoutDrawer()
         assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
         assertEquals(View.GONE, binding.bottomPanel.visibility)
@@ -371,7 +371,7 @@ class EditorAiInferenceBarTest {
         assertEquals(View.VISIBLE, binding.aiInferenceBar.visibility)
         assertEquals(40, binding.aiInferenceProgress.progress)
 
-        bar.fail("RAW 降噪未完成，已保留原图")
+        bar.fail(singleRun, "RAW 降噪未完成，已保留原图")
         relayoutDrawer()
         assertEquals(View.VISIBLE, binding.aiInferenceBar.visibility)
         assertEquals("RAW 降噪未完成，已保留原图", binding.aiInferenceLabel.text.toString())
@@ -388,10 +388,95 @@ class EditorAiInferenceBarTest {
         assertEquals(View.VISIBLE, binding.railAiFailure.visibility)
         assertEquals(View.GONE, binding.railAiProgress.visibility)
 
-        bar.dismiss()
+        binding.aiInferenceCancel.performClick()
         relayoutDrawer()
         assertEquals(View.GONE, binding.railAiFailure.visibility)
         assertEquals(View.GONE, binding.railAiProgress.visibility)
+    }
+
+    @Test
+    fun shouldIsolateRunsWhenCancelThenNewRunStartsImmediately() {
+        openAiDrawer()
+        val runA = bar.show("run A", initialProgress = 10)
+        relayoutDrawer()
+        binding.aiInferenceCancel.performClick()
+        assertEquals(1, cancelCount)
+        assertEquals(View.GONE, binding.aiInferenceBar.visibility)
+
+        val runB = bar.show("run B", initialProgress = 20)
+        relayoutDrawer()
+        bar.updateProgress(runA, 90)
+        bar.updateLabel(runA, "stale A label")
+        bar.fail(runA, "stale A failure")
+        bar.dismiss(runA)
+        relayoutDrawer()
+
+        assertEquals(1, cancelCount)
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertFalse(bar.isFailed)
+        assertEquals(runB, bar.activeRunId)
+        assertEquals("run B", binding.aiInferenceLabel.text.toString())
+        assertEquals(20, bar.progress)
+        assertEquals(20, binding.aiInferenceProgress.progress)
+        assertEquals(20, binding.railAiProgress.progress)
+        assertEquals(View.VISIBLE, binding.aiInferenceBar.visibility)
+        assertEquals(View.VISIBLE, binding.railAiProgress.visibility)
+        assertEquals(View.GONE, binding.railAiFailure.visibility)
+
+        bar.dismiss(runB)
+        relayoutDrawer()
+        assertFalse(bar.isVisible)
+        assertEquals(View.GONE, binding.aiInferenceBar.visibility)
+        assertEquals(View.GONE, binding.railAiProgress.visibility)
+
+        bar.fail(runA, "late A failure after B completed")
+        assertFalse(bar.isVisible)
+        assertEquals(View.GONE, binding.aiInferenceBar.visibility)
+        assertEquals(View.GONE, binding.railAiFailure.visibility)
+    }
+
+    @Test
+    fun shouldShowFreshFailureAfterCancelWithoutNewShowAndIgnoreCancelledRunLateCallbacks() {
+        openAiDrawer()
+        val cancelledRun = bar.show("run A", initialProgress = 30)
+        relayoutDrawer()
+        binding.aiInferenceCancel.performClick()
+        relayoutDrawer()
+        assertFalse(bar.isVisible)
+        assertEquals(1, cancelCount)
+
+        bar.fail("源尺寸未就绪")
+        relayoutDrawer()
+
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isFailed)
+        assertEquals("源尺寸未就绪", binding.aiInferenceLabel.text.toString())
+        assertEquals(0, bar.progress)
+        assertEquals(0, binding.aiInferenceProgress.progress)
+        assertEquals(View.GONE, binding.aiInferenceProgress.visibility)
+        assertEquals(View.VISIBLE, binding.aiInferenceBar.visibility)
+        assertEquals(View.VISIBLE, binding.railAiFailure.visibility)
+        assertEquals(View.GONE, binding.railAiProgress.visibility)
+        assertEquals(1, cancelCount)
+
+        bar.fail(cancelledRun, "late failure from cancelled run")
+        bar.dismiss(cancelledRun)
+        bar.updateProgress(cancelledRun, 80)
+        relayoutDrawer()
+
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isFailed)
+        assertEquals("源尺寸未就绪", binding.aiInferenceLabel.text.toString())
+        assertEquals(View.VISIBLE, binding.aiInferenceBar.visibility)
+        assertEquals(View.VISIBLE, binding.railAiFailure.visibility)
+
+        binding.aiInferenceCancel.performClick()
+        relayoutDrawer()
+        assertFalse(bar.isVisible)
+        assertEquals(View.GONE, binding.aiInferenceBar.visibility)
+        assertEquals(View.GONE, binding.railAiFailure.visibility)
+        assertEquals(1, cancelCount)
     }
 
     private fun openAiDrawer() {

@@ -145,20 +145,24 @@ internal class EditorRawDenoiseCoordinator(
         /** Stages [source] (or restores the untouched decode when `null`) and repaints. */
         fun applyDenoisedSource(source: EditorSource.LinearRawSource?, graph: EditGraph)
 
-        /** Shows the shared inference bar. */
-        fun showProgress(label: CharSequence, percent: Int)
+        /** Shows the shared inference bar and returns the run id of this attempt. */
+        fun showProgress(label: CharSequence, percent: Int): Long
 
-        /** Updates the shared inference bar. */
-        fun updateProgress(label: CharSequence, percent: Int)
+        /** Updates the shared inference bar of [runId]. */
+        fun updateProgress(runId: Long, label: CharSequence, percent: Int)
 
-        /** Hides the shared inference bar without cancelling. */
-        fun hideProgress()
+        /** Hides the shared inference bar of [runId] without cancelling. */
+        fun hideProgress(runId: Long)
 
         /** Formats `RAW 降噪 n/N` plus the measured ETA when one exists. */
         fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence
 
-        /** One-shot hint after a recoverable failure; cancellation is not reported here. */
-        fun onDenoiseFailed(reason: RawDenoiseFailure)
+        /**
+         * One-shot hint after a recoverable failure; cancellation is not reported here.
+         *
+         * [runId] is `null` for a failure before any inference bar run started.
+         */
+        fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure)
 
         /** The graph currently in the undo controller; used to validate a late inference result. */
         fun currentGraph(): EditGraph
@@ -166,6 +170,7 @@ internal class EditorRawDenoiseCoordinator(
 
     private var job: Job? = null
     private var generation: Int = 0
+    private var progressRunId: Long? = null
     private var activeKey: RawDenoiseFrameCache.Key? = null
     private var stagedKey: RawDenoiseFrameCache.Key? = null
     private var stagedStrength: Int? = null
@@ -225,11 +230,13 @@ internal class EditorRawDenoiseCoordinator(
 
     /** Cancels the running inference and hides the bar; the cached frame stays valid. */
     fun cancel() {
+        val runId = progressRunId
+        progressRunId = null
         generation++
         job?.cancel()
         job = null
         activeKey = null
-        host.hideProgress()
+        if (runId != null) host.hideProgress(runId)
     }
 
     /** Drops the cache and cancels everything; the activity calls this from `onDestroy`. */
@@ -248,7 +255,8 @@ internal class EditorRawDenoiseCoordinator(
     ) {
         activeKey = key
         val eta = estimateEta(source)
-        host.showProgress(host.progressLabel(0, estimatedTiles(source), eta), 0)
+        val runId = host.showProgress(host.progressLabel(0, estimatedTiles(source), eta), 0)
+        progressRunId = runId
         job = scope.launch {
             val result = withContext(workDispatcher) {
                 try {
@@ -257,7 +265,7 @@ internal class EditorRawDenoiseCoordinator(
                         strength = FULL_STRENGTH,
                         isoOverride = graph.rawDenoise.isoOverride,
                         onProgress = { completed, total ->
-                            publishProgress(completed, total, eta)
+                            publishProgress(runId, completed, total, eta)
                         }
                     )
                 } catch (cancelled: CancellationException) {
@@ -267,11 +275,12 @@ internal class EditorRawDenoiseCoordinator(
                     RawDenoiseResult.Failure(RawDenoiseFailure.SESSION_UNAVAILABLE, error)
                 }
             }
-            onInferenceFinished(key, graph, source, result, token)
+            onInferenceFinished(runId, key, graph, source, result, token)
         }
     }
 
     private fun onInferenceFinished(
+        runId: Long,
         key: RawDenoiseFrameCache.Key,
         graph: EditGraph,
         source: EditorSource.LinearRawSource,
@@ -279,7 +288,8 @@ internal class EditorRawDenoiseCoordinator(
         token: Int
     ) {
         if (token != generation) return
-        host.hideProgress()
+        if (progressRunId == runId) progressRunId = null
+        host.hideProgress(runId)
         job = null
         when (result) {
             is RawDenoiseResult.Success -> {
@@ -301,7 +311,7 @@ internal class EditorRawDenoiseCoordinator(
                 if (result.reason == RawDenoiseFailure.OUT_OF_MEMORY) {
                     Timber.e(result.cause, "RAW denoise preview abandoned after an OOM")
                 }
-                host.onDenoiseFailed(result.reason)
+                host.onDenoiseFailed(runId, result.reason)
             }
         }
     }
@@ -325,7 +335,9 @@ internal class EditorRawDenoiseCoordinator(
                 RawDenoiseStrengthMixer.mix(source.full, guarded, strength)
             }
             if (blended == null) {
-                host.onDenoiseFailed(RawDenoiseFailure.OUT_OF_MEMORY)
+                if (token == generation) {
+                    host.onDenoiseFailed(null, RawDenoiseFailure.OUT_OF_MEMORY)
+                }
                 return@launch
             }
             val proxy = withContext(workDispatcher) { blended.downscaledTo(proxyMaxEdgePx) }
@@ -340,20 +352,31 @@ internal class EditorRawDenoiseCoordinator(
 
     private fun restoreOriginal(graph: EditGraph) {
         val hadStagedFrame = stagedKey != null
+        val runId = progressRunId
+        progressRunId = null
         generation++
         job?.cancel()
         job = null
         activeKey = null
         stagedKey = null
         stagedStrength = null
-        host.hideProgress()
+        if (runId != null) host.hideProgress(runId)
         if (hadStagedFrame) host.applyDenoisedSource(null, graph)
     }
 
-    private fun publishProgress(completed: Int, total: Int, etaMillis: Long?) {
+    private fun publishProgress(
+        runId: Long,
+        completed: Int,
+        total: Int,
+        etaMillis: Long?
+    ) {
         val percent = if (total <= 0) 0 else (completed * 100.0 / total).roundToInt()
         scope.launch(mainDispatcher) {
-            host.updateProgress(host.progressLabel(completed, total, etaMillis), percent)
+            host.updateProgress(
+                runId,
+                host.progressLabel(completed, total, etaMillis),
+                percent
+            )
         }
     }
 

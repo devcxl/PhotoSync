@@ -88,7 +88,6 @@ internal class EditorSkyController(
     fun cancel() {
         job?.cancel()
         job = null
-        if (inferenceBar.isVisible) inferenceBar.dismiss()
     }
 
     /** Handles a sky chip tap. */
@@ -165,7 +164,7 @@ internal class EditorSkyController(
     fun importSky(input: InputStream) {
         job?.cancel()
         job = scope.launch {
-            inferenceBar.show(context.getString(R.string.editor_sky_importing))
+            val runId = inferenceBar.show(context.getString(R.string.editor_sky_importing))
             val imported = withContext(Dispatchers.IO) {
                 SkyImportPipeline.import(
                     input,
@@ -173,12 +172,19 @@ internal class EditorSkyController(
                     EditorSettings(context).previewCacheJpegQuality
                 )
             }
+            currentCoroutineContext().ensureActive()
             if (imported == null) {
-                inferenceBar.fail(context.getString(R.string.editor_sky_import_failed))
-                Toast.makeText(context, R.string.editor_sky_import_failed, Toast.LENGTH_SHORT).show()
+                if (inferenceBar.isRunCurrent(runId)) {
+                    inferenceBar.fail(runId, context.getString(R.string.editor_sky_import_failed))
+                    Toast.makeText(
+                        context,
+                        R.string.editor_sky_import_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
                 return@launch
             }
-            inferenceBar.dismiss()
+            inferenceBar.dismiss(runId)
             refreshAssets()
             Toast.makeText(context, R.string.editor_sky_imported, Toast.LENGTH_SHORT).show()
             val graph = undoController.currentGraph
@@ -205,15 +211,20 @@ internal class EditorSkyController(
      * @return True when the sky was committed; false for a too-small or failed mask.
      */
     internal suspend fun applySkyWhenMaskAvailable(sky: SkyOps): Boolean {
-        inferenceBar.show(context.getString(R.string.editor_sky_segmentation_label))
+        val runId = inferenceBar.show(
+            context.getString(R.string.editor_sky_segmentation_label)
+        )
         val mask = withContext(Dispatchers.Default) { segment() }
         currentCoroutineContext().ensureActive()
         if (mask == null) {
-            inferenceBar.fail(context.getString(R.string.editor_sky_apply_failed))
-            Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT).show()
+            if (inferenceBar.isRunCurrent(runId)) {
+                inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
+                Toast.makeText(context, R.string.editor_sky_apply_failed, Toast.LENGTH_SHORT)
+                    .show()
+            }
             return false
         }
-        inferenceBar.dismiss()
+        inferenceBar.dismiss(runId)
         hasSky = mask.coverageRatio >= SkyMask.MIN_USABLE_COVERAGE
         if (!hasSky) {
             // The gentle hint is the whole action: a < 3 % sky must not paint over the frame, and a
@@ -224,11 +235,11 @@ internal class EditorSkyController(
             return false
         }
         val payload = SkyMaskCodec.encode(mask) ?: run {
-            inferenceBar.fail(context.getString(R.string.editor_sky_apply_failed))
+            inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
             return false
         }
         val reference = assetStore.write(photoId, AiAssetKind.SKY_MASK, payload) ?: run {
-            inferenceBar.fail(context.getString(R.string.editor_sky_apply_failed))
+            inferenceBar.fail(runId, context.getString(R.string.editor_sky_apply_failed))
             return false
         }
         lastMaskRef = reference.relativePath

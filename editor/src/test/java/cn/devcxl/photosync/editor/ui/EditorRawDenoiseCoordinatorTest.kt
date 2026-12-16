@@ -165,6 +165,9 @@ class EditorRawDenoiseCoordinatorTest {
         var graph: EditGraph = EditGraph()
         val appliedSources = mutableListOf<EditorSource.LinearRawSource?>()
         val failures = mutableListOf<RawDenoiseFailure>()
+        val failureRunIds = mutableListOf<Long?>()
+        val progressRunIds = mutableListOf<Long>()
+        private var nextRunId = 0L
         val source = EditorSource.LinearRawSource(
             full = uniformFrame(value = 0.2f),
             proxy = uniformFrame(value = 0.2f)
@@ -176,16 +179,21 @@ class EditorRawDenoiseCoordinatorTest {
             appliedSources += source
         }
 
-        override fun showProgress(label: CharSequence, percent: Int) = Unit
+        override fun showProgress(label: CharSequence, percent: Int): Long {
+            val runId = ++nextRunId
+            progressRunIds += runId
+            return runId
+        }
 
-        override fun updateProgress(label: CharSequence, percent: Int) = Unit
+        override fun updateProgress(runId: Long, label: CharSequence, percent: Int) = Unit
 
-        override fun hideProgress() = Unit
+        override fun hideProgress(runId: Long) = Unit
 
         override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
             "$completed/$total"
 
-        override fun onDenoiseFailed(reason: RawDenoiseFailure) {
+        override fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure) {
+            failureRunIds += runId
             failures += reason
         }
 

@@ -3,11 +3,12 @@ package cn.devcxl.photosync.editor.ui.panels
 /**
  * Drives the non-blocking AI inference bar docked at the top of the editor drawer header.
  *
- * The controller owns the hidden/running/failed state, the progress value and the cancel-once
- * contract, and talks to the view and rail indicator through [Host], so the behavior is
- * unit-testable without inflating the editor layout. Cancelling hides the bar first and invokes
- * [onCancelRequested] once; failures keep the bar visible with a dismiss action and no residual
- * progress until the user closes it or a new run starts.
+ * Every [show] creates a distinct run id. Progress, label, cancel, completion, failure and dismiss
+ * callbacks must carry that id so late callbacks from a cancelled or superseded run can never write
+ * to, close or replace the currently active run. A failure can also be raised without a run id
+ * after a cancellation when no run is active (for example a new attempt that fails before its bar
+ * starts); that creates its own visible failure state. Failures remain visible with a dismiss
+ * action and no residual progress until the user closes them or a new run starts.
  */
 internal class AiInferenceBarController(
     private val host: Host,
@@ -46,16 +47,37 @@ internal class AiInferenceBarController(
     var progress: Int = 0
         private set
 
-    /** True after the user cancelled the current run and before the next [show]. */
+    /** True after the user cancelled the active run and before the next [show]. */
     var isCancelRequested: Boolean = false
+        private set
+
+    /** Identifier of the run currently owning the bar, or `null` when hidden. */
+    var activeRunId: Long? = null
         private set
 
     /** True while an inference run is in progress. */
     val isRunning: Boolean
         get() = isVisible && !isFailed
 
-    /** Shows the bar for a new inference run and resets the cancel/failure state. */
-    fun show(label: CharSequence, initialProgress: Int = 0) {
+    private var lastIssuedRunId = 0L
+    private var latestRunId = 0L
+    private var cancelledRunId: Long? = null
+    private var closedRunId: Long? = null
+
+    /** True when [runId] is still the latest, neither cancelled nor explicitly closed run. */
+    fun isRunCurrent(runId: Long): Boolean = accepts(runId)
+
+    /**
+     * Shows the bar for a new inference run and returns its run id.
+     *
+     * The id must be passed to every later callback of that run.
+     */
+    fun show(label: CharSequence, initialProgress: Int = 0): Long {
+        val runId = ++lastIssuedRunId
+        latestRunId = runId
+        cancelledRunId = null
+        closedRunId = null
+        activeRunId = runId
         isCancelRequested = false
         isFailed = false
         isVisible = true
@@ -64,40 +86,105 @@ internal class AiInferenceBarController(
         host.setLabel(label)
         host.setProgress(progress)
         host.setVisible(true)
+        return runId
     }
 
-    /** Moves the progress bar; updates while hidden or failed are ignored. */
-    fun updateProgress(percent: Int) {
-        if (!isRunning) return
+    /** Moves the progress bar; updates while hidden, failed or for a stale run are ignored. */
+    fun updateProgress(runId: Long, percent: Int) {
+        if (!accepts(runId) || !isRunning) return
         progress = clamp(percent)
         host.setProgress(progress)
     }
 
-    /** Replaces the label of the running inference; ignored while hidden or failed. */
-    fun updateLabel(label: CharSequence) {
-        if (!isRunning) return
+    /** Moves the progress of the active run; kept for callers without an explicit run id. */
+    fun updateProgress(percent: Int) {
+        val runId = activeRunId ?: return
+        updateProgress(runId, percent)
+    }
+
+    /** Replaces the label of the running inference; ignored when stale, hidden or failed. */
+    fun updateLabel(runId: Long, label: CharSequence) {
+        if (!accepts(runId) || !isRunning) return
         host.setLabel(label)
     }
 
-    /** Hides the bar without cancelling, for a run that finished or was explicitly closed. */
-    fun dismiss() {
-        if (!isVisible) return
-        isVisible = false
-        isFailed = false
-        progress = 0
-        host.setVisible(false)
-        host.setProgress(0)
-        host.setFailed(false)
+    /** Replaces the label of the active run; kept for callers without an explicit run id. */
+    fun updateLabel(label: CharSequence) {
+        val runId = activeRunId ?: return
+        updateLabel(runId, label)
     }
 
     /**
-     * Shows the failure state for the current run.
+     * Hides the bar for the completed [runId] without cancelling.
      *
-     * Late failures reported after the user already cancelled the same run are ignored so the bar
-     * and rail state stay cleared.
+     * Stale run ids are ignored so an old task cannot close the new run. A failed state is left for
+     * the user to dismiss rather than being cleared by a late completion callback.
+     */
+    fun dismiss(runId: Long) {
+        if (!accepts(runId) || !isVisible || isFailed) return
+        closeVisible()
+    }
+
+    /** Hides the current bar without cancelling and ignores any later callback of that run. */
+    fun dismiss() {
+        if (!isVisible) return
+        closedRunId = activeRunId ?: latestRunId
+        closeVisible()
+    }
+
+    /**
+     * Shows the failure state for [runId].
+     *
+     * A callback from a cancelled or superseded run is ignored.
+     */
+    fun fail(runId: Long, label: CharSequence) {
+        if (!accepts(runId)) return
+        showFailureFor(runId, label)
+    }
+
+    /**
+     * Shows a failure not tied to an existing active run, for example a fresh attempt that failed
+     * before starting its bar. This creates a new run so late callbacks of an older cancelled run
+     * are ignored.
      */
     fun fail(label: CharSequence) {
-        if (isCancelRequested) return
+        val runId = ++lastIssuedRunId
+        latestRunId = runId
+        cancelledRunId = null
+        closedRunId = null
+        isCancelRequested = false
+        showFailureFor(runId, label)
+    }
+
+    /** Routes the bar action button: cancel while running, dismiss while failed. */
+    fun onActionClicked() {
+        if (!isVisible) return
+        if (isFailed) {
+            closedRunId = activeRunId ?: latestRunId
+            closeVisible()
+        } else {
+            cancel()
+        }
+    }
+
+    /** Cancels the running inference exactly once and hides the bar immediately. */
+    fun cancel() {
+        val runId = activeRunId ?: return
+        if (!isRunning || isCancelRequested) return
+        isCancelRequested = true
+        cancelledRunId = runId
+        closeVisible()
+        onCancelRequested()
+    }
+
+    private fun accepts(runId: Long): Boolean =
+        runId != 0L &&
+            runId == latestRunId &&
+            runId != cancelledRunId &&
+            runId != closedRunId
+
+    private fun showFailureFor(runId: Long, label: CharSequence) {
+        activeRunId = runId
         isVisible = true
         isFailed = true
         progress = 0
@@ -107,22 +194,14 @@ internal class AiInferenceBarController(
         host.setVisible(true)
     }
 
-    /** Routes the bar action button: cancel while running, dismiss while failed. */
-    fun onActionClicked() {
-        if (!isVisible) return
-        if (isFailed) {
-            dismiss()
-        } else {
-            cancel()
-        }
-    }
-
-    /** Cancels the running inference exactly once and hides the bar immediately. */
-    fun cancel() {
-        if (!isRunning || isCancelRequested) return
-        isCancelRequested = true
-        dismiss()
-        onCancelRequested()
+    private fun closeVisible() {
+        activeRunId = null
+        isVisible = false
+        isFailed = false
+        progress = 0
+        host.setVisible(false)
+        host.setProgress(0)
+        host.setFailed(false)
     }
 
     private fun clamp(percent: Int): Int = percent.coerceIn(0, 100)

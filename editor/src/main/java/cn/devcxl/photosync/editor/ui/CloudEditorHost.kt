@@ -27,17 +27,17 @@ internal interface EditorCloudHost {
     /** Refined subject mask for the background-replacement mode. */
     fun subjectMask(): SubjectMask?
 
-    /** Shows the shared non-blocking progress bar. */
-    fun showProgress(labelRes: Int, initialPercent: Int)
+    /** Shows the shared non-blocking progress bar and returns the run id of this attempt. */
+    fun showProgress(labelRes: Int, initialPercent: Int): Long
 
-    /** Moves the progress bar and label. */
-    fun updateProgress(labelRes: Int, percent: Int)
+    /** Moves the progress bar and label of [runId]. */
+    fun updateProgress(runId: Long, labelRes: Int, percent: Int)
 
-    /** Hides the progress bar. */
-    fun hideProgress()
+    /** Hides the progress bar of [runId]. */
+    fun hideProgress(runId: Long)
 
-    /** Shows the shared failure state of the progress bar with a sign-out/dismiss action. */
-    fun showFailure(labelRes: Int)
+    /** Shows the shared failure state of [runId] with a dismiss action. */
+    fun showFailure(runId: Long, labelRes: Int)
 
     /** Shows a localized message. */
     fun showToast(messageRes: Int)

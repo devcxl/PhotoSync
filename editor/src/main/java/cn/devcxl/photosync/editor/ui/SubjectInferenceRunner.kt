@@ -46,36 +46,41 @@ internal class SubjectInferenceRunner(
         val source = sourceProvider()
         val image = source?.let { composites.subjectImage(it) }
         if (image == null) {
-            failInference()
+            failInference(runId = null)
             return null
         }
-        inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
-        inferenceBar.updateProgress(PROGRESS_INFERENCE_START)
+        val runId = inferenceBar.show(context.getString(R.string.editor_subject_inference_label))
+        inferenceBar.updateProgress(runId, PROGRESS_INFERENCE_START)
         val segmented = withContext(Dispatchers.Default) { segmenter.segment(image, modelFile) }
         currentCoroutineContext().ensureActive()
-        inferenceBar.updateProgress(PROGRESS_INFERENCE_DONE)
+        inferenceBar.updateProgress(runId, PROGRESS_INFERENCE_DONE)
         val mask = segmented.getOrElse { error ->
             Timber.e(error, "MODNet subject segmentation failed")
-            failInference()
+            failInference(runId)
             return null
         }
         val reference = segmenter.saveMask(photoId, mask)
         if (reference == null) {
-            failInference()
+            failInference(runId)
             return null
         }
-        inferenceBar.updateLabel(context.getString(R.string.editor_subject_refine_label))
+        inferenceBar.updateLabel(runId, context.getString(R.string.editor_subject_refine_label))
         val composite = withContext(Dispatchers.Default) {
             SubjectCompositeLoader.fromSource(source, mask)
         }
         currentCoroutineContext().ensureActive()
-        inferenceBar.dismiss()
+        inferenceBar.dismiss(runId)
         return Result(reference.relativePath, composite)
     }
 
-    private fun failInference() {
+    private fun failInference(runId: Long?) {
         val message = context.getString(R.string.editor_subject_inference_failed)
-        inferenceBar.fail(message)
+        if (runId != null) {
+            if (!inferenceBar.isRunCurrent(runId)) return
+            inferenceBar.fail(runId, message)
+        } else {
+            inferenceBar.fail(message)
+        }
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 

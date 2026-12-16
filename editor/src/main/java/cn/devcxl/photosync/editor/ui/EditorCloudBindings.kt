@@ -69,18 +69,18 @@ internal class EditorCloudHostBridge(
 
     override fun subjectMask(): SubjectMask? = subjectMaskProvider()
 
-    override fun showProgress(labelRes: Int, initialPercent: Int) {
+    override fun showProgress(labelRes: Int, initialPercent: Int): Long =
         inferenceBar.show(context.getString(labelRes), initialPercent)
+
+    override fun updateProgress(runId: Long, labelRes: Int, percent: Int) {
+        inferenceBar.updateLabel(runId, context.getString(labelRes))
+        inferenceBar.updateProgress(runId, percent)
     }
 
-    override fun updateProgress(labelRes: Int, percent: Int) {
-        inferenceBar.updateLabel(context.getString(labelRes))
-        inferenceBar.updateProgress(percent)
-    }
+    override fun hideProgress(runId: Long) = inferenceBar.dismiss(runId)
 
-    override fun hideProgress() = inferenceBar.dismiss()
-
-    override fun showFailure(labelRes: Int) = inferenceBar.fail(context.getString(labelRes))
+    override fun showFailure(runId: Long, labelRes: Int) =
+        inferenceBar.fail(runId, context.getString(labelRes))
 
     override fun showToast(messageRes: Int) {
         Toast.makeText(context, messageRes, Toast.LENGTH_SHORT).show()

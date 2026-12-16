@@ -145,8 +145,8 @@ internal class EditorInpaintController(
 
     /** The executor the brush controller drives; adapts [MiGanInpainter]. */
     fun executor(): InpaintBrushController.InpaintExecutor =
-        InpaintBrushController.InpaintExecutor { strokes, mode, onProgress, onRemaining ->
-            runInpaint(strokes, mode, onProgress, onRemaining)
+        InpaintBrushController.InpaintExecutor { runId, strokes, mode, onProgress, onRemaining ->
+            runInpaint(runId, strokes, mode, onProgress, onRemaining)
         }
 
     /**
@@ -177,20 +177,22 @@ internal class EditorInpaintController(
     /** Persists a user-selected `.onnx` file and continues the pending removal. */
     fun importModel(input: InputStream) {
         launchWork {
-            inferenceBar.show(context.getString(R.string.editor_inpaint_model_importing))
+            val runId = inferenceBar.show(
+                context.getString(R.string.editor_inpaint_model_importing)
+            )
             val result = downloads.importLocalAny(
                 candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
                 input = input
             )
             result.fold(
                 onSuccess = {
-                    inferenceBar.dismiss()
+                    inferenceBar.dismiss(runId)
                     confirmPendingRun()
                 },
                 onFailure = { error ->
-                    if (inferenceBar.isCancelRequested) return@fold
+                    if (!inferenceBar.isRunCurrent(runId)) return@fold
                     Timber.e(error, "The local MI-GAN model was rejected")
-                    inferenceBar.fail(showInstallFailure(error))
+                    inferenceBar.fail(runId, showInstallFailure(error))
                     promptModelInstall()
                 }
             )
@@ -200,45 +202,52 @@ internal class EditorInpaintController(
     override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) =
         onCanvasTransform(transform)
 
-    override fun onInpaintInferenceStarted() {
+    override fun onInpaintInferenceStarted(): Long =
         inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
-    }
 
-    override fun onInpaintInferenceProgress(percent: Int) {
+    override fun onInpaintInferenceProgress(runId: Long, percent: Int) {
         // Reported from the inference dispatcher: the bar belongs to the main thread.
-        scope.launch { inferenceBar.updateProgress(percent) }
+        scope.launch { inferenceBar.updateProgress(runId, percent) }
     }
 
-    override fun onInpaintInferenceFinished() {
-        inferenceBar.dismiss()
+    override fun onInpaintInferenceFinished(runId: Long) {
+        inferenceBar.dismiss(runId)
     }
 
-    override fun onInpaintFailed(cause: Throwable) {
-        if (inferenceBar.isCancelRequested) return
+    override fun onInpaintFailed(runId: Long?, cause: Throwable) {
+        if (runId != null && !inferenceBar.isRunCurrent(runId)) return
         when (cause) {
             is InpaintUserMessageException -> {
                 val message = context.getString(
                     cause.messageRes,
                     *cause.messageArgs.toTypedArray()
                 )
-                inferenceBar.fail(message)
+                failInference(runId, message)
                 showToast(cause.messageRes, *cause.messageArgs.toTypedArray())
             }
             is MiGanInpaintException -> when (cause.reason) {
                 MiGanFailureReason.MODEL_MISSING -> {
-                    inferenceBar.fail(context.getString(R.string.editor_inpaint_failed))
+                    failInference(runId, context.getString(R.string.editor_inpaint_failed))
                     promptModelInstall()
                 }
                 else -> {
-                    inferenceBar.fail(context.getString(R.string.editor_inpaint_failed))
+                    failInference(runId, context.getString(R.string.editor_inpaint_failed))
                     showToast(R.string.editor_inpaint_failed)
                 }
             }
             else -> {
                 Timber.e(cause, "Inpainting failed")
-                inferenceBar.fail(context.getString(R.string.editor_inpaint_failed))
+                failInference(runId, context.getString(R.string.editor_inpaint_failed))
                 showToast(R.string.editor_inpaint_failed)
             }
+        }
+    }
+
+    private fun failInference(runId: Long?, message: CharSequence) {
+        if (runId != null) {
+            inferenceBar.fail(runId, message)
+        } else {
+            inferenceBar.fail(message)
         }
     }
 
@@ -249,6 +258,7 @@ internal class EditorInpaintController(
     override fun onInpaintStrokesCleared() = Unit
 
     private suspend fun runInpaint(
+        runId: Long,
         strokes: List<InpaintStroke>,
         mode: InpaintQualityMode,
         onProgress: (Int) -> Unit,
@@ -313,6 +323,7 @@ internal class EditorInpaintController(
             onMemoryPressure = sessions::onMemoryPressure,
             onBatchStarted = { batch, total ->
                 inferenceBar.updateLabel(
+                    runId,
                     context.getString(R.string.editor_inpaint_batch_progress, batch.index + 1, total)
                 )
             },
@@ -456,21 +467,23 @@ internal class EditorInpaintController(
             val spec = AiModelCatalog.MI_GAN_PIPELINE
             val token = AiModelDownloadCancellation()
             installCancellation = token
-            inferenceBar.show(context.getString(R.string.editor_inpaint_model_downloading))
+            val runId = inferenceBar.show(
+                context.getString(R.string.editor_inpaint_model_downloading)
+            )
             val result = downloads.download(spec, onProgress = { progress ->
                 val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
-                scope.launch { inferenceBar.updateProgress(percent) }
+                scope.launch { inferenceBar.updateProgress(runId, percent) }
             }, cancellation = token)
             installCancellation = null
             result.fold(
                 onSuccess = {
-                    inferenceBar.dismiss()
+                    inferenceBar.dismiss(runId)
                     confirmPendingRun()
                 },
                 onFailure = { error ->
-                    if (inferenceBar.isCancelRequested) return@fold
+                    if (!inferenceBar.isRunCurrent(runId)) return@fold
                     Timber.e(error, "The MI-GAN model download failed")
-                    inferenceBar.fail(showInstallFailure(error))
+                    inferenceBar.fail(runId, showInstallFailure(error))
                     promptModelInstall()
                 }
             )

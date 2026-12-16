@@ -252,13 +252,13 @@ class EditorActivity : AppCompatActivity(),
             renderCoordinator.renderCurrentGraph(useProxy = false)
         }
 
-        override fun showProgress(label: CharSequence, percent: Int) =
+        override fun showProgress(label: CharSequence, percent: Int): Long =
             aiTools.showRawDenoiseProgress(label, percent)
 
-        override fun updateProgress(label: CharSequence, percent: Int) =
-            aiTools.updateRawDenoiseProgress(label, percent)
+        override fun updateProgress(runId: Long, label: CharSequence, percent: Int) =
+            aiTools.updateRawDenoiseProgress(runId, label, percent)
 
-        override fun hideProgress() = aiTools.hideRawDenoiseProgress()
+        override fun hideProgress(runId: Long) = aiTools.hideRawDenoiseProgress(runId)
 
         override fun progressLabel(completed: Int, total: Int, etaMillis: Long?): CharSequence =
             if (etaMillis != null && etaMillis > 0L) {
@@ -272,10 +272,16 @@ class EditorActivity : AppCompatActivity(),
                 getString(R.string.editor_raw_denoise_progress, completed, total)
             }
 
-        override fun onDenoiseFailed(reason: RawDenoiseFailure) {
+        override fun onDenoiseFailed(runId: Long?, reason: RawDenoiseFailure) {
             if (reason == RawDenoiseFailure.CANCELLED) return
+            if (runId != null && ::aiTools.isInitialized && !aiTools.isAiRunCurrent(runId)) {
+                return
+            }
             if (::aiTools.isInitialized) {
-                aiTools.showRawDenoiseFailure(getString(R.string.editor_raw_denoise_failed))
+                aiTools.showRawDenoiseFailure(
+                    runId,
+                    getString(R.string.editor_raw_denoise_failed)
+                )
             }
             Toast.makeText(
                 this@EditorActivity,

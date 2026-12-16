@@ -225,22 +225,30 @@ internal class EditorAiToolHost(
         }
     }
 
-    /** Shows the shared inference bar for the RAW-denoise run. */
-    fun showRawDenoiseProgress(label: CharSequence, percent: Int) {
+    /** Shows the shared inference bar for the RAW-denoise run and returns its run id. */
+    fun showRawDenoiseProgress(label: CharSequence, percent: Int): Long =
         inferenceBar.show(label, percent)
+
+    /** Updates the shared inference bar of [runId] for the RAW-denoise run. */
+    fun updateRawDenoiseProgress(runId: Long, label: CharSequence, percent: Int) {
+        inferenceBar.updateLabel(runId, label)
+        inferenceBar.updateProgress(runId, percent)
     }
 
-    /** Updates the shared inference bar for the RAW-denoise run. */
-    fun updateRawDenoiseProgress(label: CharSequence, percent: Int) {
-        inferenceBar.updateLabel(label)
-        inferenceBar.updateProgress(percent)
+    /** Hides the shared inference bar of [runId] after the RAW-denoise run finished. */
+    fun hideRawDenoiseProgress(runId: Long) = inferenceBar.dismiss(runId)
+
+    /** True when [runId] is still the active, non-cancelled AI inference run. */
+    fun isAiRunCurrent(runId: Long): Boolean = inferenceBar.isRunCurrent(runId)
+
+    /** Shows the shared failure state of [runId], or a fresh failure when no run started. */
+    fun showRawDenoiseFailure(runId: Long?, label: CharSequence) {
+        if (runId != null) {
+            inferenceBar.fail(runId, label)
+        } else {
+            inferenceBar.fail(label)
+        }
     }
-
-    /** Hides the shared inference bar after the RAW-denoise run finished. */
-    fun hideRawDenoiseProgress() = inferenceBar.dismiss()
-
-    /** Shows the shared failure state after a RAW-denoise run did not complete. */
-    fun showRawDenoiseFailure(label: CharSequence) = inferenceBar.fail(label)
 
     /** True when the pinned TreeNet Light artifact passed its install check. */
     fun isRawDenoiseModelInstalled(): Boolean = rawDenoiseInstaller.isInstalled()
