@@ -52,7 +52,6 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
-import cn.devcxl.photosync.editor.ui.workspace.EditorLayoutMode
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceLayout
@@ -99,7 +98,7 @@ class EditorActivity : AppCompatActivity(),
 
     private val settleFullQualityRunnable = Runnable { renderCoordinator.renderCurrentGraph(useProxy = false) }
 
-    private val workspaceBackCallback = object : OnBackPressedCallback(false) {
+    private val workspaceBackCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             if (::workspaceController.isInitialized && workspaceController.handleBackPressed()) return
             isEnabled = false
@@ -487,6 +486,12 @@ class EditorActivity : AppCompatActivity(),
 
     override fun defaultRawDenoiseStrength(): Int = editorSettings.aiRawDenoiseStrength
 
+    override fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) {
+        if (::workspaceController.isInitialized) {
+            workspaceController.updateCategoryModifiedStates(states)
+        }
+    }
+
     override fun onPreviewDragStarted() = gestureHost.onDragStarted()
     override fun onPreviewDragFinished() = gestureHost.onDragFinished()
     override fun onLiquifyMeshChanged() = gestureHost.onLiquifyMeshChanged()
@@ -572,8 +577,9 @@ class EditorActivity : AppCompatActivity(),
         override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) {
             // Shell geometry is applied by EditorWorkspaceController; later tickets forward the
             // canvas rectangle to the renderer, overlays and gesture transforms here.
-            workspaceBackCallback.isEnabled =
-                layout.mode == EditorLayoutMode.SINGLE_WINDOW && layout.drawerExpanded
+            // Back always enters the workspace handler so IME/drawer priority can consume it before
+            // falling back to the existing discard/exit flow.
+            workspaceBackCallback.isEnabled = true
         }
 
         override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {

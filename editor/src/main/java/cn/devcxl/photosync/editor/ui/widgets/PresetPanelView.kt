@@ -30,6 +30,10 @@ internal class PresetPanelView(
     private var lastPresets: List<UserPresetRecord> = emptyList()
     private var lastLiveId: String? = null
 
+    /** Key of the currently highlighted chip, or `null` before the first selection. */
+    var selectedKey: String? = null
+        private set
+
     init {
         binding.presetSaveCurrentChip.setOnClickListener { onSaveCurrent() }
     }
@@ -57,6 +61,7 @@ internal class PresetPanelView(
 
     /** Highlights [presetId], or the `无预设` chip when it is `null`. */
     fun select(presetId: String?) {
+        selectedKey = presetId ?: NO_PRESET_KEY
         for (index in 0 until binding.presetChipContainer.childCount) {
             val chip = binding.presetChipContainer.getChildAt(index) as? TextView ?: continue
             val key = chip.tag as? String

@@ -48,6 +48,10 @@ internal class SkyPanelView @JvmOverloads constructor(
 
     private val dials = mutableListOf<DialBinding>()
     private var selectedSky: SkyOps = SkyOps()
+
+    /** Signature of the currently selected sky asset for session memory. */
+    fun selectionSignature(): String =
+        "${selectedSky.assetType.wireName}|${selectedSky.assetIdOrRelPath}|${selectedSky.assetSha256}"
     private var chipSignature: String? = null
     private lateinit var chipRow: LinearLayout
     private lateinit var dialContainer: LinearLayout

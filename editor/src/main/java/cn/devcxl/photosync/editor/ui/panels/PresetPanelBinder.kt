@@ -91,6 +91,9 @@ internal class PresetPanelBinder(
         panel.select(matched)
     }
 
+    /** Key of the selected preset chip for session memory. */
+    fun currentSelectedKey(): String? = panel.selectedKey
+
     private fun observePresetLibrary() {
         val currentStore = store
         if (currentStore == null) {

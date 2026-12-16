@@ -79,6 +79,10 @@ internal class CloudPanelView @JvmOverloads constructor(
     /** Intent callbacks; assigned by the controller during integration. */
     var listener: CloudPanelListener? = null
 
+    /** Last request shape rendered by the cloud controller, for session memory. */
+    var lastRenderedMode: CloudEditMode? = null
+        private set
+
     private val modeChips = linkedMapOf<CloudEditMode, TextView>()
     private val promptInput: EditText
     private val modeRow: LinearLayout
@@ -124,6 +128,7 @@ internal class CloudPanelView @JvmOverloads constructor(
 
     override fun renderCloudPanel(state: CloudPanelState) {
         binding = true
+        lastRenderedMode = state.mode
         modeChips.forEach { (mode, chip) ->
             PanelChipFactory.applySelection(context, chip, mode == state.mode)
             chip.alpha = if (mode == state.mode) 1.0f else 0.75f

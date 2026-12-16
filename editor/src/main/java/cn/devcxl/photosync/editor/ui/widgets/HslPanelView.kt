@@ -74,6 +74,16 @@ class HslPanelView @JvmOverloads constructor(
         refreshUi()
     }
 
+    /** Index of the currently highlighted HSL band (`0...7`). */
+    val selectedBandIndex: Int
+        get() = activeBand.ordinal
+
+    /** Restores the highlighted HSL band without emitting a change callback. */
+    fun selectBand(index: Int) {
+        activeBand = Band.entries[index.coerceIn(0, Band.entries.lastIndex)]
+        refreshUi()
+    }
+
     private fun createBandRow(
         labelRes: Int,
         updater: (HslBandShift, Int) -> HslBandShift

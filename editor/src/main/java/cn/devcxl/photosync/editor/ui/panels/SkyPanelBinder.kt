@@ -64,4 +64,7 @@ internal class SkyPanelBinder(
     fun refresh(sky: SkyOps) {
         panel.bind(sky, host.skyCustomAssets(), host.skyHasSky())
     }
+
+    /** Current selected sky signature for session memory. */
+    fun currentSelectionSignature(): String = panel.selectionSignature()
 }
