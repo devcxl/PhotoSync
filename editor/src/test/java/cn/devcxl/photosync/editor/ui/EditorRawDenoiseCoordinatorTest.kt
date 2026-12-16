@@ -2,6 +2,7 @@ package cn.devcxl.photosync.editor.ui
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert.assertEquals
@@ -208,6 +209,54 @@ class EditorRawDenoiseCoordinatorTest {
         }
     }
 
+    @Test
+    fun shouldNotCancelReplacementJob_whenStaleApplyBlendRunsAfterJobSwap() {
+        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val host = FakeHost()
+            val engine = GatedSecondRunEngine()
+            val coordinator = coordinator(
+                host = host,
+                engine = engine,
+                scope = localScope,
+                workDispatcher = Dispatchers.Unconfined
+            )
+            val staleApplyEntered = CountDownLatch(1)
+            val releaseStaleApply = CountDownLatch(1)
+            val staleApplyDecided = CountDownLatch(1)
+            coordinator.beforeApplyBlendHook = {
+                staleApplyEntered.countDown()
+                releaseStaleApply.await(5, TimeUnit.SECONDS)
+            }
+            coordinator.afterApplyBlendStateHook = { accepted ->
+                if (!accepted) staleApplyDecided.countDown()
+            }
+            host.graph = EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 70))
+            coordinator.onSourceLoaded(host.graph)
+            assertTrue(staleApplyEntered.await(5, TimeUnit.SECONDS))
+
+            coordinator.beforeApplyBlendHook = null
+            host.graph = host.graph.copy(
+                rawDenoise = host.graph.rawDenoise.copy(isoOverride = 6400)
+            )
+            coordinator.refresh(host.graph)
+            assertTrue(engine.secondStarted.await(5, TimeUnit.SECONDS))
+
+            releaseStaleApply.countDown()
+            assertTrue(staleApplyDecided.await(5, TimeUnit.SECONDS))
+            assertFalse(
+                "stale applyBlend must not cancel the replacement job",
+                engine.secondCancelled.get()
+            )
+            engine.releaseSecond.complete(Unit)
+            assertTrue(host.applySignal.await(5, TimeUnit.SECONDS))
+            assertFalse(engine.secondCancelled.get())
+            assertTrue(host.appliedSources.last() != null)
+        } finally {
+            localScope.cancel()
+        }
+    }
+
     private fun coordinator(
         host: FakeHost,
         engine: RawDenoiseEngine,
@@ -238,7 +287,9 @@ class EditorRawDenoiseCoordinatorTest {
         val failures = mutableListOf<RawDenoiseFailure>()
         val failureRunIds = mutableListOf<Long?>()
         val progressRunIds = mutableListOf<Long>()
+        val applySignal = CountDownLatch(1)
         private var nextRunId = 0L
+        @Volatile
         private var activeRunId = 0L
         val source = EditorSource.LinearRawSource(
             full = uniformFrame(value = 0.2f),
@@ -249,6 +300,7 @@ class EditorRawDenoiseCoordinatorTest {
 
         override fun applyDenoisedSource(source: EditorSource.LinearRawSource?, graph: EditGraph) {
             appliedSources += source
+            applySignal.countDown()
         }
 
         override fun showProgress(label: CharSequence, percent: Int): Long {
@@ -273,6 +325,48 @@ class EditorRawDenoiseCoordinatorTest {
         }
 
         override fun currentGraph(): EditGraph = graph
+    }
+
+    private class GatedSecondRunEngine(
+        override val denoiseSpec: RawDenoiseSpec = RawDenoiseSpec.STANDARD
+    ) : RawDenoiseEngine {
+
+        private val runs = AtomicInteger(0)
+        val secondStarted = CountDownLatch(1)
+        val releaseSecond = CompletableDeferred<Unit>()
+        val secondCancelled = AtomicBoolean(false)
+
+        override fun isInstalled(): Boolean = true
+
+        override suspend fun run(
+            source: LinearRawBuffer,
+            strength: Int,
+            isoOverride: Int?,
+            plan: RawDenoisePlan?,
+            onProgress: (completedTiles: Int, tileCount: Int) -> Unit
+        ): RawDenoiseResult {
+            if (runs.incrementAndGet() == 1) {
+                onProgress(1, 1)
+                return RawDenoiseResult.Success(
+                    buffer = uniformFrame(source.width, source.height, 0.4f),
+                    tiles = 1,
+                    elapsedMs = 100L
+                )
+            }
+            secondStarted.countDown()
+            try {
+                releaseSecond.await()
+            } catch (cancelled: CancellationException) {
+                secondCancelled.set(true)
+                throw cancelled
+            }
+            onProgress(1, 1)
+            return RawDenoiseResult.Success(
+                buffer = uniformFrame(source.width, source.height, 0.6f),
+                tiles = 1,
+                elapsedMs = 100L
+            )
+        }
     }
 
     private class GatedEngine(

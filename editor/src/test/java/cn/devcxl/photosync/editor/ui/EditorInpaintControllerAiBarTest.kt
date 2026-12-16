@@ -1,12 +1,17 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
 
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.ContextThemeWrapper
 
 import kotlinx.coroutines.CancellationException
@@ -27,6 +32,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
@@ -438,6 +444,96 @@ class EditorInpaintControllerAiBarTest {
         assertNotNull(ShadowDialog.getLatestDialog())
     }
 
+    @Test
+    fun shouldIgnoreOldInstallPromptDownloadCallback_whenNewRunStarts() {
+        val themed = ContextThemeWrapper(application, androidx.appcompat.R.style.Theme_AppCompat)
+        val inpaint = controller(context = themed)
+        val runA = inpaint.onInpaintInferenceStarted()
+        ShadowDialog.reset()
+        inpaint.onInpaintFailed(
+            runA,
+            MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+        )
+        val dialog = checkNotNull(ShadowDialog.getLatestDialog()) as AlertDialog
+        val runB = bar.show("run B", initialProgress = 20)
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertFalse(bar.isFailed)
+        assertEquals(runB, bar.activeRunId)
+        assertEquals("run B", barHost.labelText.toString())
+        assertEquals(20, bar.progress)
+        assertEquals(20, barHost.progressValue)
+    }
+
+    @Test
+    fun shouldIgnoreOldInstallPromptImportCallback_whenNewRunStarts() {
+        val themed = ContextThemeWrapper(application, androidx.appcompat.R.style.Theme_AppCompat)
+        val importRequests = AtomicInteger(0)
+        val inpaint = controller(
+            context = themed,
+            onImportRequested = { _ -> importRequests.incrementAndGet() }
+        )
+        val runA = inpaint.onInpaintInferenceStarted()
+        ShadowDialog.reset()
+        inpaint.onInpaintFailed(
+            runA,
+            MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+        )
+        val dialog = checkNotNull(ShadowDialog.getLatestDialog()) as AlertDialog
+        val runB = bar.show("run B", initialProgress = 20)
+
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(0, importRequests.get())
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertFalse(bar.isFailed)
+        assertEquals(runB, bar.activeRunId)
+        assertEquals("run B", barHost.labelText.toString())
+        assertEquals(20, bar.progress)
+        assertEquals(20, barHost.progressValue)
+    }
+
+    @Test
+    fun shouldIgnoreDelayedImportStreamFromOldPrompt_whenNewRunStarts() {
+        val themed = ContextThemeWrapper(application, androidx.appcompat.R.style.Theme_AppCompat)
+        val importRequests = AtomicInteger(0)
+        val importCallback = AtomicReference<((InputStream) -> Unit)?>()
+        val inpaint = controller(
+            context = themed,
+            onImportRequested = { onResult ->
+                importRequests.incrementAndGet()
+                importCallback.set(onResult)
+            }
+        )
+        val runA = inpaint.onInpaintInferenceStarted()
+        ShadowDialog.reset()
+        inpaint.onInpaintFailed(
+            runA,
+            MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+        )
+        val dialog = checkNotNull(ShadowDialog.getLatestDialog()) as AlertDialog
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, importRequests.get())
+
+        val runB = bar.show("run B", initialProgress = 25)
+        checkNotNull(importCallback.get()).invoke(ByteArrayInputStream(ByteArray(16)))
+
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isRunning)
+        assertFalse(bar.isFailed)
+        assertEquals(runB, bar.activeRunId)
+        assertEquals("run B", barHost.labelText.toString())
+        assertEquals(25, bar.progress)
+        assertEquals(25, barHost.progressValue)
+    }
+
     private fun batchCommit(): InpaintBatchCommit = InpaintBatchCommit(
         batchIndex = 0,
         totalBatches = 1,
@@ -457,7 +553,8 @@ class EditorInpaintControllerAiBarTest {
         undoController: EditorUndoController = EditorUndoController(EditGraph()),
         onGraphCommitted: (EditGraph, EditParameterKey) -> Unit = { _, _ -> },
         onPatchesApplied: () -> Unit = {},
-        context: Context = application
+        context: Context = application,
+        onImportRequested: ((InputStream) -> Unit) -> Unit = { _ -> }
     ): EditorInpaintController {
         val created = EditorInpaintController(
             context = context,
@@ -473,7 +570,7 @@ class EditorInpaintControllerAiBarTest {
             onCanvasTransform = { _: CanvasTransform -> },
             onGraphCommitted = onGraphCommitted,
             onPatchesApplied = onPatchesApplied,
-            onImportRequested = {},
+            onImportRequested = onImportRequested,
             onConfirmRequested = {}
         )
         controller = created

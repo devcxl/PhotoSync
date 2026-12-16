@@ -174,6 +174,7 @@ internal class EditorRawDenoiseCoordinator(
 
     private val stateLock = Any()
     private var job: Job? = null
+    private var jobOwnerToken: Int? = null
     private var generation: Int = 0
     private var progressRunId: Long? = null
     private var activeKey: RawDenoiseFrameCache.Key? = null
@@ -182,6 +183,12 @@ internal class EditorRawDenoiseCoordinator(
 
     /** Test seam observed after capturing the job for cancellation, before cancelling it. */
     internal var beforeCancelJobHook: (() -> Unit)? = null
+
+    /** Test seam observed at applyBlend entry before validating the token or touching job state. */
+    internal var beforeApplyBlendHook: (() -> Unit)? = null
+
+    /** Test seam observed after applyBlend validates the token and updates/detaches job state. */
+    internal var afterApplyBlendStateHook: ((accepted: Boolean) -> Unit)? = null
 
     /** True while a guarded frame is the canvas base. */
     val hasDenoisedFrame: Boolean
@@ -200,6 +207,7 @@ internal class EditorRawDenoiseCoordinator(
             generation++
             val old = job
             job = null
+            jobOwnerToken = null
             old
         }
         previous?.cancel()
@@ -233,6 +241,8 @@ internal class EditorRawDenoiseCoordinator(
             if (stagedKey == key && stagedStrength == ops.strength) return
             if (activeKey != key) {
                 previousJob = job
+                job = null
+                jobOwnerToken = null
                 activeKey = null
             }
             val cached = cache.get(key)
@@ -265,6 +275,7 @@ internal class EditorRawDenoiseCoordinator(
             progressRunId = null
             generation++
             job = null
+            jobOwnerToken = null
             activeKey = null
             capturedJob to activeRunId
         }
@@ -321,6 +332,7 @@ internal class EditorRawDenoiseCoordinator(
                 activeKey = key
                 progressRunId = runId
                 job = newJob
+                jobOwnerToken = token
                 true
             }
         }
@@ -352,7 +364,10 @@ internal class EditorRawDenoiseCoordinator(
                 false
             } else {
                 if (progressRunId == runId) progressRunId = null
-                job = null
+                if (jobOwnerToken == token) {
+                    job = null
+                    jobOwnerToken = null
+                }
                 true
             }
         }
@@ -405,12 +420,7 @@ internal class EditorRawDenoiseCoordinator(
         graph: EditGraph,
         token: Int
     ) {
-        val previous = synchronized(stateLock) {
-            val old = job
-            job = null
-            old
-        }
-        previous?.cancel()
+        beforeApplyBlendHook?.invoke()
         val newJob = scope.launch(start = CoroutineStart.LAZY) {
             val blended = withContext(workDispatcher) {
                 RawDenoiseStrengthMixer.mix(source.full, guarded, strength)
@@ -436,18 +446,29 @@ internal class EditorRawDenoiseCoordinator(
                 host.applyDenoisedSource(EditorSource.LinearRawSource(blended, proxy), graph)
             }
         }
+        var previous: Job? = null
         val accepted = synchronized(stateLock) {
             if (token != generation) {
                 false
             } else {
-                job = newJob
-                true
+                val old = job
+                val oldOwner = jobOwnerToken
+                if (old != null && oldOwner != null && oldOwner > token) {
+                    false
+                } else {
+                    previous = old
+                    job = newJob
+                    jobOwnerToken = token
+                    true
+                }
             }
         }
+        afterApplyBlendStateHook?.invoke(accepted)
         if (!accepted) {
             newJob.cancel()
             return
         }
+        previous?.cancel()
         newJob.start()
     }
 
@@ -459,6 +480,7 @@ internal class EditorRawDenoiseCoordinator(
             progressRunId = null
             generation++
             job = null
+            jobOwnerToken = null
             activeKey = null
             stagedKey = null
             stagedStrength = null

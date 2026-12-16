@@ -992,16 +992,10 @@ class AiModelDownloadManagerTest {
         val payloadB = payload.copyOf().also { it[0] = (it[0] + 1).toByte() }
         val specA = spec(listOf(primary), sha256 = sha256Of(payloadA))
         val specB = spec(listOf(primary), sha256 = sha256Of(payloadB))
-        val digestCalls = AtomicInteger(0)
-        val bVerified = CountDownLatch(1)
         val manager = AiModelDownloadManager(
             modelsRootDir = tempDir,
             http = FakeHttpSource(mapOf(primary to Mirror(payloadA))),
-            ioDispatcher = Dispatchers.Unconfined,
-            digest = { file ->
-                if (digestCalls.incrementAndGet() == 2) bVerified.countDown()
-                AiModelTransferHelper.sha256Of(file)
-            }
+            ioDispatcher = Dispatchers.Unconfined
         )
         manager.modelFile(specA).apply {
             parentFile?.mkdirs()
@@ -1044,6 +1038,8 @@ class AiModelDownloadManagerTest {
         assertTrue(aPromoted.await(5, TimeUnit.SECONDS))
 
         val runB = bar.show("run B", initialProgress = 20)
+        val bLockAttempted = CountDownLatch(1)
+        manager.beforeFileLockAttemptHook = { bLockAttempted.countDown() }
         val resultB = AtomicReference<Result<File>?>()
         val workerB = Thread {
             resultB.set(
@@ -1059,8 +1055,10 @@ class AiModelDownloadManagerTest {
         }
         try {
             workerB.start()
-            assertTrue(bVerified.await(5, TimeUnit.SECONDS))
+            assertTrue("B must reach the model file lock", bLockAttempted.await(5, TimeUnit.SECONDS))
+            manager.beforeFileLockAttemptHook = null
             assertNull("B must wait for A's file transaction", resultB.get())
+            assertEquals(1, observedBeforePromotion.size)
             assertTrue(manager.modelFile(specA).readBytes().contentEquals(payloadA))
             releaseA.countDown()
             workerA.join(5_000)
@@ -1068,6 +1066,7 @@ class AiModelDownloadManagerTest {
             assertFalse(workerA.isAlive)
             assertFalse(workerB.isAlive)
         } finally {
+            manager.beforeFileLockAttemptHook = null
             releaseA.countDown()
         }
         val firstResult = checkNotNull(resultA.get())
@@ -1092,16 +1091,10 @@ class AiModelDownloadManagerTest {
         val payloadB = payload.copyOf().also { it[0] = (it[0] + 1).toByte() }
         val specA = spec(listOf(primary))
         val specB = spec(listOf(primary), sha256 = sha256Of(payloadB))
-        val digestCalls = AtomicInteger(0)
-        val bVerified = CountDownLatch(1)
         val manager = AiModelDownloadManager(
             modelsRootDir = tempDir,
             http = FakeHttpSource(mapOf(primary to Mirror(payload))),
-            ioDispatcher = Dispatchers.Unconfined,
-            digest = { file ->
-                if (digestCalls.incrementAndGet() == 2) bVerified.countDown()
-                AiModelTransferHelper.sha256Of(file)
-            }
+            ioDispatcher = Dispatchers.Unconfined
         )
         manager.modelFile(specA).apply {
             parentFile?.mkdirs()
@@ -1132,6 +1125,8 @@ class AiModelDownloadManagerTest {
         assertTrue(aPromoted.await(5, TimeUnit.SECONDS))
         aCurrent.set(false)
 
+        val bLockAttempted = CountDownLatch(1)
+        manager.beforeFileLockAttemptHook = { bLockAttempted.countDown() }
         val resultB = AtomicReference<Result<File>?>()
         val workerB = Thread {
             resultB.set(
@@ -1147,7 +1142,8 @@ class AiModelDownloadManagerTest {
         }
         try {
             workerB.start()
-            assertTrue(bVerified.await(5, TimeUnit.SECONDS))
+            assertTrue("B must reach the model file lock", bLockAttempted.await(5, TimeUnit.SECONDS))
+            manager.beforeFileLockAttemptHook = null
             bCurrent.set(false)
             assertNull("B must wait for A's file transaction", resultB.get())
             releaseA.countDown()
@@ -1156,6 +1152,7 @@ class AiModelDownloadManagerTest {
             assertFalse(workerA.isAlive)
             assertFalse(workerB.isAlive)
         } finally {
+            manager.beforeFileLockAttemptHook = null
             releaseA.countDown()
         }
         assertTrue(checkNotNull(resultA.get()).isFailure)
@@ -1176,7 +1173,7 @@ class AiModelDownloadManagerTest {
             parentFile?.mkdirs()
             writeBytes(oldBytes)
         }
-        manager.beforePromoteHook = { manager.partFile(spec).delete() }
+        manager.promoteFileOverride = { _, _ -> false }
 
         val result = runBlocking {
             manager.download(spec, forceRedownload = true)
@@ -1191,6 +1188,7 @@ class AiModelDownloadManagerTest {
         assertTrue(
             manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
         )
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
     }
 
     @Test
@@ -1224,6 +1222,7 @@ class AiModelDownloadManagerTest {
                 }
             )
         }
+        val bLockAttempted = CountDownLatch(1)
         val resultB = AtomicReference<Result<File>?>()
         val workerB = Thread {
             resultB.set(
@@ -1235,8 +1234,10 @@ class AiModelDownloadManagerTest {
         try {
             workerA.start()
             assertTrue(aPromoted.await(5, TimeUnit.SECONDS))
+            manager.beforeFileLockAttemptHook = { bLockAttempted.countDown() }
             workerB.start()
-            Thread.sleep(100)
+            assertTrue("B must reach the model file lock", bLockAttempted.await(5, TimeUnit.SECONDS))
+            manager.beforeFileLockAttemptHook = null
             assertNull("B must wait for A's file transaction", resultB.get())
 
             val showStart = System.nanoTime()
@@ -1262,6 +1263,7 @@ class AiModelDownloadManagerTest {
             assertFalse(workerA.isAlive)
             assertFalse(workerB.isAlive)
         } finally {
+            manager.beforeFileLockAttemptHook = null
             releaseA.countDown()
         }
         assertTrue(checkNotNull(resultA.get()).isFailure)
@@ -1272,6 +1274,199 @@ class AiModelDownloadManagerTest {
             setOf(spec.fileName, ".probe.properties"),
             manager.modelDir(spec).listFiles()?.map { it.name }?.toSet()
         )
+    }
+
+    @Test
+    fun shouldPromoteOnlyOwnVerifiedStaging_whenAnotherDownloadRewritesTheSharedPart() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val corrupt = payload.copyOf().also { it[0] = (it[0] + 1).toByte() }
+        val spec = spec(listOf(primary))
+        val managerA = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(mapOf(primary to Mirror(payload))),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val bBodyStarted = CountDownLatch(1)
+        val bBodyGate = CountDownLatch(1)
+        val corruptFinished = CountDownLatch(1)
+        val corruptBody = object : InputStream() {
+            private val delegate = ByteArrayInputStream(corrupt)
+            private var started = false
+            override fun read(): Int = read(ByteArray(1), 0, 1)
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (!started) {
+                    started = true
+                    bBodyStarted.countDown()
+                    bBodyGate.await(5, TimeUnit.SECONDS)
+                }
+                val read = delegate.read(buffer, offset, length)
+                if (delegate.available() == 0) corruptFinished.countDown()
+                return read
+            }
+        }
+        val managerB = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(
+                mapOf(primary to Mirror(corrupt, bodyOverride = { corruptBody }))
+            ),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        managerA.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val aBeforePromote = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        managerA.beforePromoteHook = {
+            aBeforePromote.countDown()
+            releaseA.await(5, TimeUnit.SECONDS)
+        }
+        val resultA = AtomicReference<Result<File>?>()
+        val workerA = Thread {
+            resultA.set(
+                runBlocking {
+                    managerA.download(spec, forceRedownload = true)
+                }
+            )
+        }
+        val bCurrent = AtomicBoolean(true)
+        val resultB = AtomicReference<Result<File>?>()
+        val workerB = Thread {
+            resultB.set(
+                runBlocking {
+                    managerB.download(
+                        spec = spec,
+                        forceRedownload = true,
+                        isRunCurrent = { bCurrent.get() }
+                    )
+                }
+            )
+        }
+        try {
+            workerB.start()
+            assertTrue("B must reach its transfer body", bBodyStarted.await(5, TimeUnit.SECONDS))
+            workerA.start()
+            assertTrue(aBeforePromote.await(5, TimeUnit.SECONDS))
+            bBodyGate.countDown()
+            assertTrue("B must finish writing its own staging file", corruptFinished.await(5, TimeUnit.SECONDS))
+            bCurrent.set(false)
+            releaseA.countDown()
+            workerA.join(5_000)
+            workerB.join(5_000)
+            assertFalse(workerA.isAlive)
+            assertFalse(workerB.isAlive)
+        } finally {
+            bBodyGate.countDown()
+            bCurrent.set(false)
+            releaseA.countDown()
+        }
+        assertTrue(checkNotNull(resultA.get()).isSuccess)
+        assertTrue(checkNotNull(resultB.get()).isFailure)
+        assertTrue(managerA.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, managerA.lastProbeResult(spec).outcome)
+        assertTrue(managerA.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldRestoreOldModel_whenSuccessProbeWriteFails() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.beforeSuccessProbeRecordHook = { throw IOException("probe write failed") }
+
+        val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        val probe = manager.lastProbeResult(spec)
+        assertEquals(AiModelProbeOutcome.FAILED, probe.outcome)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, probe.failureReason)
+        assertTrue(manager.partFile(spec).readBytes().contentEquals(payload))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldRestoreOldModelAndProbe_whenRunInvalidatesAfterProbeWrittenBeforeBackupDelete() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        var current = true
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.beforeSuccessProbeRecordHook = { current = false }
+
+        val result = runBlocking {
+            manager.download(
+                spec = spec,
+                forceRedownload = true,
+                isRunCurrent = { current },
+                commitRunIfCurrent = { current }
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(spec).outcome)
+        assertTrue(manager.partFile(spec).readBytes().contentEquals(payload))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldRestoreOldModel_whenExceptionOccursBeforeBackupDelete() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.beforeBackupDeleteHook = { throw IllegalStateException("backup cleanup failed") }
+
+        val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        val probe = manager.lastProbeResult(spec)
+        assertEquals(AiModelProbeOutcome.FAILED, probe.outcome)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, probe.failureReason)
+        assertTrue(manager.partFile(spec).readBytes().contentEquals(payload))
+        assertTrue(manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false)
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
+    }
+
+    @Test
+    fun shouldKeepCommittedModelAndProbe_whenExceptionOccursAfterBackupDelete() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.afterBackupDeleteHook = { throw IllegalStateException("post cleanup failed") }
+
+        val result = runBlocking { manager.download(spec, forceRedownload = true) }
+
+        assertTrue(result.isSuccess)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+        assertFalse(manager.partFile(spec).exists())
+        assertEquals(
+            setOf(spec.fileName, ".probe.properties"),
+            manager.modelDir(spec).listFiles()?.map { it.name }?.toSet()
+        )
+        assertTrue(tempDir.listFiles()?.none { it.name.startsWith(".download-") } != false)
     }
 
     private class RecordingBarHost : AiInferenceBarController.Host {

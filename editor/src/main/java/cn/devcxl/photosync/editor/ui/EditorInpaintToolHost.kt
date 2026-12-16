@@ -79,7 +79,7 @@ internal class EditorInpaintToolHost(
             onCanvasTransform = onCanvasTransform,
             onGraphCommitted = { _, _ -> onGraphChanged() },
             onPatchesApplied = onSubjectCompositeStale,
-            onImportRequested = { launchImport { stream -> inpaint.importModel(stream) } },
+            onImportRequested = { onResult -> launchImport { stream -> onResult(stream) } },
             onConfirmRequested = { brush.confirmInpaint() }
         )
         brush = InpaintBrushController(

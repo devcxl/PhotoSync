@@ -93,7 +93,7 @@ internal class EditorInpaintController(
     private val onCanvasTransform: (CanvasTransform) -> Unit,
     private val onGraphCommitted: (EditGraph, EditParameterKey) -> Unit,
     private val onPatchesApplied: () -> Unit,
-    private val onImportRequested: () -> Unit,
+    private val onImportRequested: ((InputStream) -> Unit) -> Unit,
     private val onConfirmRequested: () -> Unit,
     private val sourceReader: InpaintSourceReader = InpaintSourceReader()
 ) : InpaintBrushController.Host {
@@ -199,7 +199,15 @@ internal class EditorInpaintController(
 
     /** Persists a user-selected `.onnx` file and continues the pending removal. */
     fun importModel(input: InputStream) {
-        launchWork {
+        importModel(input, guardRunId = null)
+    }
+
+    private fun importModel(input: InputStream, guardRunId: Long?) {
+        if (guardRunId != null && !inferenceBar.isRunCurrent(guardRunId)) {
+            closeStaleImportStream(input)
+            return
+        }
+        launchWork(guardRunId) {
             val runId = inferenceBar.show(
                 context.getString(R.string.editor_inpaint_model_importing)
             )
@@ -228,6 +236,11 @@ internal class EditorInpaintController(
                 }
             )
         }
+    }
+
+    private fun closeStaleImportStream(input: InputStream) {
+        runCatching { input.close() }
+            .onFailure { Timber.w(it, "Could not close a stale model import stream") }
     }
 
     override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) =
@@ -590,14 +603,31 @@ internal class EditorInpaintController(
         AiModelPromptDialog.show(
             context = context,
             spec = spec,
-            onDownload = ::downloadModel,
-            onImport = onImportRequested,
+            onDownload = { requestDownloadFromPrompt(runId) },
+            onImport = { requestImportFromPrompt(runId) },
             state = state
         )
     }
 
-    private fun downloadModel() {
-        launchWork {
+    private fun requestDownloadFromPrompt(promptRunId: Long) {
+        if (!inferenceBar.isRunCurrent(promptRunId)) return
+        downloadModel(promptRunId)
+    }
+
+    private fun requestImportFromPrompt(promptRunId: Long) {
+        if (!inferenceBar.isRunCurrent(promptRunId)) return
+        onImportRequested { stream ->
+            if (!inferenceBar.isRunCurrent(promptRunId)) {
+                closeStaleImportStream(stream)
+                return@onImportRequested
+            }
+            importModel(stream, guardRunId = promptRunId)
+        }
+    }
+
+    private fun downloadModel(promptRunId: Long? = null) {
+        if (promptRunId != null && !inferenceBar.isRunCurrent(promptRunId)) return
+        launchWork(promptRunId) {
             val spec = AiModelCatalog.MI_GAN_PIPELINE
             val token = AiModelDownloadCancellation()
             installCancellation = token
@@ -640,9 +670,14 @@ internal class EditorInpaintController(
         onConfirmRequested()
     }
 
-    private fun launchWork(block: suspend CoroutineScope.() -> Unit) {
-        installJob?.cancel()
-        installJob = scope.launch { block() }
+    private fun launchWork(guardRunId: Long? = null, block: suspend CoroutineScope.() -> Unit) {
+        if (guardRunId != null && !inferenceBar.isRunCurrent(guardRunId)) return
+        val previous = installJob
+        installJob = scope.launch {
+            if (guardRunId != null && !inferenceBar.isRunCurrent(guardRunId)) return@launch
+            previous?.cancel()
+            block()
+        }
     }
 
     private fun failure(message: String): Result<Unit> =

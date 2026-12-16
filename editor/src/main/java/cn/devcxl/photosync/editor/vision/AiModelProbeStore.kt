@@ -46,6 +46,17 @@ data class AiModelProbeResult(
 }
 
 /**
+ * Exact on-disk bytes of the probe journal before a transaction touches it.
+ *
+ * @property existed Whether a journal file existed at all.
+ * @property bytes The raw properties bytes when [existed] is `true`.
+ */
+internal data class AiModelProbeSnapshot(
+    val existed: Boolean,
+    val bytes: ByteArray?
+)
+
+/**
  * Tiny per-model probe journal stored beside the model file.
  *
  * The record is written only by an explicit download attempt, never by a background poll: this is
@@ -77,21 +88,78 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
         } catch (e: IllegalArgumentException) {
             Timber.w(e, "Probe journal of %s had an unreadable value", spec.id)
             NOT_PROBED_RESULT
+        } catch (e: SecurityException) {
+            Timber.w(e, "Probe journal of %s could not be accessed", spec.id)
+            NOT_PROBED_RESULT
+        }
+    }
+
+    /** Captures the exact journal bytes so a rolled-back transaction can restore them. */
+    @Synchronized
+    fun snapshot(spec: AiModelSpec): AiModelProbeSnapshot {
+        val file = probeFile(spec)
+        if (!file.isFile) return AiModelProbeSnapshot(existed = false, bytes = null)
+        return try {
+            AiModelProbeSnapshot(existed = true, bytes = file.readBytes())
+        } catch (e: IOException) {
+            Timber.w(e, "Could not snapshot the probe journal of %s", spec.id)
+            AiModelProbeSnapshot(existed = false, bytes = null)
+        } catch (e: SecurityException) {
+            Timber.w(e, "Could not snapshot the probe journal of %s", spec.id)
+            AiModelProbeSnapshot(existed = false, bytes = null)
+        }
+    }
+
+    /** Restores a journal captured by [snapshot], deleting it when no journal existed before. */
+    @Synchronized
+    fun restore(spec: AiModelSpec, snapshot: AiModelProbeSnapshot) {
+        val target = probeFile(spec)
+        if (!snapshot.existed) {
+            if (target.exists() && !target.delete()) {
+                Timber.w("Could not remove the rolled-back probe journal of %s", spec.id)
+            }
+            return
+        }
+        val bytes = snapshot.bytes ?: return
+        val directory = target.parentFile
+        if (directory != null && !directory.isDirectory && !directory.mkdirs()) {
+            Timber.w("Could not recreate the probe directory of %s", spec.id)
+            return
+        }
+        val temporary = try {
+            File.createTempFile(PROBE_TEMP_PREFIX, ".tmp", directory)
+        } catch (e: IOException) {
+            Timber.w(e, "Could not create a probe restore file of %s", spec.id)
+            return
+        }
+        try {
+            temporary.writeBytes(bytes)
+            if (!temporary.renameTo(target)) {
+                temporary.copyTo(target, overwrite = true)
+                temporary.delete()
+            }
+        } catch (e: IOException) {
+            Timber.w(e, "Could not restore the probe journal of %s", spec.id)
+            temporary.delete()
+        } catch (e: SecurityException) {
+            Timber.w(e, "Could not restore the probe journal of %s", spec.id)
+            temporary.delete()
         }
     }
 
     /**
      * Records one terminal attempt.
      *
-     * Failures to write the journal are logged but never escalate: the journal is a reader hint, not
-     * part of the integrity contract.
+     * Failures to write the journal are logged and reported as `false`: the journal is a reader
+     * hint, not part of the integrity contract, but a model transaction keeps enough state to undo
+     * its file promotion when the record cannot be persisted.
      */
     @Synchronized
-    fun record(spec: AiModelSpec, outcome: AiModelProbeOutcome, reason: AiModelFailureReason?) {
+    fun record(spec: AiModelSpec, outcome: AiModelProbeOutcome, reason: AiModelFailureReason?): Boolean {
         val directory = File(modelsRootDir, spec.id)
         if (!directory.isDirectory && !directory.mkdirs()) {
             Timber.w("Could not create the probe directory of %s", spec.id)
-            return
+            return false
         }
         val properties = Properties().apply {
             setProperty(KEY_OUTCOME, outcome.name)
@@ -103,7 +171,10 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
             File.createTempFile(PROBE_TEMP_PREFIX, ".tmp", directory)
         } catch (e: IOException) {
             Timber.w(e, "Could not create the probe journal of %s", spec.id)
-            return
+            return false
+        } catch (e: SecurityException) {
+            Timber.w(e, "Could not create the probe journal of %s", spec.id)
+            return false
         }
         try {
             temporary.outputStream().use { properties.store(it, null) }
@@ -111,9 +182,15 @@ internal class AiModelProbeStore(private val modelsRootDir: File) {
                 temporary.copyTo(target, overwrite = true)
                 temporary.delete()
             }
+            return true
         } catch (e: IOException) {
             Timber.w(e, "Could not persist the probe journal of %s", spec.id)
             temporary.delete()
+            return false
+        } catch (e: SecurityException) {
+            Timber.w(e, "Could not persist the probe journal of %s", spec.id)
+            temporary.delete()
+            return false
         }
     }
 
