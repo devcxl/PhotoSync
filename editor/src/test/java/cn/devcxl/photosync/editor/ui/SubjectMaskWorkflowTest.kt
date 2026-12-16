@@ -2,6 +2,7 @@ package cn.devcxl.photosync.editor.ui
 
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -48,6 +49,7 @@ import cn.devcxl.photosync.editor.render.EditorGlRenderer
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.render.SubjectComposite
+import cn.devcxl.photosync.editor.settings.AiTierOverride
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
@@ -77,15 +79,19 @@ class SubjectMaskWorkflowTest {
 
     private lateinit var application: Application
     private lateinit var scope: CoroutineScope
+    private var previousTier: AiTierOverride = AiTierOverride.AUTO
 
     @Before
     fun setUp() {
         application = RuntimeEnvironment.getApplication()
+        previousTier = EditorSettings(application).tierOverride
+        EditorSettings(application).tierOverride = AiTierOverride.STANDARD
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     }
 
     @After
     fun tearDown() {
+        EditorSettings(application).tierOverride = previousTier
         scope.cancel()
     }
 
@@ -238,6 +244,7 @@ class SubjectMaskWorkflowTest {
 
         workflow.generateMask(undo.currentGraph, SubjectBackgroundMode.TRANSPARENT, 0xFFFF0000.toInt())
         val transparentPrompt = requests.single() as EditorModalRequest.AiModelInstall
+        workflow.requestAdjustment(SubjectOps(blur = 99, fgTemp = 77))
         transparentPrompt.onDismiss()
 
         workflow.requestAdjustment(SubjectOps(blur = 40))
@@ -248,7 +255,9 @@ class SubjectMaskWorkflowTest {
         val afterFirst = undo.currentGraph.subject
         assertTrue("slider-triggered download inference must commit", afterFirst.maskRef.isNotBlank())
         assertEquals(SubjectBackgroundMode.ORIGINAL, afterFirst.bgMode)
+        assertEquals(SubjectOps.DEFAULT_BG_COLOR_ARGB, afterFirst.bgColorArgb)
         assertEquals(40, afterFirst.blur)
+        assertEquals(0, afterFirst.fgTemp)
         assertEquals(1, commits.size)
         assertFalse(bar.isVisible)
 
@@ -428,6 +437,277 @@ class SubjectMaskWorkflowTest {
         assertEquals(2, commits.size)
     }
 
+    @Test
+    fun shouldPreserveTargetModeColorAndGrading_throughGatedLocalImport() {
+        val root = temporaryFolder.root
+        val undo = EditorUndoController()
+        val previewSession = previewSession(root)
+        val barHost = RecordingProgressBarHost()
+        val bar = AiInferenceBarController(barHost) {}
+        val requests = mutableListOf<EditorModalRequest>()
+        var installed = false
+        var importRequested = 0
+        val importStarted = CountDownLatch(1)
+        val importGate = CompletableDeferred<Unit>()
+        val manager = object : AiModelDownloadManager(
+            modelsRootDir = File(root, AiModelCatalog.MODELS_DIR_NAME),
+            http = NoopHttpSource,
+            ioDispatcher = Dispatchers.Unconfined
+        ) {
+            override fun isInstalled(spec: AiModelSpec): Boolean = installed
+
+            override suspend fun importLocalAny(
+                candidates: List<AiModelSpec>,
+                input: InputStream,
+                onProgress: (Float) -> Unit
+            ): Result<File> {
+                importStarted.countDown()
+                importGate.await()
+                installed = true
+                return Result.success(File(root, "modnet.onnx"))
+            }
+        }
+        val installer = installer(
+            root = root,
+            bar = bar,
+            requests = requests,
+            manager = manager,
+            onImportRequested = { importRequested++ }
+        )
+        val composites = object : SubjectCompositeRefresher(root, { null }, scope, {}, {}) {
+            override suspend fun load(graph: EditGraph): SubjectComposite? = dummyComposite()
+        }
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = stubRunner(root, bar, composites),
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.generateMask(undo.currentGraph, SubjectBackgroundMode.TRANSPARENT, 0xFF00AAFF.toInt())
+        val prompt = requests.single() as EditorModalRequest.AiModelInstall
+        workflow.requestAdjustment(SubjectOps(blur = 45, fgTemp = 20))
+        prompt.onImport()
+        assertEquals(1, importRequested)
+        prompt.onDismiss()
+
+        workflow.importModel(ByteArrayInputStream(byteArrayOf(1, 2, 3)))
+        assertTrue("SAF import IO should start", importStarted.await(5, TimeUnit.SECONDS))
+        assertTrue("import should not commit before SAF stream completes", commits.isEmpty())
+        importGate.complete(Unit)
+        joinScope()
+
+        val subject = undo.currentGraph.subject
+        assertEquals(SubjectBackgroundMode.TRANSPARENT, subject.bgMode)
+        assertEquals(0xFF00AAFF.toInt(), subject.bgColorArgb)
+        assertEquals(45, subject.blur)
+        assertEquals(20, subject.fgTemp)
+        assertEquals("edits/1/subject_mask_stub_1.png", subject.maskRef)
+        assertEquals(1, commits.size)
+    }
+
+    @Test
+    fun shouldClearPendingState_whenLocalImportCancelledBeforeSafReturns() {
+        val root = temporaryFolder.root
+        val undo = EditorUndoController()
+        val previewSession = previewSession(root)
+        val bar = AiInferenceBarController(RecordingProgressBarHost()) {}
+        val requests = mutableListOf<EditorModalRequest>()
+        var installed = false
+        val manager = object : AiModelDownloadManager(
+            modelsRootDir = File(root, AiModelCatalog.MODELS_DIR_NAME),
+            http = NoopHttpSource,
+            ioDispatcher = Dispatchers.Unconfined
+        ) {
+            override fun isInstalled(spec: AiModelSpec): Boolean = installed
+
+            override suspend fun download(
+                spec: AiModelSpec,
+                onProgress: (Float) -> Unit,
+                forceRedownload: Boolean,
+                cancellation: AiModelDownloadCancellation?
+            ): Result<File> {
+                installed = true
+                return Result.success(File(root, "modnet.onnx"))
+            }
+        }
+        val installer = installer(root, bar, requests, manager)
+        val composites = object : SubjectCompositeRefresher(root, { null }, scope, {}, {}) {
+            override suspend fun load(graph: EditGraph): SubjectComposite? = dummyComposite()
+        }
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = stubRunner(root, bar, composites),
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.generateMask(undo.currentGraph, SubjectBackgroundMode.TRANSPARENT, 0xFF00AAFF.toInt())
+        val prompt = requests.single() as EditorModalRequest.AiModelInstall
+        workflow.requestAdjustment(SubjectOps(blur = 45, fgTemp = 20))
+        prompt.onImport()
+        prompt.onDismiss()
+        workflow.importModelCancelled()
+
+        workflow.requestAdjustment(SubjectOps(blur = 15))
+        val retryPrompt = requests.last() as EditorModalRequest.AiModelInstall
+        retryPrompt.onDownload()
+        joinScope()
+
+        val subject = undo.currentGraph.subject
+        assertEquals(SubjectBackgroundMode.ORIGINAL, subject.bgMode)
+        assertEquals(SubjectOps.DEFAULT_BG_COLOR_ARGB, subject.bgColorArgb)
+        assertEquals(15, subject.blur)
+        assertEquals(0, subject.fgTemp)
+        assertEquals("edits/1/subject_mask_stub_1.png", subject.maskRef)
+    }
+
+    @Test
+    fun shouldClearStaleSliderGrading_whenSliderInferenceFailsThenPresetApplies() {
+        val root = temporaryFolder.root
+        val undo = EditorUndoController()
+        val previewSession = previewSession(root)
+        val bar = AiInferenceBarController(RecordingProgressBarHost()) {}
+        val installer = installer(root, bar, mutableListOf(), installedManager(root, true))
+        val composites = object : SubjectCompositeRefresher(root, { null }, scope, {}, {}) {
+            override suspend fun load(graph: EditGraph): SubjectComposite? = dummyComposite()
+        }
+        val segmenter = ModnetSubjectSegmenter(
+            sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
+            assets = AiAssetStore(root)
+        )
+        val calls = AtomicInteger(0)
+        val runner = object : SubjectInferenceRunner(
+            context = application,
+            photoId = 1L,
+            inferenceBar = bar,
+            sourceProvider = { null },
+            composites = composites,
+            segmenter = segmenter
+        ) {
+            override suspend fun run(modelFile: File): Result? =
+                if (calls.incrementAndGet() == 1) {
+                    null
+                } else {
+                    Result("edits/1/subject_mask_preset.png", null)
+                }
+        }
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = runner,
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.requestAdjustment(SubjectOps(blur = 35, fgTemp = 15))
+        joinScope()
+        assertTrue("failed slider inference must not commit", commits.isEmpty())
+
+        val preset = SubjectOps(
+            blur = 10,
+            fgTemp = 65,
+            fgSat = 40,
+            bgMode = SubjectBackgroundMode.SOLID,
+            bgColorArgb = 0xFF112233.toInt()
+        )
+        undo.resetTo(EditGraph(subject = preset))
+        workflow.ensureMaskForPreset()
+        joinScope()
+
+        val subject = undo.currentGraph.subject
+        assertEquals(10, subject.blur)
+        assertEquals(65, subject.fgTemp)
+        assertEquals(40, subject.fgSat)
+        assertEquals(SubjectBackgroundMode.SOLID, subject.bgMode)
+        assertEquals(0xFF112233.toInt(), subject.bgColorArgb)
+        assertEquals("edits/1/subject_mask_preset.png", subject.maskRef)
+    }
+
+    @Test
+    fun shouldSupersedeOldSliderPendingAndInference_whenStartingIndependentPreset() {
+        val root = temporaryFolder.root
+        val undo = EditorUndoController()
+        val previewSession = previewSession(root)
+        val bar = AiInferenceBarController(RecordingProgressBarHost()) {}
+        val installer = installer(root, bar, mutableListOf(), installedManager(root, true))
+        val composites = object : SubjectCompositeRefresher(root, { null }, scope, {}, {}) {
+            override suspend fun load(graph: EditGraph): SubjectComposite? = dummyComposite()
+        }
+        val segmenter = ModnetSubjectSegmenter(
+            sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
+            assets = AiAssetStore(root)
+        )
+        val calls = AtomicInteger(0)
+        val oldStarted = CountDownLatch(1)
+        val oldGate = CompletableDeferred<Unit>()
+        val runner = object : SubjectInferenceRunner(
+            context = application,
+            photoId = 1L,
+            inferenceBar = bar,
+            sourceProvider = { null },
+            composites = composites,
+            segmenter = segmenter
+        ) {
+            override suspend fun run(modelFile: File): Result? {
+                return if (calls.incrementAndGet() == 1) {
+                    oldStarted.countDown()
+                    oldGate.await()
+                    Result("edits/1/subject_mask_old.png", null)
+                } else {
+                    Result("edits/1/subject_mask_preset.png", null)
+                }
+            }
+        }
+        val commits = mutableListOf<EditGraph>()
+        val workflow = workflow(
+            root = root,
+            undo = undo,
+            previewSession = previewSession,
+            bar = bar,
+            installer = installer,
+            runner = runner,
+            composites = composites,
+            commits = commits
+        )
+
+        workflow.requestAdjustment(SubjectOps(blur = 35, fgTemp = 15))
+        assertTrue("old slider inference should start", oldStarted.await(5, TimeUnit.SECONDS))
+
+        val preset = SubjectOps(
+            blur = 10,
+            fgTemp = 65,
+            bgMode = SubjectBackgroundMode.SOLID,
+            bgColorArgb = 0xFF112233.toInt()
+        )
+        undo.resetTo(EditGraph(subject = preset))
+        workflow.ensureMaskForPreset()
+        oldGate.complete(Unit)
+        joinScope()
+
+        val subject = undo.currentGraph.subject
+        assertEquals(10, subject.blur)
+        assertEquals(65, subject.fgTemp)
+        assertEquals(SubjectBackgroundMode.SOLID, subject.bgMode)
+        assertEquals(0xFF112233.toInt(), subject.bgColorArgb)
+        assertEquals("edits/1/subject_mask_preset.png", subject.maskRef)
+        assertEquals("old slider must not commit over preset", 1, commits.size)
+    }
+
     private fun joinScope() {
         runBlocking {
             withTimeout(5_000) {
@@ -489,13 +769,14 @@ class SubjectMaskWorkflowTest {
         root: File,
         bar: AiInferenceBarController,
         requests: MutableList<EditorModalRequest>,
-        manager: AiModelDownloadManager
+        manager: AiModelDownloadManager,
+        onImportRequested: () -> Unit = {}
     ): SubjectModelInstaller = SubjectModelInstaller(
         context = application,
         filesDir = root,
         scope = scope,
         inferenceBar = bar,
-        onImportRequested = {},
+        onImportRequested = onImportRequested,
         modalRequester = { request ->
             requests += request
             true
@@ -601,8 +882,10 @@ class SubjectMaskWorkflowTest {
         sessions = OrtSessionManager(DeviceMemoryTier.STANDARD),
         assets = AiAssetStore(root)
     ) {
-        override fun segment(image: SubjectImage, modelFile: File): Result<cn.devcxl.photosync.editor.vision.SubjectMask> =
-            Result.success(
+        override suspend fun segment(
+            image: SubjectImage,
+            modelFile: File
+        ): Result<cn.devcxl.photosync.editor.vision.SubjectMask> = Result.success(
                 cn.devcxl.photosync.editor.vision.SubjectMask(
                     4,
                     4,

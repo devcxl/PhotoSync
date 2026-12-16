@@ -43,8 +43,12 @@ import cn.devcxl.photosync.editor.domain.AiAssetStore
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.vision.ModnetInference
 import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
+import cn.devcxl.photosync.editor.vision.OrtSessionFactory
+import cn.devcxl.photosync.editor.vision.OrtSessionHandle
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
+import cn.devcxl.photosync.editor.vision.SubjectImage
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
@@ -310,6 +314,102 @@ class SubjectInferenceRunnerTest {
         assertTrue(host.visibilityThreads.all { it === Looper.getMainLooper().thread })
     }
 
+    @Test
+    fun shouldCancelRunnerWaitingForDirectInference_withoutRunningInferenceOrBlockingNextTask() {
+        val host = ThreadRecordingBarHost()
+        val bar = AiInferenceBarController(host) {}
+        val feedback = ThreadRecordingFeedback()
+        val model = File(temporaryFolder.root, "modnet.onnx").apply { writeBytes(byteArrayOf(1)) }
+        val directStarted = CountDownLatch(1)
+        val directRelease = CountDownLatch(1)
+        val inferenceCalls = AtomicInteger(0)
+        val inference = ModnetInference { _, _ ->
+            val call = inferenceCalls.incrementAndGet()
+            if (call == 1) {
+                directStarted.countDown()
+                directRelease.await(5, TimeUnit.SECONDS)
+            }
+            val size = 512 * 512
+            val value = if (call == 1) 0.25f else 0.75f
+            FloatArray(size) { value }
+        }
+        val segmenter = ModnetSubjectSegmenter(
+            sessions = OrtSessionManager(
+                tier = DeviceMemoryTier.LOW,
+                sessionFactory = OrtSessionFactory { file, _ ->
+                    object : OrtSessionHandle {
+                        override val modelPath: String = file.absolutePath
+                        override fun close() = Unit
+                    }
+                }
+            ),
+            assets = AiAssetStore(temporaryFolder.root),
+            inference = inference
+        )
+        val source = tinySource()
+        val composites = SubjectCompositeRefresher(
+            filesDir = temporaryFolder.root,
+            sourceProvider = { source },
+            scope = scope,
+            onCompositeReady = {},
+            onRepaintRequested = {}
+        )
+        val runner = SubjectInferenceRunner(
+            context = application,
+            photoId = 1L,
+            inferenceBar = bar,
+            sourceProvider = { source },
+            composites = composites,
+            segmenter = segmenter,
+            feedback = feedback
+        )
+        val image = SubjectImage(4, 4, IntArray(16) { 0xFF808080.toInt() })
+        var directResult: Result<SubjectMask>? = null
+        val directThread = Thread {
+            directResult = runBlocking { segmenter.segment(image, model) }
+        }.apply { start() }
+        try {
+            assertTrue("direct inference should hold model gate", directStarted.await(5, TimeUnit.SECONDS))
+
+            var runnerResult: SubjectInferenceRunner.Result? = null
+            var runnerCompleted = false
+            val runnerJob = scope.launch {
+                runnerResult = runner.run(model)
+                runnerCompleted = true
+            }
+            assertTrue("runner should show its bar while waiting", bar.isVisible)
+            Thread.sleep(100)
+            assertEquals(1, inferenceCalls.get())
+
+            runnerJob.cancel()
+            pumpUntil { runnerJob.isCompleted }
+
+            assertTrue(runnerJob.isCancelled)
+            assertFalse("canceled waiting runner must not run inference", runnerCompleted)
+            assertNull(runnerResult)
+            assertEquals("canceled runner must not enter model inference", 1, inferenceCalls.get())
+
+            directRelease.countDown()
+            directThread.join(5_000)
+            assertFalse("direct call should finish", directThread.isAlive)
+            val directMask = directResult ?: error("direct result missing")
+            assertTrue(directMask.isSuccess)
+            assertTrue(directMask.getOrThrow().alpha.all { kotlin.math.abs(it - 0.25f) < 1e-4f })
+
+            var nextResult: SubjectInferenceRunner.Result? = null
+            val nextJob = scope.launch { nextResult = runner.run(model) }
+            pumpUntil { nextJob.isCompleted }
+
+            assertNotNull("next task should complete normally", nextResult)
+            assertEquals("next task should execute one new inference", 2, inferenceCalls.get())
+            assertFalse(bar.isVisible)
+            assertTrue(host.progressThreads.all { it === Looper.getMainLooper().thread })
+        } finally {
+            directRelease.countDown()
+            directThread.join(2_000)
+        }
+    }
+
     private fun runner(
         bar: AiInferenceBarController,
         segmenter: ModnetSubjectSegmenter,
@@ -364,7 +464,10 @@ class SubjectInferenceRunnerTest {
         val started = CountDownLatch(1)
         val gate = CountDownLatch(1)
 
-        override fun segment(image: cn.devcxl.photosync.editor.vision.SubjectImage, modelFile: File): Result<SubjectMask> {
+        override suspend fun segment(
+            image: cn.devcxl.photosync.editor.vision.SubjectImage,
+            modelFile: File
+        ): Result<SubjectMask> {
             started.countDown()
             gate.await(5, TimeUnit.SECONDS)
             return outcome()
@@ -388,7 +491,7 @@ class SubjectInferenceRunnerTest {
         @Volatile
         var lastMask: SubjectMask? = null
 
-        override fun segment(
+        override suspend fun segment(
             image: cn.devcxl.photosync.editor.vision.SubjectImage,
             modelFile: File
         ): Result<SubjectMask> {

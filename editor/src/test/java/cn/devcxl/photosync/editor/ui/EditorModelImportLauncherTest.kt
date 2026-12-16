@@ -89,6 +89,19 @@ class EditorModelImportLauncherTest {
         assertFalse(stream.isClosed)
     }
 
+    @Test
+    fun shouldInvokeCancelledCallback_whenPickerCanceledOrOpenFails() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).create().get()
+        var cancelled = 0
+        val launcher = EditorModelImportLauncher(activity) { null }
+
+        launcher.dispatchSelectedUri(null, { error("must not run") }, { cancelled++ })
+        launcher.dispatchSelectedUri(uri, null, { cancelled++ })
+        launcher.dispatchSelectedUri(uri, { error("must not run") }, { cancelled++ })
+
+        assertEquals(3, cancelled)
+    }
+
     private class TrackingInputStream : InputStream() {
         private val closeCounter = AtomicInteger(0)
 

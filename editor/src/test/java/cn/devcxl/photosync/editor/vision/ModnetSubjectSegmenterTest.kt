@@ -10,6 +10,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+import kotlinx.coroutines.runBlocking
+
 import cn.devcxl.photosync.editor.domain.AiAssetStore
 
 /**
@@ -36,7 +38,7 @@ class ModnetSubjectSegmenterTest {
         val segmenter = segmenter(captured)
         val image = twoByTwoImage()
 
-        val result = segmenter.segment(image, modelFile)
+        val result = runBlocking { segmenter.segment(image, modelFile) }
 
         assertTrue(result.isSuccess)
         val input = captured.lastInput
@@ -57,7 +59,7 @@ class ModnetSubjectSegmenterTest {
         val segmenter = segmenter(CapturingInference(overshoot = true))
         val image = twoByTwoImage()
 
-        val mask = segmenter.segment(image, modelFile).getOrThrow()
+        val mask = runBlocking { segmenter.segment(image, modelFile).getOrThrow() }
 
         assertEquals(512, mask.width)
         assertEquals(512, mask.height)
@@ -67,7 +69,7 @@ class ModnetSubjectSegmenterTest {
     @Test
     fun shouldReuseTheContentAddressedMask_whenReopeningTheStore() {
         val segmenter = segmenter(CapturingInference(gradient = true))
-        val mask = segmenter.segment(twoByTwoImage(), modelFile).getOrThrow()
+        val mask = runBlocking { segmenter.segment(twoByTwoImage(), modelFile).getOrThrow() }
 
         val reference = segmenter.saveMask(42L, mask)
         assertNotNull(reference)
@@ -87,8 +89,10 @@ class ModnetSubjectSegmenterTest {
 
     @Test
     fun shouldReturnFailure_whenTheModelFileIsMissing() {
-        val result = segmenter(CapturingInference())
-            .segment(twoByTwoImage(), File(tempDir, "missing.onnx"))
+        val result = runBlocking {
+            segmenter(CapturingInference())
+                .segment(twoByTwoImage(), File(tempDir, "missing.onnx"))
+        }
 
         assertTrue(result.isFailure)
     }

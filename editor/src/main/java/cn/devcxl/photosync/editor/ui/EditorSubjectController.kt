@@ -178,6 +178,9 @@ internal class EditorSubjectController(
     /** Persists a user-selected `.onnx` file and continues the pending mask generation. */
     fun importModel(input: InputStream) = workflow.importModel(input)
 
+    /** Clears pending subject target state when the SAF picker is cancelled or cannot open. */
+    fun importModelCancelled() = workflow.importModelCancelled()
+
     /**
      * Re-reads the subject composite after the pixels under it changed, for example a completed
      * erase. An absent mask or mode is simply a no-op.

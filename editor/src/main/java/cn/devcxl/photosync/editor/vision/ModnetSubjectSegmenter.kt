@@ -7,8 +7,15 @@ import java.util.concurrent.ConcurrentHashMap
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import timber.log.Timber
+
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 import cn.devcxl.photosync.editor.domain.AiAssetKind
 import cn.devcxl.photosync.editor.domain.AiAssetRef
@@ -81,8 +88,10 @@ internal class OnnxModnetInference : ModnetInference {
  *    grayscale PNG in [AiAssetStore]. The `subject.maskRef` in the edit graph points at that file,
  *    which makes reopening the editor reuse the cached mask without another inference.
  *
- * Each segment call uses a fresh input array and serializes execution per canonical model path, so
- * concurrent/stale callers can never overwrite each other's input or mask buffers.
+ * Each segment call uses a fresh input array and serializes execution per canonical model path
+ * through one cancellable coroutine Mutex shared by direct and runner callers, so concurrent/stale
+ * callers can never overwrite each other's input or mask buffers and a cancelled waiter exits without
+ * running inference or blocking later tasks.
  */
 open class ModnetSubjectSegmenter(
     private val sessions: OrtSessionManager,
@@ -90,21 +99,35 @@ open class ModnetSubjectSegmenter(
     private val inference: ModnetInference = OnnxModnetInference()
 ) : SubjectSegmenter {
 
-    /**
-     * Suspendable lock used by asynchronous runners to wait for a blocking stale inference to exit
-     * without blocking the caller's dispatcher thread.
-     */
-    internal fun inferenceMutexFor(modelFile: File): Mutex =
+    private fun inferenceMutexFor(modelFile: File): Mutex =
         inferenceMutexes.computeIfAbsent(modelLockKey(modelFile)) { Mutex() }
+
+    /**
+     * Serializes [block] with every other direct or runner call for [modelFile] through the shared
+     * cancellable [Mutex]. Nested calls from the runner's lock holder reuse the already-held gate
+     * instead of deadlocking on the non-reentrant mutex.
+     */
+    internal suspend fun <T> withModelInference(
+        modelFile: File,
+        block: suspend () -> T
+    ): T {
+        val key = modelLockKey(modelFile)
+        if (currentCoroutineContext()[HeldInferenceLock]?.modelKey == key) return block()
+        return inferenceMutexFor(modelFile).withLock {
+            currentCoroutineContext().ensureActive()
+            withContext(HeldInferenceLock(key)) { block() }
+        }
+    }
 
     /** True when [modelFile] exists and looks like the pinned artifact; no inference is attempted. */
     fun isModelAvailable(modelFile: File): Boolean = modelFile.isFile && modelFile.length() > 0L
 
-    open override fun segment(image: SubjectImage, modelFile: File): Result<SubjectMask> {
+    open override suspend fun segment(image: SubjectImage, modelFile: File): Result<SubjectMask> {
         if (!isModelAvailable(modelFile)) {
             return Result.failure(IllegalStateException("MODNet model file is missing"))
         }
-        return synchronized(segmentLockFor(modelFile)) {
+        return withModelInference(modelFile) {
+            currentCoroutineContext().ensureActive()
             val input = preprocess(image)
             try {
                 sessions.withSession(modelFile) { session ->
@@ -126,9 +149,6 @@ open class ModnetSubjectSegmenter(
             }
         }
     }
-
-    private fun segmentLockFor(modelFile: File): Any =
-        segmentLocks.computeIfAbsent(modelLockKey(modelFile)) { Any() }
 
     private fun modelLockKey(modelFile: File): String = try {
         modelFile.canonicalPath
@@ -211,9 +231,14 @@ open class ModnetSubjectSegmenter(
     private fun digestFromMaskRef(maskRef: String): String? =
         SubjectMaskCodec.digestFromRef(maskRef)
 
+    private class HeldInferenceLock(val modelKey: String) :
+        AbstractCoroutineContextElement(HeldInferenceLock) {
+
+        companion object Key : CoroutineContext.Key<HeldInferenceLock>
+    }
+
     private companion object {
         val inferenceMutexes = ConcurrentHashMap<String, Mutex>()
-        val segmentLocks = ConcurrentHashMap<String, Any>()
         const val MEAN = 0.5f
         const val STANDARD_DEVIATION = 0.5f
     }

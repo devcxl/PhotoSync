@@ -112,7 +112,8 @@ internal class SubjectModelInstaller(
     fun showPrompt(
         onDownload: () -> Unit,
         onDismiss: () -> Unit = {},
-        trigger: View? = null
+        trigger: View? = null,
+        onImportSelected: () -> Unit = {}
     ): Boolean {
         val state = AiModelInstallUi.idle(
             spec = spec,
@@ -120,14 +121,23 @@ internal class SubjectModelInstaller(
             partialBytes = downloads.partFile(spec).takeIf { it.isFile }?.length() ?: 0L,
             lastProbe = downloads.lastProbeResult(spec)
         )
+        var importSelected = false
+        val importAction = {
+            importSelected = true
+            onImportSelected()
+            onImportRequested()
+        }
+        val dismissAction = {
+            if (!importSelected) onDismiss()
+        }
         val requester = modalRequester
         if (requester != null) {
             val shown = requester.request(
                 EditorModalRequest.AiModelInstall(
                     spec = spec,
                     onDownload = onDownload,
-                    onImport = onImportRequested,
-                    onDismiss = onDismiss,
+                    onImport = importAction,
+                    onDismiss = dismissAction,
                     state = state,
                     trigger = trigger ?: modalTrigger()
                 )
@@ -139,8 +149,8 @@ internal class SubjectModelInstaller(
             context = context,
             spec = spec,
             onDownload = onDownload,
-            onImport = onImportRequested,
-            onDismiss = onDismiss,
+            onImport = importAction,
+            onDismiss = dismissAction,
             state = state
         )
         return true

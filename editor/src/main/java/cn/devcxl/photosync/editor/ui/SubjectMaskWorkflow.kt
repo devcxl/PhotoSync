@@ -6,6 +6,7 @@ import java.io.InputStream
 import android.content.Context
 import android.view.View
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -58,6 +59,9 @@ internal class SubjectMaskWorkflow(
     /** True while a mask prompt/download/inference/load is already covering pending dial values. */
     private var awaitingMask = false
 
+    /** Flow generation whose prompt most recently selected local SAF import. */
+    private var pendingImportGeneration: Long? = null
+
     /** Actual control that started the current subject flow, when one was available. */
     private var promptAnchor: View? = null
 
@@ -89,8 +93,11 @@ internal class SubjectMaskWorkflow(
      */
     fun ensureMaskForPreset() {
         val graph = undoController.currentGraph
+        // A preset is an independent operation: discard any stale slider pending values/flow so the
+        // preset parameters can never be overwritten by an old pending grading snapshot.
+        val generation = invalidateRunningWork()
+        resetPendingState()
         if (!PresetSubjectGate.needsMask(graph)) return
-        if (job?.isActive == true || awaitingMask) return
         if (EditorSettings(context).resolveMemoryTier(context) != DeviceMemoryTier.STANDARD) {
             Timber.i("Subject preset mask skipped: the device is in the low-memory tier")
             return
@@ -99,7 +106,6 @@ internal class SubjectMaskWorkflow(
             Timber.i("Subject preset mask skipped: the MODNet model is not installed")
             return
         }
-        val generation = invalidateRunningWork()
         pendingMode = graph.subject.bgMode
         pendingColor = graph.subject.bgColorArgb
         awaitingMask = true
@@ -209,6 +215,7 @@ internal class SubjectMaskWorkflow(
         val graph = undoController.currentGraph
         val mode = pendingMode ?: graph.subject.bgMode
         val color = pendingColor
+        pendingImportGeneration = null
         val generation = invalidateRunningWork()
         pendingMode = mode
         pendingColor = color
@@ -222,11 +229,20 @@ internal class SubjectMaskWorkflow(
             },
             onFailed = {
                 if (isCurrentFlow(generation)) {
+                    clearPendingIfCurrent(generation)
                     installer.showUnavailable()
                     promptModelInstall(generation, graph, mode, color)
                 }
             }
         )
+    }
+
+    /** Clears pending target state when the SAF picker returns without a stream. */
+    fun importModelCancelled() {
+        val selected = pendingImportGeneration
+        pendingImportGeneration = null
+        if (selected == null || selected != flowGeneration) return
+        clearPendingIfCurrent(selected)
     }
 
     /** Loads the existing mask of [graph] and applies [mode] / [color]. */
@@ -328,7 +344,10 @@ internal class SubjectMaskWorkflow(
                 }
             },
             onDismiss = { clearPendingAfterPrompt(generation) },
-            trigger = anchor ?: promptAnchor
+            trigger = anchor ?: promptAnchor,
+            onImportSelected = {
+                if (isCurrentFlow(generation)) pendingImportGeneration = generation
+            }
         )
         if (!shown) clearPendingIfCurrent(generation)
     }
@@ -372,7 +391,10 @@ internal class SubjectMaskWorkflow(
                 }
             },
             onDismiss = { clearPendingAfterPrompt(generation) },
-            trigger = promptAnchor
+            trigger = promptAnchor,
+            onImportSelected = {
+                if (isCurrentFlow(generation)) pendingImportGeneration = generation
+            }
         )
         if (!shown) clearPendingIfCurrent(generation)
     }
@@ -390,6 +412,7 @@ internal class SubjectMaskWorkflow(
         pendingMode = null
         pendingColor = undoController.currentGraph.subject.bgColorArgb
         pendingGrading = null
+        pendingImportGeneration = null
     }
 
     private suspend fun generateWithModel(
@@ -401,14 +424,23 @@ internal class SubjectMaskWorkflow(
         handoffBarToken: Long? = null
     ) {
         if (!isCurrentFlow(generation)) return
-        val result = if (handoffBarToken != null) {
-            withContext(SubjectInferenceHandoff(handoffBarToken)) {
+        val result = try {
+            if (handoffBarToken != null) {
+                withContext(SubjectInferenceHandoff(handoffBarToken)) {
+                    inference.run(modelFile)
+                }
+            } else {
                 inference.run(modelFile)
             }
-        } else {
-            inference.run(modelFile)
-        } ?: run {
-            if (isCurrentFlow(generation)) awaitingMask = false
+        } catch (cancelled: CancellationException) {
+            if (isCurrentFlow(generation)) clearPendingIfCurrent(generation)
+            throw cancelled
+        } catch (error: Throwable) {
+            if (isCurrentFlow(generation)) clearPendingIfCurrent(generation)
+            throw error
+        }
+        if (result == null) {
+            if (isCurrentFlow(generation)) clearPendingIfCurrent(generation)
             return
         }
         // A canceled install/inference coroutine must not commit its late result over a newer run.
@@ -441,11 +473,20 @@ internal class SubjectMaskWorkflow(
         pendingColor = undoController.currentGraph.subject.bgColorArgb
         pendingGrading = null
         awaitingMask = false
+        pendingImportGeneration = null
     }
 
     private fun startWork(generation: Long, block: suspend (Long) -> Unit) {
         val launched = scope.launch(start = CoroutineStart.LAZY) {
-            block(generation)
+            try {
+                block(generation)
+            } catch (cancelled: CancellationException) {
+                if (isCurrentFlow(generation)) clearPendingIfCurrent(generation)
+                throw cancelled
+            } catch (error: Throwable) {
+                if (isCurrentFlow(generation)) clearPendingIfCurrent(generation)
+                throw error
+            }
         }
         job = launched
         launched.invokeOnCompletion {
@@ -468,6 +509,7 @@ internal class SubjectMaskWorkflow(
         pendingGrading = null
         awaitingMask = false
         promptAnchor = null
+        pendingImportGeneration = null
     }
 
     private fun isCurrentFlow(generation: Long): Boolean = generation == flowGeneration

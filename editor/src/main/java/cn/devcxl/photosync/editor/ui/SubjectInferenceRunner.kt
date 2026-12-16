@@ -10,7 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -87,7 +86,7 @@ internal open class SubjectInferenceRunner(
         try {
             updateProgress(token, PROGRESS_INFERENCE_START)
             val segmented = withContext(Dispatchers.Default) {
-                segmenter.inferenceMutexFor(modelFile).withLock {
+                segmenter.withModelInference(modelFile) {
                     currentCoroutineContext().ensureActive()
                     segmenter.segment(image, modelFile)
                 }
