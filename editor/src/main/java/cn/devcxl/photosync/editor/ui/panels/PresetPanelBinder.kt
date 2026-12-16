@@ -73,6 +73,7 @@ internal class PresetPanelBinder(
         get() = EditorHostRegistry.editStore
 
     private var cachedPresets: List<UserPresetRecord> = emptyList()
+    private var pendingActionState: PresetActionState? = null
 
     private val panel = PresetPanelView(
         context = context,
@@ -108,9 +109,32 @@ internal class PresetPanelBinder(
     /** Captures the open inline action row and delete confirmation for session memory. */
     fun captureSubSelection(): PresetActionState = panel.actionState()
 
-    /** Restores the inline action row and delete confirmation from session memory. */
+    /**
+     * Restores the inline action row and delete confirmation from session memory.
+     *
+     * After process recreation the preset library flow may not have emitted yet, so a pending
+     * action state waits for the first library snapshot instead of being dropped during restore.
+     */
     fun restoreSubSelection(state: PresetActionState) {
+        if (state.actionPresetId != null &&
+            cachedPresets.none { it.id == state.actionPresetId }
+        ) {
+            pendingActionState = state
+            return
+        }
+        pendingActionState = null
         panel.restoreActionState(state)
+    }
+
+    private fun applyPendingActionState() {
+        val pending = pendingActionState ?: return
+        pendingActionState = null
+        val restored = if (cachedPresets.any { it.id == pending.actionPresetId }) {
+            pending
+        } else {
+            PresetActionState(actionPresetId = null, confirmDeletePresetId = null)
+        }
+        panel.restoreActionState(restored)
     }
 
     private fun observePresetLibrary() {
@@ -126,6 +150,7 @@ internal class PresetPanelBinder(
                         cachedPresets = presets
                         panel.render(presets, currentStore.getLiveTetherPresetId())
                         refresh(undoController.currentGraph)
+                        applyPendingActionState()
                         onControlsChanged()
                     }
                 }

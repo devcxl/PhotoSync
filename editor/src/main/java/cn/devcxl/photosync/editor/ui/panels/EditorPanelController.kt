@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -129,6 +130,13 @@ internal class EditorPanelController(
          * show its modification dot.
          */
         fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) = Unit
+
+        /**
+         * Restores a cloud request mode read back from saved state without treating it as a tap.
+         *
+         * Hosts forward this to the cloud controller so its next render keeps the restored mode.
+         */
+        fun onCloudModeRestored(mode: CloudEditMode) = Unit
     }
 
     /** Hook invoked after drawer content changes so the workspace can re-apply the edit lock. */
@@ -362,6 +370,82 @@ internal class EditorPanelController(
         onControlsRefreshed?.invoke()
     }
 
+    /**
+     * Captures the active panel sub-selection and returns a copy of every remembered snapshot.
+     *
+     * Called when the activity saves instance state; the returned map only contains inline panel
+     * selections and never the cloud prompt draft or any modal input.
+     */
+    fun snapshotSubSelections(): Map<EditorPanelKey, EditorPanelSubSelection> {
+        if (currentTool != EditorTool.NONE &&
+            EditorToolCatalog.specFor(currentTool)?.group == currentGroup
+        ) {
+            captureSubSelection()
+        }
+        return subSelections.snapshot()
+    }
+
+    /**
+     * Replaces the remembered sub-selections with [restored] snapshots from saved state.
+     *
+     * Keys that do not map to a real tool are dropped; individual invalid sub-selection values are
+     * tolerated by the strict restore path below.
+     */
+    fun importSubSelections(restored: Map<EditorPanelKey, EditorPanelSubSelection>) {
+        val valid = restored.filterKeys { key ->
+            key.tool != EditorTool.NONE && EditorToolCatalog.specFor(key.tool)?.group == key.group
+        }
+        subSelections.replaceAll(valid)
+    }
+
+    /**
+     * Restores a category/tool selection after process recreation without capturing widget
+     * defaults over the restored snapshots.
+     *
+     * When [tool] is not part of [group] or is currently unavailable (for example the cloud chip
+     * with the feature switched off), the group's first available tool is selected instead.
+     *
+     * @return True when the exact saved tool could be selected.
+     */
+    fun restoreSelection(group: EditorGroup, tool: EditorTool): Boolean {
+        val tools = availableTools(group)
+        if (tools.isEmpty()) {
+            currentGroup = group
+            enterUnavailableGroup(group)
+            return false
+        }
+        val resolved = tools.firstOrNull { it.tool == tool }?.tool ?: tools.first().tool
+        currentGroup = group
+        chipRow.build(tools)
+        applyToolSelection(resolved, applyInstantAction = false, restoreState = true)
+        return resolved == tool
+    }
+
+    /**
+     * Restores only the category/tool shell before the persisted graph has loaded.
+     *
+     * Chip row, labels and tier-1 control visibility follow the restored selection, but restored
+     * sub-selections are not applied, the graph-dependent panels are not refreshed, and the host
+     * is not notified until [restoreSelection] runs from the graph-loaded callback.
+     *
+     * @return True when the exact saved tool shell could be selected.
+     */
+    fun restoreSelectionShell(group: EditorGroup, tool: EditorTool): Boolean {
+        val tools = availableTools(group)
+        if (tools.isEmpty()) return false
+        val resolved = tools.firstOrNull { it.tool == tool }?.tool ?: tools.first().tool
+        currentGroup = group
+        chipRow.build(tools)
+        applyToolSelection(
+            tool = resolved,
+            applyInstantAction = false,
+            restoreState = false,
+            refresh = false,
+            notifyHost = false
+        )
+        return resolved == tool
+    }
+
     /** Selects a category and, when it has tools, its first sub-tool. */
     fun selectGroup(group: EditorGroup) {
         captureSubSelection()
@@ -390,7 +474,9 @@ internal class EditorPanelController(
     private fun applyToolSelection(
         tool: EditorTool,
         applyInstantAction: Boolean,
-        restoreState: Boolean
+        restoreState: Boolean,
+        refresh: Boolean = true,
+        notifyHost: Boolean = true
     ) {
         val spec = EditorToolCatalog.specFor(tool) ?: return
         if (spec.group != currentGroup) {
@@ -407,8 +493,8 @@ internal class EditorPanelController(
             commit(spec.parameterKey) { action(it) }
         }
         if (restoreState) restoreSubSelection(tool)
-        refresh()
-        host.onEditorToolChanged(tool)
+        if (refresh) refresh()
+        if (notifyHost) host.onEditorToolChanged(tool)
     }
 
     private fun captureSubSelection() {
@@ -479,6 +565,12 @@ internal class EditorPanelController(
         }
         val restoredSkySignature = if (restoredSkyConfirm != null) state.skySelection else null
         skyPanels.restoreDeleteConfirmation(restoredSkyConfirm, restoredSkySignature)
+        state.cloudMode?.let { name ->
+            runCatching { CloudEditMode.valueOf(name) }.getOrNull()?.let { mode ->
+                binding.cloudPanelView.restoreModeSelection(mode)
+                host.onCloudModeRestored(mode)
+            }
+        }
     }
 
     private fun notifyModifiedStates(graph: EditGraph) {

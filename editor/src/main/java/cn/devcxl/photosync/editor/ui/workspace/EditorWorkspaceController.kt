@@ -29,6 +29,8 @@ import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
+import cn.devcxl.photosync.editor.ui.panels.EditorPanelKey
+import cn.devcxl.photosync.editor.ui.panels.EditorPanelSubSelection
 import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
 import cn.devcxl.photosync.editor.ui.widgets.CurveCanvasView
 import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
@@ -144,7 +146,7 @@ class EditorWorkspaceController(
     }
 
     private val categoryModifiedStates = mutableMapOf<EditorGroup, Boolean>()
-    private val scrollPositions = mutableMapOf<Pair<EditorGroup, EditorTool>, Int>()
+    private val scrollPositions = mutableMapOf<EditorPanelKey, Int>()
     private var pendingScrollY: Int? = null
 
     private var windowWidthDp = 0f
@@ -163,6 +165,7 @@ class EditorWorkspaceController(
     private var lastNonEmptyCanvasRect: CanvasRect? = null
     private var pendingLayoutWhileModal = false
     private var released = false
+    private var deferredScrollRestore = false
     private var pendingFocusAnchor: View? = null
     private val lockedTopBarViews = mutableMapOf<View, Pair<Boolean, Float>>()
     private val lockedControls = mutableMapOf<View, Boolean>()
@@ -350,6 +353,9 @@ class EditorWorkspaceController(
     fun release() {
         if (released) return
         released = true
+        pendingScrollY = null
+        deferredScrollRestore = false
+        pendingLayoutWhileModal = false
         binding.root.removeCallbacks(focusRestoreRunnable)
         pendingFocusAnchor = null
         modalArbiter.release()
@@ -477,7 +483,114 @@ class EditorWorkspaceController(
      * Returns the remembered drawer scroll offset for [group] and [tool], if visited.
      */
     fun rememberedScrollY(group: EditorGroup, tool: EditorTool): Int? =
-        scrollPositions[group to tool]
+        scrollPositions[EditorPanelKey(group, tool)]
+
+    /**
+     * Captures the lightweight navigation state saved across process recreation.
+     *
+     * Only the selected category/tool, drawer expansion, per-tool scroll offsets and the supplied
+     * panel sub-selections are included. Export, save, compare, feedback, gestures, modals, drafts,
+     * the edit graph and undo history are intentionally absent.
+     *
+     * @param photoId Photo the editor session belongs to, or `null` when unknown.
+     * @param panelSubSelections Per-tool inline panel selections captured by the panel controller.
+     */
+    internal fun snapshotNavigationState(
+        photoId: Long? = null,
+        panelSubSelections: Map<EditorPanelKey, EditorPanelSubSelection> = emptyMap()
+    ): EditorSavedNavigationState {
+        if (bound && isDrawerExpanded && !deferredScrollRestore) rememberCurrentScroll()
+        return EditorSavedNavigationState(
+            photoId = photoId,
+            group = selectedGroup,
+            tool = selectedTool,
+            drawerExpanded = isDrawerExpanded,
+            scrollPositions = scrollPositions.toMap(),
+            panelSubSelections = panelSubSelections
+        )
+    }
+
+    /**
+     * Restores navigation state after process recreation.
+     *
+     * Invalid or mismatched category/tool state is rejected without changing the current defaults.
+     * On success the host/panel selection is aligned first, the restored drawer geometry is applied
+     * once, and the saved per-tool scroll target is queued until the drawer content has been laid
+     * out. Transient UI states (export lock, compare, feedback, modal) are never restored.
+     *
+     * @param state Saved navigation snapshot.
+     * @return True when the state was valid and applied.
+     */
+    internal fun restoreNavigationState(state: EditorSavedNavigationState): Boolean {
+        if (released || isModalActive) return false
+        if (!applyRestoredSelection(state)) return false
+        host.onNavigationStateRestored(state.group, state.tool)
+        host.onDrawerExpandedChanged(isDrawerExpanded)
+        if (isDrawerExpanded) {
+            pendingScrollY = (scrollPositions[currentKey()] ?: 0).coerceAtLeast(0)
+        }
+        recomputeLayout()
+        if (isDrawerExpanded) restoreScrollForCurrentSelection()
+        return true
+    }
+
+    /**
+     * Restores only the navigation shell before the persisted EditGraph has loaded.
+     *
+     * Rail selection, selected category/tool, drawer expansion and remembered scroll offsets are
+     * applied immediately, but the saved scroll target is not queued until the graph-dependent
+     * panel sub-selections have been restored by the caller via
+     * [resumeRestoredNavigationScroll]. This prevents an early layout from consuming or clamping
+     * the marker against unloaded panel content.
+     *
+     * @param state Saved navigation snapshot.
+     * @return True when the state was valid and applied.
+     */
+    internal fun restoreNavigationShell(state: EditorSavedNavigationState): Boolean {
+        if (released || isModalActive) return false
+        if (!applyRestoredSelection(state)) return false
+        // Keep the restored scroll offsets authoritative until the graph-dependent panel restore
+        // has completed and the pending scroll has actually been applied to the drawer view.
+        deferredScrollRestore = true
+        recomputeLayout()
+        host.onDrawerExpandedChanged(isDrawerExpanded)
+        return true
+    }
+
+    /**
+     * Queues the remembered scroll target for the restored selection once panel sub-selections
+     * have been aligned with the loaded graph.
+     *
+     * @return True when the drawer is expanded and a scroll restore is pending.
+     */
+    internal fun resumeRestoredNavigationScroll(): Boolean {
+        if (released) return false
+        if (!isDrawerExpanded) {
+            deferredScrollRestore = false
+            return false
+        }
+        restoreScrollForCurrentSelection()
+        return true
+    }
+
+    private fun applyRestoredSelection(state: EditorSavedNavigationState): Boolean {
+        val spec = EditorToolCatalog.specFor(state.tool) ?: return false
+        if (spec.group != state.group || state.tool == EditorTool.NONE) return false
+        val restoredScrolls = state.scrollPositions.filter { (key, offset) ->
+            offset >= 0 &&
+                key.tool != EditorTool.NONE &&
+                EditorToolCatalog.specFor(key.tool)?.group == key.group
+        }
+        selectedGroup = state.group
+        selectedTool = state.tool
+        isDrawerExpanded = state.drawerExpanded
+        scrollPositions.clear()
+        scrollPositions.putAll(restoredScrolls)
+        pendingScrollY = null
+        deferredScrollRestore = false
+        updateRailSelection()
+        return true
+    }
 
     /** Target of a pending scroll restore that has not yet been applied after layout. */
     internal val pendingScrollTarget: Int?
@@ -691,12 +804,15 @@ class EditorWorkspaceController(
         binding.drawerContent.addOnLayoutChangeListener(applyPending)
     }
 
+    private fun currentKey(): EditorPanelKey = EditorPanelKey(selectedGroup, selectedTool)
+
     private fun rememberCurrentScroll() {
-        scrollPositions[selectedGroup to selectedTool] = binding.drawerScroll.scrollY
+        if (deferredScrollRestore) return
+        scrollPositions[currentKey()] = binding.drawerScroll.scrollY
     }
 
     private fun restoreScrollForCurrentSelection() {
-        pendingScrollY = (scrollPositions[selectedGroup to selectedTool] ?: 0).coerceAtLeast(0)
+        pendingScrollY = (scrollPositions[currentKey()] ?: 0).coerceAtLeast(0)
         binding.drawerContent.requestLayout()
     }
 
@@ -709,6 +825,7 @@ class EditorWorkspaceController(
         val maxScroll = (content.height - scroll.height).coerceAtLeast(0)
         scroll.scrollTo(0, pending.coerceIn(0, maxScroll))
         pendingScrollY = null
+        deferredScrollRestore = false
     }
 
     private fun updateRailSelection() {
@@ -780,10 +897,11 @@ class EditorWorkspaceController(
             drawerExpanded = isDrawerExpanded
         )
         if (computed == currentLayout) return
-        val preserveScroll = currentLayout != null && isDrawerExpanded && pendingScrollY == null
+        val preserveScroll = currentLayout != null && isDrawerExpanded &&
+            pendingScrollY == null && !deferredScrollRestore
         if (preserveScroll) {
             val actual = binding.drawerScroll.scrollY.coerceAtLeast(0)
-            scrollPositions[selectedGroup to selectedTool] = actual
+            scrollPositions[currentKey()] = actual
             pendingScrollY = actual
         }
         val previousCanvasRect = canvasRectPx

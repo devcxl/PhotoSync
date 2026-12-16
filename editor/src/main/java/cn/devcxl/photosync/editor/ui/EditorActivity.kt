@@ -23,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.EditorLaunchArgs
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -53,6 +54,9 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.panels.EditorPreviewGeometry
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
+import cn.devcxl.photosync.editor.ui.workspace.EditorPendingNavigationRestore
+import cn.devcxl.photosync.editor.ui.workspace.EditorSavedNavigationState
+import cn.devcxl.photosync.editor.ui.workspace.EditorStateStore
 import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
 import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
@@ -95,6 +99,9 @@ class EditorActivity : AppCompatActivity(),
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lutStore by lazy { CubeLutStore(filesDir) }
     private val editLock = EditorEditLock()
+    private var pendingNavigationRestore: EditorPendingNavigationRestore? = null
+    private var pendingNavigationBundle: Bundle? = null
+    private var pendingRestoredNavigationState: EditorSavedNavigationState? = null
 
     private var photoId: Long = 0L
     private var sourcePath: String = ""
@@ -178,8 +185,69 @@ class EditorActivity : AppCompatActivity(),
         ).also { it.bind() }
         initActionHosts()
         panel.onControlsRefreshed = { workspaceController.refreshEditLockViews() }
-        panel.selectGroup(EditorGroup.TONE)
+        restoreNavigationOrSelectDefault(savedInstanceState)
         loadInitialPhotoAndEditState()
+    }
+
+    /**
+     * Restores the saved navigation shell after process recreation, or selects the default
+     * tone/exposure workspace on a fresh launch or invalid/old state.
+     *
+     * Graph-dependent panel sub-selections (sky delete confirmation, RAW ISO expansion, etc.) stay
+     * pending until [loadInitialPhotoAndEditState] adopts the persisted EditGraph and calls
+     * [completePendingNavigationRestore]. The saved-state keys and pending marker are consumed
+     * only after that graph-loaded alignment; edit graph edits, undo history, gestures, compare,
+     * feedback, modals and drafts stay out of saved state.
+     */
+    private fun restoreNavigationOrSelectDefault(savedInstanceState: Bundle?) {
+        val restored = EditorStateStore.restore(savedInstanceState, photoId)
+        if (restored != null) {
+            val pending = EditorPendingNavigationRestore(workspaceController, panel)
+            if (pending.restoreShell(restored)) {
+                pendingNavigationRestore = pending
+                pendingNavigationBundle = savedInstanceState
+                pendingRestoredNavigationState = restored
+                return
+            }
+        }
+        if (savedInstanceState != null) EditorStateStore.clear(savedInstanceState)
+        panel.selectGroup(EditorGroup.TONE)
+    }
+
+    /**
+     * Aligns the restored panel selection with the loaded EditGraph once, then clears the restore
+     * marker and saved-state keys so they cannot be applied a second time.
+     */
+    private fun completePendingNavigationRestore() {
+        val pending = pendingNavigationRestore
+        pendingNavigationRestore = null
+        pendingRestoredNavigationState = null
+        if (pending != null) pending.onGraphLoaded()
+        pendingNavigationBundle?.let(EditorStateStore::clear)
+        pendingNavigationBundle = null
+    }
+
+    private fun abandonPendingNavigationRestore() {
+        pendingNavigationRestore?.cancel()
+        pendingNavigationRestore = null
+        pendingRestoredNavigationState = null
+        pendingNavigationBundle?.let(EditorStateStore::clear)
+        pendingNavigationBundle = null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // The editor restores only its whitelisted navigation snapshot; arbitrary view hierarchy
+        // state (for example cloud prompt drafts or scroll/dial view state) must not survive.
+        outState.remove(VIEW_HIERARCHY_STATE_KEY)
+        if (!::workspaceController.isInitialized || !::panel.isInitialized) return
+        // If the activity is saved again before the graph-loaded callback consumes the pending
+        // restore, keep its panel sub-selections instead of snapshotting the not-yet-imported
+        // default panel store.
+        val subSelections = pendingRestoredNavigationState?.panelSubSelections
+            ?: panel.snapshotSubSelections()
+        val state = workspaceController.snapshotNavigationState(photoId, subSelections)
+        EditorStateStore.save(outState, state)
     }
 
     private fun initCoordinators() {
@@ -404,6 +472,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        abandonPendingNavigationRestore()
         if (::workspaceController.isInitialized) workspaceController.release()
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
@@ -574,6 +643,10 @@ class EditorActivity : AppCompatActivity(),
         }
     }
 
+    override fun onCloudModeRestored(mode: CloudEditMode) {
+        if (::aiTools.isInitialized) aiTools.restoreCloudMode(mode)
+    }
+
     override fun onPreviewDragStarted() = gestureHost.onDragStarted()
     override fun onPreviewDragFinished() = gestureHost.onDragFinished()
     override fun onLiquifyMeshChanged() = gestureHost.onLiquifyMeshChanged()
@@ -646,6 +719,7 @@ class EditorActivity : AppCompatActivity(),
         lifecycleScope.launch {
             val loaded = sessionLoader.load(sourcePath, isRaw, preferLinearSource)
             if (!loaded.hasSource) {
+                abandonPendingNavigationRestore()
                 statusSlot.show(R.string.editor_source_missing)
                 finish()
                 return@launch
@@ -658,6 +732,7 @@ class EditorActivity : AppCompatActivity(),
             aiTools.restoreSubject(loaded.graph)
             aiTools.restoreSky(loaded.graph)
             rawDenoiseCoordinator.onSourceLoaded(loaded.graph)
+            completePendingNavigationRestore()
         }
     }
 
@@ -705,6 +780,10 @@ class EditorActivity : AppCompatActivity(),
             if (tool != EditorTool.NONE && panel.currentTool != tool) panel.selectTool(tool)
         }
 
+        override fun onNavigationStateRestored(group: EditorGroup, tool: EditorTool) {
+            panel.restoreSelection(group, tool)
+        }
+
         override fun onToolSelected(tool: EditorTool) = panel.selectTool(tool)
 
         override fun onDrawerExpandedChanged(expanded: Boolean) {
@@ -749,6 +828,7 @@ class EditorActivity : AppCompatActivity(),
         const val EXTRA_SOURCE_PATH = "extra_source_path"
         private const val EXTRA_IS_RAW = "extra_is_raw"
         private const val SETTLE_DELAY_MS = 150L
+        private const val VIEW_HIERARCHY_STATE_KEY = "android:viewHierarchyState"
 
         fun createIntent(context: Context, args: EditorLaunchArgs): Intent =
             Intent(context, EditorActivity::class.java).apply {
