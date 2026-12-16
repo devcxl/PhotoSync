@@ -48,6 +48,7 @@ internal class EditorRenderCoordinator(
     private var cloudJob: Job? = null
     private var stagedSkyKey: String? = null
     private var skyJob: Job? = null
+    private var pendingResizeCanvasRect: CanvasRect? = null
 
     /** Renders the current graph, optionally at the 1024px proxy resolution. */
     fun renderCurrentGraph(useProxy: Boolean) {
@@ -96,18 +97,31 @@ internal class EditorRenderCoordinator(
         redraw.request()
     }
 
-    /** Publishes the resized canvas rectangle to the GL viewport/letterbox. */
+    /**
+     * Stages the resized canvas rectangle for the GL-thread geometry snapshot.
+     *
+     * The rectangle and the following transform are committed atomically in
+     * [applyResizeCanvasTransform] so the GL thread can never draw a new rectangle with the
+     * previous transform.
+     */
     fun applyResizeCanvasRect(canvasRect: CanvasRect) {
-        renderer.updateCanvasRect(canvasRect)
+        pendingResizeCanvasRect = canvasRect
     }
 
     /**
-     * Publishes the resize-adapted transform to the renderer without requesting a redraw; the
-     * caller requests one frame after all four overlays share the same geometry.
+     * Commits the staged resize rectangle together with the resize-adapted transform to the
+     * renderer without requesting a redraw; the caller requests one frame after all four overlays
+     * share the same geometry.
      */
     fun applyResizeCanvasTransform(transform: CanvasTransform) {
-        renderer.canvasTransform =
-            CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
+        val viewportTransform = CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
+        val pendingRect = pendingResizeCanvasRect
+        pendingResizeCanvasRect = null
+        if (pendingRect != null) {
+            renderer.updateCanvasGeometry(pendingRect, viewportTransform)
+        } else {
+            renderer.canvasTransform = viewportTransform
+        }
     }
 
     /** Re-stages the liquify grid after a stroke or a reset. */

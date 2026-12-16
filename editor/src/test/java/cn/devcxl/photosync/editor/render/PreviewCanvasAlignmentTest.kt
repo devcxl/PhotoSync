@@ -56,10 +56,14 @@ class PreviewCanvasAlignmentTest {
         val renderer = EditorGlRenderer()
         renderer.updateCanvasRect(CanvasRect(32f, 68f, 476f, 276f))
         assertEquals(CanvasRect(32f, 68f, 476f, 276f), renderer.canvasRect)
+        assertEquals(1 to 1, renderer.currentViewportSize)
+        assertEquals(CanvasRect.Empty, renderer.appliedCanvasRect)
 
         renderer.updateCanvasRect(CanvasRect(32f, 68f, 0f, 276f))
         assertEquals(0f, renderer.canvasRect.width, 1e-4f)
         assertEquals(true, renderer.canvasRect.isEmpty)
+        assertEquals(1 to 1, renderer.currentViewportSize)
+        assertEquals(CanvasRect.Empty, renderer.appliedCanvasRect)
     }
 
     @Test
@@ -104,14 +108,31 @@ class PreviewCanvasAlignmentTest {
         val oldTransform = CanvasTransform(scale = 2.5f, offsetX = 0.15f, offsetY = -0.12f)
         val resized = oldTransform.resized(oldRect, newRect, imageAspect = 1.5f)
 
-        val request = frameRequest().copy(
-            viewportWidth = newRect.width.toInt(),
-            viewportHeight = newRect.height.toInt(),
-            canvas = CanvasViewportTransform(
+        // Resolve the frame from the renderer's GL-surface snapshot instead of hand-filling the
+        // viewport, so the test verifies that the draw request uses the actual surface dimensions.
+        val renderer = EditorGlRenderer { _, _ -> }
+        renderer.updateCanvasGeometry(
+            canvasRect = newRect,
+            transform = CanvasViewportTransform(
                 scale = resized.scale,
                 offsetX = resized.offsetX,
                 offsetY = resized.offsetY
             )
+        )
+        renderer.onSurfaceChanged(null, newRect.width.toInt(), newRect.height.toInt())
+        val frameGeometry = checkNotNull(renderer.resolveFrameGeometry())
+        assertEquals(newRect.width.toInt(), frameGeometry.viewportWidth)
+        assertEquals(newRect.height.toInt(), frameGeometry.viewportHeight)
+        assertEquals(newRect.x, frameGeometry.canvasRect.x, 1e-4f)
+        assertEquals(newRect.y, frameGeometry.canvasRect.y, 1e-4f)
+        assertEquals(newRect.width, frameGeometry.canvasRect.width, 1e-4f)
+        assertEquals(newRect.height, frameGeometry.canvasRect.height, 1e-4f)
+        assertEquals(resized.scale, frameGeometry.transform.scale, 1e-4f)
+
+        val request = frameRequest().copy(
+            viewportWidth = frameGeometry.viewportWidth,
+            viewportHeight = frameGeometry.viewportHeight,
+            canvas = frameGeometry.transform
         )
         val before = request.copy(compareOriginal = true)
         val frame = PreviewFrameInput(

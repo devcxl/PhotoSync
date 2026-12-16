@@ -70,6 +70,9 @@ internal class EditorCanvasBinder(
         binding.glSurfaceView.setEGLContextClientVersion(if (preferEs3) 3 else 2)
         binding.glSurfaceView.setRenderer(renderer)
         binding.glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+        // Surface-size changes are applied on the GL thread; request the single matching frame from
+        // the view so the GL viewport and work-source rectangle stay consistent.
+        renderer.requestSurfaceRedraw = { binding.glSurfaceView.requestRender() }
         return preferEs3
     }
 
