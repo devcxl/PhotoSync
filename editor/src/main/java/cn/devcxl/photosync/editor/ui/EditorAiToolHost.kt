@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
@@ -184,6 +185,9 @@ internal class EditorAiToolHost(
 
     /** Restores the `< 3 %` hint after reopening a photo that already carries a sky mask. */
     fun restoreSky(graph: EditGraph) = skyController.restore(graph)
+
+    /** Restores the cloud panel's request shape after process recreation. */
+    fun restoreCloudMode(mode: CloudEditMode) = cloud.restoreMode(mode)
 
     /** Routes a sky chip tap. */
     fun requestSkySelected(sky: SkyOps) = skyController.select(sky)

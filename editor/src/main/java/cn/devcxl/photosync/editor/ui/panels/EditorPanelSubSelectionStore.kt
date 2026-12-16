@@ -54,4 +54,18 @@ internal class EditorPanelSubSelectionStore {
 
     /** Keys captured in this session. */
     fun keys(): Set<EditorPanelKey> = states.keys.toSet()
+
+    /** Immutable copy of every captured snapshot, for process-death saved state. */
+    fun snapshot(): Map<EditorPanelKey, EditorPanelSubSelection> = states.toMap()
+
+    /**
+     * Replaces the store with [restored] snapshots.
+     *
+     * Used once after process recreation, before the first restored selection is applied, so the
+     * fresh panel starts with the saved per-tool sub-selections instead of widget defaults.
+     */
+    fun replaceAll(restored: Map<EditorPanelKey, EditorPanelSubSelection>) {
+        states.clear()
+        states.putAll(restored)
+    }
 }

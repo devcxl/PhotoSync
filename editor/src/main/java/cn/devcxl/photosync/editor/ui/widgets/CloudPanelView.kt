@@ -126,13 +126,24 @@ internal class CloudPanelView @JvmOverloads constructor(
         this.listener = listener
     }
 
+    /**
+     * Restores the highlighted mode chip from saved state without invoking [listener].
+     *
+     * The cloud controller receives the same mode through the panel host so its next render keeps
+     * this selection. Prompt text and layer controls remain untouched (input drafts are not
+     * restored after process death).
+     */
+    fun restoreModeSelection(mode: CloudEditMode) {
+        lastRenderedMode = mode
+        modeChips.forEach { (candidate, chip) ->
+            PanelChipFactory.applySelection(context, chip, candidate == mode)
+            chip.alpha = if (candidate == mode) 1.0f else 0.75f
+        }
+    }
+
     override fun renderCloudPanel(state: CloudPanelState) {
         binding = true
-        lastRenderedMode = state.mode
-        modeChips.forEach { (mode, chip) ->
-            PanelChipFactory.applySelection(context, chip, mode == state.mode)
-            chip.alpha = if (mode == state.mode) 1.0f else 0.75f
-        }
+        restoreModeSelection(state.mode)
         if (promptInput.text.toString() != state.prompt) promptInput.setText(state.prompt)
         softMaskWarning.visibility = if (state.softMaskWarning) View.VISIBLE else View.GONE
         providerHint.visibility = if (state.hasLayer) View.GONE else View.VISIBLE

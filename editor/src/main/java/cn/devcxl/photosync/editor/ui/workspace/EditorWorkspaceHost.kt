@@ -78,6 +78,18 @@ interface EditorWorkspaceHost {
     fun onCategorySelected(group: EditorGroup, tool: EditorTool)
 
     /**
+     * Applies a category/tool selection read back from process-recreation saved state.
+     *
+     * Production hosts restore the exact sub-tool without treating it as a user tap; the default
+     * forwards to [onCategorySelected] for hosts that need no special restore path.
+     *
+     * @param group Saved category.
+     * @param tool Saved sub-tool.
+     */
+    fun onNavigationStateRestored(group: EditorGroup, tool: EditorTool) =
+        onCategorySelected(group, tool)
+
+    /**
      * Selects a sub-tool inside the current category.
      *
      * @param tool Sub-tool to select.

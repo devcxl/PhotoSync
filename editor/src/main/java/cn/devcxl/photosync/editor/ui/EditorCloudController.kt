@@ -100,6 +100,16 @@ internal class EditorCloudController(
     /** True when the P4 switch is on, so the drawer may offer the cloud sub-tool. */
     fun isEnabled(): Boolean = providers.isCloudEnabled()
 
+    /**
+     * Restores the panel's request shape after process recreation.
+     *
+     * The prompt and feather drafts are intentionally not restored; the next [refresh] renders the
+     * restored mode together with the current graph-backed layer state.
+     */
+    fun restoreMode(mode: CloudEditMode) {
+        this.mode = mode
+    }
+
     /** Cancels a running generation; a committed layer is never touched. */
     fun cancel(runId: Long? = null) {
         if (runId != null && progressRunId != runId) return
