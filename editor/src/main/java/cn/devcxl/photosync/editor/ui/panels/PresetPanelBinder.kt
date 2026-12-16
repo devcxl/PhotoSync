@@ -44,7 +44,9 @@ internal class PresetPanelBinder(
     private val undoController: EditorUndoController,
     private val owner: LifecycleOwner,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
-    private val host: Host
+    private val host: Host,
+    private val isEditLocked: () -> Boolean = { false },
+    private val onControlsChanged: () -> Unit = {}
 ) {
 
     /** Callbacks the activity implements when a preset changes the graph. */
@@ -109,12 +111,14 @@ internal class PresetPanelBinder(
                         cachedPresets = presets
                         panel.render(presets, currentStore.getLiveTetherPresetId())
                         refresh(undoController.currentGraph)
+                        onControlsChanged()
                     }
                 }
                 launch {
                     currentStore.observeLiveTetherPresetId().collect { liveId ->
                         panel.render(cachedPresets, liveId)
                         refresh(undoController.currentGraph)
+                        onControlsChanged()
                     }
                 }
             }
@@ -122,6 +126,7 @@ internal class PresetPanelBinder(
     }
 
     private fun clearPresetAxes() {
+        if (isEditLocked()) return
         if (!host.onPresetCleared()) {
             feedback.show(R.string.editor_preset_already_clear)
             return
@@ -130,6 +135,7 @@ internal class PresetPanelBinder(
     }
 
     private fun applyPreset(preset: UserPresetRecord) {
+        if (isEditLocked()) return
         val target = EditGraphJsonCodec.decode(preset.graphSubsetJson)
         if (target == null) {
             Timber.w("Preset %s carries corrupt JSON", preset.id)
@@ -148,6 +154,7 @@ internal class PresetPanelBinder(
     }
 
     private fun saveCurrentGraphAsPreset() {
+        if (isEditLocked()) return
         val graph = undoController.currentGraph
         if (graph.isIdentity()) {
             feedback.show(R.string.editor_preset_save_failed)
@@ -181,6 +188,7 @@ internal class PresetPanelBinder(
     }
 
     private fun showPresetMenu(preset: UserPresetRecord, anchor: View) {
+        if (isEditLocked()) return
         val menu = PopupMenu(context, anchor)
         val isLive = store?.getLiveTetherPresetId() == preset.id
         val toggleLabel = if (isLive) {

@@ -60,6 +60,17 @@ class CropOverlayView @JvmOverloads constructor(
 
     var listener: Listener? = null
 
+    /**
+     * While true, geometry/handle edits are rejected and cancelled, but canvas browse, pan, zoom
+     * and press-and-hold compare remain active (non-modal export lock).
+     */
+    var editLocked: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancelGestureState()
+        }
+
     /** Active geometry tool; drives both drawing and touch ownership. */
     var tool: EditorTool = EditorTool.NONE
         set(value) {
@@ -214,13 +225,13 @@ class CropOverlayView @JvmOverloads constructor(
         }
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
-            val route = GestureRouter.resolveGestureRoute(group, tool, event.pointerCount)
+            val route = resolveRoute(event.pointerCount)
             val handled = onPointerDown(event, route)
             touchSequenceValid = handled
             return handled
         }
         if (!touchSequenceValid) return false
-        val route = GestureRouter.resolveGestureRoute(group, tool, event.pointerCount)
+        val route = resolveRoute(event.pointerCount)
         return when (action) {
             MotionEvent.ACTION_POINTER_DOWN -> onExtraPointerDown(event)
             MotionEvent.ACTION_MOVE -> onPointerMove(event, route)
@@ -235,6 +246,13 @@ class CropOverlayView @JvmOverloads constructor(
     }
 
     override fun performClick(): Boolean = super.performClick()
+
+    private fun resolveRoute(pointerCount: Int): GestureRoute =
+        if (editLocked) {
+            GestureRouter.resolveGestureRoute(EditorGroup.TONE, EditorTool.EXPOSURE, pointerCount)
+        } else {
+            GestureRouter.resolveGestureRoute(group, tool, pointerCount)
+        }
 
     private fun onPointerDown(event: MotionEvent, route: GestureRoute): Boolean {
         mainHandler.removeCallbacks(compareRunnable)
@@ -291,6 +309,12 @@ class CropOverlayView @JvmOverloads constructor(
         val stepY = event.y - lastTouchY
         lastTouchX = event.x
         lastTouchY = event.y
+        if (editLocked) {
+            if (route == GestureRoute.CANVAS_SINGLE_PAN_HOLD_COMPARE && canvasTransform.scale > 1.0f) {
+                panCanvas(stepX, stepY)
+            }
+            return true
+        }
         when {
             route == GestureRoute.CANVAS_SINGLE_PAN_HOLD_COMPARE && canvasTransform.scale > 1.0f ->
                 panCanvas(stepX, stepY)

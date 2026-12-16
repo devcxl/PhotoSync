@@ -5,6 +5,8 @@ import android.os.Looper
 import android.view.View
 import android.widget.TextView
 
+import androidx.annotation.StringRes
+
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.ui.EditorFeedback
@@ -12,10 +14,11 @@ import cn.devcxl.photosync.editor.ui.EditorFeedback
 /**
  * What the top bar status slot currently displays.
  *
- * Priority is fixed: [COMPARE] > [FEEDBACK] > [NEW_PHOTOS] > [NONE].
+ * Priority is fixed: [COMPARE] > [PROGRESS] > [FEEDBACK] > [NEW_PHOTOS] > [NONE].
  */
 enum class EditorStatusSlotContent {
     NONE,
+    PROGRESS,
     COMPARE,
     FEEDBACK,
     NEW_PHOTOS
@@ -81,6 +84,10 @@ class EditorStatusSlot(
     var pendingFeedbackText: CharSequence? = null
         private set
 
+    /** Sticky non-blocking progress text (for example an in-flight export), or `null` when idle. */
+    var progressText: CharSequence? = null
+        private set
+
     /** Number of photos synced while the editor was in front. */
     var syncedPhotoCount: Int = 0
         private set
@@ -105,6 +112,7 @@ class EditorStatusSlot(
     val content: EditorStatusSlotContent
         get() = when {
             isComparing -> EditorStatusSlotContent.COMPARE
+            progressText != null -> EditorStatusSlotContent.PROGRESS
             feedbackText != null -> EditorStatusSlotContent.FEEDBACK
             syncedPhotoCount > 0 -> EditorStatusSlotContent.NEW_PHOTOS
             else -> EditorStatusSlotContent.NONE
@@ -113,6 +121,24 @@ class EditorStatusSlot(
     /** Text currently shown by the slot view, or `null` when hidden. */
     val displayedText: CharSequence?
         get() = if (content == EditorStatusSlotContent.NONE) null else textView.text
+
+    /**
+     * Shows sticky non-blocking progress text from [messageRes] until [clearProgress] is called.
+     *
+     * Progress does not auto-dismiss and never fabricates a percentage; compare still has higher
+     * priority and returns to the progress wording when released.
+     */
+    fun setProgress(@StringRes messageRes: Int) {
+        progressText = binding.root.context.getString(messageRes)
+        render()
+    }
+
+    /** Clears the sticky progress text, revealing feedback or the new-photo chip again. */
+    fun clearProgress() {
+        if (progressText == null) return
+        progressText = null
+        render()
+    }
 
     override fun show(messageRes: Int) {
         show(binding.root.context.getString(messageRes))
@@ -199,6 +225,11 @@ class EditorStatusSlot(
         when (current) {
             EditorStatusSlotContent.COMPARE -> {
                 textView.text = context.getString(R.string.editor_comparing_original)
+                textView.background = null
+                textView.isClickable = false
+            }
+            EditorStatusSlotContent.PROGRESS -> {
+                textView.text = progressText
                 textView.background = null
                 textView.isClickable = false
             }
