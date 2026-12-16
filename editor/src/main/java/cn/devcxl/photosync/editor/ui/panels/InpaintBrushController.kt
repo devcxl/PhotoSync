@@ -415,10 +415,9 @@ internal class InpaintBrushController(
                 }
             },
             onFailure = { error ->
-                host.withCurrentInferenceRun(runId) {
-                    Timber.e(error, "Inpainting failed")
-                    host.onInpaintFailed(runId, error)
-                }
+                if (host.withCurrentInferenceRun(runId) { Unit } == null) return@fold
+                Timber.e(error, "Inpainting failed")
+                host.onInpaintFailed(runId, error)
             }
         )
     }

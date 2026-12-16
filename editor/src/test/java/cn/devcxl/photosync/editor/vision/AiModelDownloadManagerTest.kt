@@ -6,8 +6,11 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 import kotlinx.coroutines.CancellationException
@@ -16,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -979,6 +983,295 @@ class AiModelDownloadManagerTest {
             manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
         )
         assertFalse(bar.isVisible)
+    }
+
+    @Test
+    fun shouldSerializeSameModelPromotions_whenFirstPromotionBlocksBeforeCommit() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val payloadA = payload.copyOf()
+        val payloadB = payload.copyOf().also { it[0] = (it[0] + 1).toByte() }
+        val specA = spec(listOf(primary), sha256 = sha256Of(payloadA))
+        val specB = spec(listOf(primary), sha256 = sha256Of(payloadB))
+        val digestCalls = AtomicInteger(0)
+        val bVerified = CountDownLatch(1)
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(mapOf(primary to Mirror(payloadA))),
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { file ->
+                if (digestCalls.incrementAndGet() == 2) bVerified.countDown()
+                AiModelTransferHelper.sha256Of(file)
+            }
+        )
+        manager.modelFile(specA).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val bar = AiInferenceBarController(RecordingBarHost()) { }
+        val runA = bar.show("run A", initialProgress = 10)
+        val afterCalls = AtomicInteger(0)
+        val aPromoted = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        val observedBeforePromotion = CopyOnWriteArrayList<Int>()
+        manager.beforePromoteHook = {
+            val first = manager.modelFile(specA)
+                .takeIf { it.isFile }
+                ?.readBytes()
+                ?.firstOrNull()
+                ?.toInt() ?: -1
+            observedBeforePromotion += first
+        }
+        manager.afterPromoteHook = {
+            if (afterCalls.getAndIncrement() == 0) {
+                aPromoted.countDown()
+                releaseA.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val resultA = AtomicReference<Result<File>?>()
+        val workerA = Thread {
+            resultA.set(
+                runBlocking {
+                    manager.download(
+                        spec = specA,
+                        forceRedownload = true,
+                        isRunCurrent = { bar.isRunCurrent(runA) },
+                        commitRunIfCurrent = { bar.commitRunIfCurrent(runA) }
+                    )
+                }
+            )
+        }
+        workerA.start()
+        assertTrue(aPromoted.await(5, TimeUnit.SECONDS))
+
+        val runB = bar.show("run B", initialProgress = 20)
+        val resultB = AtomicReference<Result<File>?>()
+        val workerB = Thread {
+            resultB.set(
+                runBlocking {
+                    manager.importLocal(
+                        spec = specB,
+                        input = ByteArrayInputStream(payloadB),
+                        isRunCurrent = { bar.isRunCurrent(runB) },
+                        commitRunIfCurrent = { bar.commitRunIfCurrent(runB) }
+                    )
+                }
+            )
+        }
+        try {
+            workerB.start()
+            assertTrue(bVerified.await(5, TimeUnit.SECONDS))
+            assertNull("B must wait for A's file transaction", resultB.get())
+            assertTrue(manager.modelFile(specA).readBytes().contentEquals(payloadA))
+            releaseA.countDown()
+            workerA.join(5_000)
+            workerB.join(5_000)
+            assertFalse(workerA.isAlive)
+            assertFalse(workerB.isAlive)
+        } finally {
+            releaseA.countDown()
+        }
+        val firstResult = checkNotNull(resultA.get())
+        val secondResult = checkNotNull(resultB.get())
+        assertTrue(firstResult.isFailure)
+        assertTrue(secondResult.isSuccess)
+        assertEquals(
+            listOf(oldBytes[0].toInt(), oldBytes[0].toInt()),
+            observedBeforePromotion.toList()
+        )
+        assertTrue(manager.modelFile(specB).readBytes().contentEquals(payloadB))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(specB).outcome)
+        assertEquals(
+            setOf(specB.fileName, ".probe.properties"),
+            manager.modelDir(specB).listFiles()?.map { it.name }?.toSet()
+        )
+    }
+
+    @Test
+    fun shouldKeepOldModel_whenFirstPromotionRollsBackAndWaitingSecondInstallAborts() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val payloadB = payload.copyOf().also { it[0] = (it[0] + 1).toByte() }
+        val specA = spec(listOf(primary))
+        val specB = spec(listOf(primary), sha256 = sha256Of(payloadB))
+        val digestCalls = AtomicInteger(0)
+        val bVerified = CountDownLatch(1)
+        val manager = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = FakeHttpSource(mapOf(primary to Mirror(payload))),
+            ioDispatcher = Dispatchers.Unconfined,
+            digest = { file ->
+                if (digestCalls.incrementAndGet() == 2) bVerified.countDown()
+                AiModelTransferHelper.sha256Of(file)
+            }
+        )
+        manager.modelFile(specA).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val aCurrent = AtomicBoolean(true)
+        val bCurrent = AtomicBoolean(true)
+        val aPromoted = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        manager.afterPromoteHook = {
+            aPromoted.countDown()
+            releaseA.await(5, TimeUnit.SECONDS)
+        }
+        val resultA = AtomicReference<Result<File>?>()
+        val workerA = Thread {
+            resultA.set(
+                runBlocking {
+                    manager.download(
+                        spec = specA,
+                        forceRedownload = true,
+                        isRunCurrent = { aCurrent.get() },
+                        commitRunIfCurrent = { aCurrent.get() }
+                    )
+                }
+            )
+        }
+        workerA.start()
+        assertTrue(aPromoted.await(5, TimeUnit.SECONDS))
+        aCurrent.set(false)
+
+        val resultB = AtomicReference<Result<File>?>()
+        val workerB = Thread {
+            resultB.set(
+                runBlocking {
+                    manager.importLocal(
+                        spec = specB,
+                        input = ByteArrayInputStream(payloadB),
+                        isRunCurrent = { bCurrent.get() },
+                        commitRunIfCurrent = { bCurrent.get() }
+                    )
+                }
+            )
+        }
+        try {
+            workerB.start()
+            assertTrue(bVerified.await(5, TimeUnit.SECONDS))
+            bCurrent.set(false)
+            assertNull("B must wait for A's file transaction", resultB.get())
+            releaseA.countDown()
+            workerA.join(5_000)
+            workerB.join(5_000)
+            assertFalse(workerA.isAlive)
+            assertFalse(workerB.isAlive)
+        } finally {
+            releaseA.countDown()
+        }
+        assertTrue(checkNotNull(resultA.get()).isFailure)
+        assertTrue(checkNotNull(resultB.get()).isFailure)
+        assertTrue(manager.modelFile(specA).readBytes().contentEquals(oldBytes))
+        assertEquals(AiModelProbeOutcome.NOT_PROBED, manager.lastProbeResult(specA).outcome)
+        val files = manager.modelDir(specA).listFiles()?.map { it.name }?.toSet().orEmpty()
+        assertTrue(files.none { it.contains(".bak-") || it.startsWith(".import-") })
+        assertTrue(manager.partFile(specA).readBytes().contentEquals(payload))
+    }
+
+    @Test
+    fun shouldRestoreOldModelAndRecordFailureProbe_whenPromoteSwapFails() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        manager.beforePromoteHook = { manager.partFile(spec).delete() }
+
+        val result = runBlocking {
+            manager.download(spec, forceRedownload = true)
+        }
+
+        assertTrue(result.isFailure)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, failureReason(result))
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(oldBytes))
+        val probe = manager.lastProbeResult(spec)
+        assertEquals(AiModelProbeOutcome.FAILED, probe.outcome)
+        assertEquals(AiModelFailureReason.STORAGE_FAILURE, probe.failureReason)
+        assertTrue(
+            manager.modelDir(spec).listFiles()?.none { it.name.contains(".bak-") } != false
+        )
+    }
+
+    @Test
+    fun shouldNotBlockShowOrCancel_whenSameModelFileTransactionBlocks() {
+        val oldBytes = ByteArray(payload.size) { 7 }
+        val spec = spec(listOf(primary))
+        val manager = manager(FakeHttpSource(mapOf(primary to Mirror(payload))))
+        manager.modelFile(spec).apply {
+            parentFile?.mkdirs()
+            writeBytes(oldBytes)
+        }
+        val cancelCalls = AtomicInteger(0)
+        val bar = AiInferenceBarController(RecordingBarHost()) { cancelCalls.incrementAndGet() }
+        val runA = bar.show("run A", initialProgress = 10)
+        val aPromoted = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        manager.afterPromoteHook = {
+            aPromoted.countDown()
+            releaseA.await(5, TimeUnit.SECONDS)
+        }
+        val resultA = AtomicReference<Result<File>?>()
+        val workerA = Thread {
+            resultA.set(
+                runBlocking {
+                    manager.download(
+                        spec = spec,
+                        forceRedownload = true,
+                        isRunCurrent = { bar.isRunCurrent(runA) },
+                        commitRunIfCurrent = { bar.commitRunIfCurrent(runA) }
+                    )
+                }
+            )
+        }
+        val resultB = AtomicReference<Result<File>?>()
+        val workerB = Thread {
+            resultB.set(
+                runBlocking {
+                    manager.importLocal(spec, ByteArrayInputStream(payload))
+                }
+            )
+        }
+        try {
+            workerA.start()
+            assertTrue(aPromoted.await(5, TimeUnit.SECONDS))
+            workerB.start()
+            Thread.sleep(100)
+            assertNull("B must wait for A's file transaction", resultB.get())
+
+            val showStart = System.nanoTime()
+            val showThread = Thread { bar.show("run C", initialProgress = 30) }
+            showThread.start()
+            showThread.join(2_000)
+            val showElapsedMs = (System.nanoTime() - showStart) / 1_000_000L
+            assertFalse("show must not wait for model file IO", showThread.isAlive)
+            assertTrue("show took ${showElapsedMs}ms", showElapsedMs < 2_000L)
+
+            val cancelStart = System.nanoTime()
+            val cancelThread = Thread { bar.cancel() }
+            cancelThread.start()
+            cancelThread.join(2_000)
+            val cancelElapsedMs = (System.nanoTime() - cancelStart) / 1_000_000L
+            assertFalse("cancel must not wait for model file IO", cancelThread.isAlive)
+            assertTrue("cancel took ${cancelElapsedMs}ms", cancelElapsedMs < 2_000L)
+            assertEquals(1, cancelCalls.get())
+
+            releaseA.countDown()
+            workerA.join(5_000)
+            workerB.join(5_000)
+            assertFalse(workerA.isAlive)
+            assertFalse(workerB.isAlive)
+        } finally {
+            releaseA.countDown()
+        }
+        assertTrue(checkNotNull(resultA.get()).isFailure)
+        assertTrue(checkNotNull(resultB.get()).isSuccess)
+        assertTrue(manager.modelFile(spec).readBytes().contentEquals(payload))
+        assertEquals(AiModelProbeOutcome.SUCCEEDED, manager.lastProbeResult(spec).outcome)
+        assertEquals(
+            setOf(spec.fileName, ".probe.properties"),
+            manager.modelDir(spec).listFiles()?.map { it.name }?.toSet()
+        )
     }
 
     private class RecordingBarHost : AiInferenceBarController.Host {

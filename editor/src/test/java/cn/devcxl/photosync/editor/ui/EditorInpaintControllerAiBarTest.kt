@@ -1,6 +1,13 @@
 package cn.devcxl.photosync.editor.ui
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
 import android.app.Application
+import android.content.Context
+
+import androidx.appcompat.view.ContextThemeWrapper
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +78,7 @@ class EditorInpaintControllerAiBarTest {
     fun tearDown() {
         controller?.release()
         scope.cancel()
+        ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.dismiss()
     }
 
     @Test
@@ -313,6 +321,123 @@ class EditorInpaintControllerAiBarTest {
         assertEquals(1, patchesApplied.size)
     }
 
+    @Test
+    fun shouldKeepShowAndCancelNonBlocking_duringProbeRead_andDropStalePrompt() {
+        val inpaint = controller()
+        val runA = inpaint.onInpaintInferenceStarted()
+        ShadowDialog.reset()
+        val readEntered = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        inpaint.beforeInstallStateReadHook = {
+            readEntered.countDown()
+            releaseRead.await(5, TimeUnit.SECONDS)
+        }
+        val failureThread = Thread {
+            inpaint.onInpaintFailed(
+                runA,
+                MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+            )
+        }
+        val runBRef = AtomicReference<Long?>()
+        val showThread = Thread { runBRef.set(bar.show("run B", initialProgress = 20)) }
+        val cancelThread = Thread { bar.cancel() }
+        try {
+            failureThread.start()
+            assertTrue(readEntered.await(5, TimeUnit.SECONDS))
+
+            val showStart = System.nanoTime()
+            showThread.start()
+            showThread.join(2_000)
+            val showElapsedMs = (System.nanoTime() - showStart) / 1_000_000L
+            assertFalse("show must not wait for probe read", showThread.isAlive)
+            assertTrue("show took ${showElapsedMs}ms", showElapsedMs < 2_000L)
+            val runB = checkNotNull(runBRef.get())
+            assertEquals(runB, bar.activeRunId)
+
+            val cancelStart = System.nanoTime()
+            cancelThread.start()
+            cancelThread.join(2_000)
+            val cancelElapsedMs = (System.nanoTime() - cancelStart) / 1_000_000L
+            assertFalse("cancel must not wait for probe read", cancelThread.isAlive)
+            assertTrue("cancel took ${cancelElapsedMs}ms", cancelElapsedMs < 2_000L)
+            assertFalse(bar.isVisible)
+        } finally {
+            releaseRead.countDown()
+            failureThread.join(5_000)
+            showThread.join(5_000)
+            cancelThread.join(5_000)
+        }
+        assertFalse(failureThread.isAlive)
+        assertNull(ShadowDialog.getLatestDialog())
+    }
+
+    @Test
+    fun shouldKeepShowAndCancelNonBlocking_duringPromptHook_andDropStalePrompt() {
+        val inpaint = controller()
+        val runA = inpaint.onInpaintInferenceStarted()
+        ShadowDialog.reset()
+        val promptEntered = CountDownLatch(1)
+        val releasePrompt = CountDownLatch(1)
+        inpaint.beforeInstallPromptShowHook = {
+            promptEntered.countDown()
+            releasePrompt.await(5, TimeUnit.SECONDS)
+        }
+        val failureThread = Thread {
+            inpaint.onInpaintFailed(
+                runA,
+                MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+            )
+        }
+        val runBRef = AtomicReference<Long?>()
+        val showThread = Thread { runBRef.set(bar.show("run B", initialProgress = 20)) }
+        val cancelThread = Thread { bar.cancel() }
+        try {
+            failureThread.start()
+            assertTrue(promptEntered.await(5, TimeUnit.SECONDS))
+
+            val showStart = System.nanoTime()
+            showThread.start()
+            showThread.join(2_000)
+            val showElapsedMs = (System.nanoTime() - showStart) / 1_000_000L
+            assertFalse("show must not wait for the prompt", showThread.isAlive)
+            assertTrue("show took ${showElapsedMs}ms", showElapsedMs < 2_000L)
+
+            val cancelStart = System.nanoTime()
+            cancelThread.start()
+            cancelThread.join(2_000)
+            val cancelElapsedMs = (System.nanoTime() - cancelStart) / 1_000_000L
+            assertFalse("cancel must not wait for the prompt", cancelThread.isAlive)
+            assertTrue("cancel took ${cancelElapsedMs}ms", cancelElapsedMs < 2_000L)
+            assertFalse(bar.isVisible)
+        } finally {
+            releasePrompt.countDown()
+            failureThread.join(5_000)
+            showThread.join(5_000)
+            cancelThread.join(5_000)
+        }
+        assertFalse(failureThread.isAlive)
+        assertNull(ShadowDialog.getLatestDialog())
+    }
+
+    @Test
+    fun shouldShowInstallPrompt_andCommitFailure_whenCurrentRunIsMissingModel() {
+        val themed = ContextThemeWrapper(application, androidx.appcompat.R.style.Theme_AppCompat)
+        val inpaint = controller(context = themed)
+        val runA = inpaint.onInpaintInferenceStarted()
+        ShadowDialog.reset()
+
+        inpaint.onInpaintFailed(
+            runA,
+            MiGanInpaintException(MiGanFailureReason.MODEL_MISSING, "missing")
+        )
+
+        assertTrue(bar.isVisible)
+        assertTrue(bar.isFailed)
+        assertEquals(runA, bar.activeRunId)
+        assertEquals(application.getString(R.string.editor_inpaint_failed), barHost.labelText.toString())
+        assertNotNull(ShadowDialog.getLatestDialog())
+    }
+
     private fun batchCommit(): InpaintBatchCommit = InpaintBatchCommit(
         batchIndex = 0,
         totalBatches = 1,
@@ -331,10 +456,11 @@ class EditorInpaintControllerAiBarTest {
     private fun controller(
         undoController: EditorUndoController = EditorUndoController(EditGraph()),
         onGraphCommitted: (EditGraph, EditParameterKey) -> Unit = { _, _ -> },
-        onPatchesApplied: () -> Unit = {}
+        onPatchesApplied: () -> Unit = {},
+        context: Context = application
     ): EditorInpaintController {
         val created = EditorInpaintController(
-            context = application,
+            context = context,
             filesDir = temporaryFolder.newFolder(),
             photoId = 1L,
             sourcePath = "photo.jpg",

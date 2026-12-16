@@ -393,6 +393,53 @@ class AiInferenceBarControllerTest {
     }
 
     @Test
+    fun shouldCancelOnlyCapturedRun_whenNewShowStartsBetweenActionAndCallback() {
+        val host = FakeHost()
+        val fallbackCalls = AtomicInteger(0)
+        val controller = AiInferenceBarController(host) { fallbackCalls.incrementAndGet() }
+        val runA = controller.show("run A", initialProgress = 10)
+        val handlerA = AtomicInteger(0)
+        val handlerB = AtomicInteger(0)
+        controller.setCancelHandler(runA) { handlerA.incrementAndGet() }
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        controller.beforeCancelDispatchHook = {
+            entered.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val clickThread = Thread { controller.onActionClicked() }
+        clickThread.start()
+        assertTrue(entered.await(5_000, TimeUnit.MILLISECONDS))
+        // A already consumed the action; another click while the callback is blocked is a no-op.
+        controller.onActionClicked()
+
+        val startNanos = System.nanoTime()
+        val runB = controller.show("run B", initialProgress = 20)
+        val showElapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+        controller.setCancelHandler(runB) { handlerB.incrementAndGet() }
+
+        assertTrue("show must not wait for the old action callback, took ${showElapsedMs}ms", showElapsedMs < 2_000L)
+        release.countDown()
+        clickThread.join(5_000)
+        assertFalse(clickThread.isAlive)
+        assertEquals(1, handlerA.get())
+        assertEquals(0, handlerB.get())
+        assertEquals(0, fallbackCalls.get())
+        assertEquals(runB, controller.activeRunId)
+        assertTrue(controller.isVisible)
+        assertTrue(controller.isRunning)
+        assertEquals("run B", host.labelText.toString())
+        assertEquals(20, host.progressValue)
+
+        controller.beforeCancelDispatchHook = null
+        controller.onActionClicked()
+        controller.onActionClicked()
+        assertEquals(1, handlerB.get())
+        assertEquals(1, handlerA.get())
+        assertFalse(controller.isVisible)
+    }
+
+    @Test
     fun shouldKeepFailureVisible_whenSameRunCompletionArrivesAfterFailure() {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }

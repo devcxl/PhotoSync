@@ -5,6 +5,8 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -51,6 +53,21 @@ class AiModelDownloadManager(
 ) {
 
     private val probes = AiModelProbeStore(modelsRootDir)
+
+    /**
+     * Serializes file transactions of one model (promotion, rollback, cleanup and probe writes)
+     * without sharing the run-state lock, so show/cancel never wait on file IO.
+     */
+    private fun <T> withModelFileLock(spec: AiModelSpec, block: () -> T): T {
+        val key = "${modelsRootDir.absoluteFile.normalize().path}${File.separator}${spec.id}"
+        val lock = MODEL_FILE_LOCKS.computeIfAbsent(key) { ReentrantLock() }
+        lock.lock()
+        try {
+            return block()
+        } finally {
+            lock.unlock()
+        }
+    }
 
     /** The per-model directory under `<modelsRoot>/<model-id>/`. */
     fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
@@ -131,11 +148,17 @@ class AiModelDownloadManager(
             return@withContext abortedFailure()
         }
         if (!ensureModelDir(spec)) {
-            return@withContext if (commitRunIfCurrent()) {
-                probes.record(spec, AiModelProbeOutcome.FAILED, AiModelFailureReason.STORAGE_FAILURE)
-                installFailure(AiModelFailureReason.STORAGE_FAILURE)
-            } else {
-                abortedFailure()
+            return@withContext withModelFileLock(spec) {
+                if (commitRunIfCurrent()) {
+                    probes.record(
+                        spec,
+                        AiModelProbeOutcome.FAILED,
+                        AiModelFailureReason.STORAGE_FAILURE
+                    )
+                    installFailure(AiModelFailureReason.STORAGE_FAILURE)
+                } else {
+                    abortedFailure()
+                }
             }
         }
         val failures = mutableListOf<AiModelFailureReason>()
@@ -202,12 +225,14 @@ class AiModelDownloadManager(
                 }
             }
             val reason = aggregateFailures(failures)
-            if (!isRunCurrent() || cancellation?.isCancelled == true) {
-                return@withContext abortedFailure()
+            withModelFileLock(spec) {
+                if (!isRunCurrent() || cancellation?.isCancelled == true) {
+                    return@withModelFileLock abortedFailure()
+                }
+                if (!commitRunIfCurrent()) return@withModelFileLock abortedFailure()
+                probes.record(spec, AiModelProbeOutcome.FAILED, reason)
+                installFailure(reason)
             }
-            if (!commitRunIfCurrent()) return@withContext abortedFailure()
-            probes.record(spec, AiModelProbeOutcome.FAILED, reason)
-            installFailure(reason)
         } catch (e: CancellationException) {
             // The retained .part stays resumable; a cancelled attempt records no probe/install state.
             throw e
@@ -262,11 +287,10 @@ class AiModelDownloadManager(
         fun fail(
             reason: AiModelFailureReason,
             cause: Throwable? = null
-        ): Result<File> = if (commitRunIfCurrent()) {
+        ): Result<File> = withModelFileLock(reportSpec) {
+            if (!commitRunIfCurrent()) return@withModelFileLock abortedFailure()
             probes.record(reportSpec, AiModelProbeOutcome.FAILED, reason)
             installFailure(reason, cause)
-        } else {
-            abortedFailure()
         }
         if (!ensureModelsRoot()) {
             return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
@@ -337,23 +361,23 @@ class AiModelDownloadManager(
      *
      * @return `true` when the directory is gone afterwards.
      */
-    fun delete(spec: AiModelSpec): Boolean {
+    fun delete(spec: AiModelSpec): Boolean = withModelFileLock(spec) {
         val directory = modelDir(spec)
-        if (!directory.exists()) return true
-        return directory.deleteRecursively()
+        if (!directory.exists()) return@withModelFileLock true
+        directory.deleteRecursively()
     }
 
     private fun verifiedFileOnDisk(
         spec: AiModelSpec,
         isRunCurrent: () -> Boolean,
         cancellation: AiModelDownloadCancellation?
-    ): File? {
-        if (!isRunCurrent() || cancellation?.isCancelled == true) return null
+    ): File? = withModelFileLock(spec) {
+        if (!isRunCurrent() || cancellation?.isCancelled == true) return@withModelFileLock null
         val file = modelFile(spec)
-        if (!file.isFile) return null
-        if (file.length() != spec.byteSize) return null
-        if (!digest(file).equals(spec.sha256, ignoreCase = true)) return null
-        return file
+        if (!file.isFile) return@withModelFileLock null
+        if (file.length() != spec.byteSize) return@withModelFileLock null
+        if (!digest(file).equals(spec.sha256, ignoreCase = true)) return@withModelFileLock null
+        file
     }
 
     private suspend fun transfer(
@@ -409,7 +433,7 @@ class AiModelDownloadManager(
         return null
     }
 
-    /** Test seam observed just before the promotion file swap (no lock is held). */
+    /** Test seam observed just before the promotion file swap (only the model file lock is held). */
     internal var beforePromoteHook: (() -> Unit)? = null
 
     /** Test seam observed after the promotion file swap and before commit linearization. */
@@ -424,12 +448,15 @@ class AiModelDownloadManager(
     }
 
     /**
-     * Promotes [source] into place without holding run-state locks across file IO or hooks.
+     * Promotes [source] into place inside the per-model file transaction, without holding the
+     * run-state lock across file IO or hooks.
      *
-     * Before/after the swap the run is re-checked; if it becomes stale at any point the new bytes
-     * are moved back to [source] and any replaced old model file is restored. Only after
-     * [commitRunIfCurrent] atomically linearizes the commit are the probe and old-version cleanup
-     * written.
+     * Same-model transactions are serialized until commit or rollback finishes, so a rollback can
+     * only touch bytes/backups from its own transaction. Before/after the swap the run is
+     * re-checked; if it becomes stale at any point the new bytes are moved back to [source] (unless
+     * another attempt already recreated that path) and any replaced old model file is restored.
+     * Only after [commitRunIfCurrent] atomically linearizes the commit are the probe and
+     * old-version cleanup written.
      */
     private fun promoteVerifiedFile(
         spec: AiModelSpec,
@@ -438,7 +465,7 @@ class AiModelDownloadManager(
         isRunCurrent: () -> Boolean,
         commitRunIfCurrent: () -> Boolean,
         cancellation: AiModelDownloadCancellation?
-    ): PromotionOutcome {
+    ): PromotionOutcome = withModelFileLock(spec) {
         fun stale(): Boolean = !isRunCurrent() || cancellation?.isCancelled == true
         fun failureProbe(): PromotionOutcome = if (commitRunIfCurrent()) {
             probes.record(
@@ -451,83 +478,129 @@ class AiModelDownloadManager(
             PromotionOutcome.Aborted
         }
 
-        if (stale()) return PromotionOutcome.Aborted
-        beforePromoteHook?.invoke()
-        if (stale()) return PromotionOutcome.Aborted
         val finalFile = modelFile(spec)
-        val parent = finalFile.parentFile
-        if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
-            return failureProbe()
-        }
         var backup: File? = null
-        var backupMovedOriginal = false
-        if (finalFile.exists()) {
-            val candidate = File(
-                finalFile.parentFile,
-                "${finalFile.name}.bak-${System.nanoTime()}"
-            )
-            if (finalFile.renameTo(candidate)) {
-                backup = candidate
-                backupMovedOriginal = true
-            } else if (finalFile.copyTo(candidate, overwrite = true).isFile) {
-                backup = candidate
-            } else {
-                return failureProbe()
+        var promoteAttempted = false
+        var promoted = false
+        fun cleanupAfterFailure() {
+            when {
+                promoted -> rollbackPromotion(source, finalFile, backup)
+                backup != null -> restoreBackup(finalFile, backup)
+                promoteAttempted -> {
+                    if (finalFile.exists() && !finalFile.delete()) {
+                        Timber.w("Could not remove the failed promoted file %s", finalFile.name)
+                    }
+                }
             }
         }
-        if (stale()) {
-            restoreBackup(finalFile, backup, backupMovedOriginal)
-            return PromotionOutcome.Aborted
+
+        try {
+            if (stale()) return@withModelFileLock PromotionOutcome.Aborted
+            beforePromoteHook?.invoke()
+            if (stale()) return@withModelFileLock PromotionOutcome.Aborted
+            val parent = finalFile.parentFile
+            if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+                return@withModelFileLock failureProbe()
+            }
+            if (finalFile.exists()) {
+                val candidate = File(
+                    finalFile.parentFile,
+                    "${finalFile.name}.bak-${System.nanoTime()}"
+                )
+                if (finalFile.renameTo(candidate)) {
+                    backup = candidate
+                } else {
+                    val copied = try {
+                        finalFile.copyTo(candidate, overwrite = true).isFile
+                    } catch (e: IOException) {
+                        Timber.e(e, "Failed to back up the previous model file %s", finalFile.name)
+                        false
+                    } catch (e: SecurityException) {
+                        Timber.e(e, "Failed to back up the previous model file %s", finalFile.name)
+                        false
+                    }
+                    if (!copied) {
+                        if (candidate.exists() && !candidate.delete()) {
+                            Timber.w("Could not delete the failed backup %s", candidate.name)
+                        }
+                        return@withModelFileLock failureProbe()
+                    }
+                    backup = candidate
+                }
+            }
+            if (stale()) {
+                restoreBackup(finalFile, backup)
+                return@withModelFileLock PromotionOutcome.Aborted
+            }
+            promoteAttempted = true
+            if (!promote(source, finalFile)) {
+                restoreAfterFailedPromotion(finalFile, backup)
+                return@withModelFileLock failureProbe()
+            }
+            promoted = true
+            afterPromoteHook?.invoke()
+            if (stale() || !commitRunIfCurrent()) {
+                rollbackPromotion(source, finalFile, backup)
+                return@withModelFileLock PromotionOutcome.Aborted
+            }
+            backup?.delete()
+            deleteStaleFiles(spec)
+            probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
+            PromotionOutcome.Committed(finalFile)
+        } catch (cancelled: CancellationException) {
+            cleanupAfterFailure()
+            throw cancelled
+        } catch (error: Throwable) {
+            Timber.e(error, "Model promotion failed")
+            cleanupAfterFailure()
+            failureProbe()
         }
-        if (!promote(source, finalFile)) {
-            restoreBackup(finalFile, backup, backupMovedOriginal)
-            return failureProbe()
-        }
-        afterPromoteHook?.invoke()
-        if (stale() || !commitRunIfCurrent()) {
-            rollbackPromotion(source, finalFile, backup, backupMovedOriginal)
-            return PromotionOutcome.Aborted
-        }
-        backup?.delete()
-        deleteStaleFiles(spec)
-        probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
-        return PromotionOutcome.Committed(finalFile)
     }
 
-    private fun rollbackPromotion(
-        source: File,
-        finalFile: File,
-        backup: File?,
-        backupMovedOriginal: Boolean
-    ) {
-        if (!promote(finalFile, source)) {
+    private fun rollbackPromotion(source: File, finalFile: File, backup: File?) {
+        // A second attempt may have already recreated the resume/staging path while this
+        // transaction was blocked; never move/delete that attempt's file. Drop only our promoted
+        // copy and restore the previous model file.
+        if (source.exists()) {
+            if (!finalFile.delete()) {
+                Timber.w("Could not remove a stale promoted model file %s", finalFile.name)
+            }
+        } else if (!promote(finalFile, source)) {
             if (!finalFile.delete()) {
                 Timber.w("Could not remove a stale promoted model file %s", finalFile.name)
             }
         }
-        restoreBackup(finalFile, backup, backupMovedOriginal)
+        restoreBackup(finalFile, backup)
     }
 
-    private fun restoreBackup(finalFile: File, backup: File?, movedOriginal: Boolean) {
-        if (backup == null) return
-        if (movedOriginal) {
-            if (!backup.renameTo(finalFile)) {
-                if (backup.copyTo(finalFile, overwrite = true).isFile) {
-                    backup.delete()
-                } else {
-                    Timber.e("Could not restore the previous model file %s", finalFile.name)
-                }
-            }
+    private fun restoreAfterFailedPromotion(finalFile: File, backup: File?) {
+        if (backup != null) {
+            restoreBackup(finalFile, backup)
             return
         }
-        if (!finalFile.isFile) {
-            if (!backup.renameTo(finalFile) && !backup.copyTo(finalFile, overwrite = true).isFile) {
-                Timber.e("Could not restore the backed-up model file %s", finalFile.name)
+        if (finalFile.exists() && !finalFile.delete()) {
+            Timber.w("Could not remove the failed promoted file %s", finalFile.name)
+        }
+    }
+
+    private fun restoreBackup(finalFile: File, backup: File?) {
+        if (backup == null) return
+        if (finalFile.exists() && !finalFile.delete()) {
+            Timber.w("Could not remove the current model file before restoring %s", finalFile.name)
+        }
+        if (backup.renameTo(finalFile)) return
+        try {
+            if (backup.copyTo(finalFile, overwrite = true).isFile) {
+                if (!backup.delete()) {
+                    Timber.w("Could not delete the restored backup %s", backup.name)
+                }
             } else {
-                backup.delete()
+                Timber.e("Could not restore the previous model file %s", finalFile.name)
             }
-        } else {
-            backup.delete()
+        } catch (e: IOException) {
+            Timber.e(e, "Could not restore the previous model file %s", finalFile.name)
+        } catch (e: SecurityException) {
+            Timber.e(e, "Could not restore the previous model file %s", finalFile.name)
         }
     }
 
@@ -541,6 +614,9 @@ class AiModelDownloadManager(
         return try {
             source.copyTo(finalFile, overwrite = true).isFile && source.delete()
         } catch (e: IOException) {
+            Timber.e(e, "Failed to move the verified model into place")
+            false
+        } catch (e: SecurityException) {
             Timber.e(e, "Failed to move the verified model into place")
             false
         }
@@ -626,5 +702,6 @@ class AiModelDownloadManager(
         private const val HTTP_PARTIAL_CONTENT = 206
         private const val IMPORT_STAGING_PREFIX = ".import-"
         private const val PROBE_FILE_NAME = ".probe.properties"
+        private val MODEL_FILE_LOCKS = ConcurrentHashMap<String, ReentrantLock>()
     }
 }

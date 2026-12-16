@@ -75,6 +75,9 @@ internal class AiInferenceBarController(
     /** Optional run-id-aware fallback invoked when the cancelled run registered no handler. */
     internal var onRunCancelRequested: ((Long) -> Unit)? = null
 
+    /** Test seam observed after capturing a cancellation and before invoking its bound handler. */
+    internal var beforeCancelDispatchHook: (() -> Unit)? = null
+
     /** Lock shared with atomic commit sections so run invalidation cannot interleave. */
     internal val runStateLock: Any
         get() = lock
@@ -221,31 +224,41 @@ internal class AiInferenceBarController(
 
     /** Routes the bar action button: cancel while running, dismiss while failed. */
     fun onActionClicked() {
-        val shouldCancel = synchronized(lock) {
+        val cancellation = synchronized(lock) {
             if (!isVisible) return
             if (isFailed) {
                 closedRunId = activeRunId ?: latestRunId
                 closeVisible()
-                false
+                null
             } else {
-                true
+                captureCancellationLocked()
             }
-        }
-        if (shouldCancel) cancel()
+        } ?: return
+        dispatchCancellation(cancellation)
     }
 
     /** Cancels the running inference exactly once and hides the bar immediately. */
     fun cancel() {
         val cancellation = synchronized(lock) {
-            val runId = activeRunId ?: return
-            if (!isRunning || isCancelRequested) return
-            val handler = activeCancelHandler
-            activeCancelHandler = null
-            isCancelRequested = true
-            cancelledRunId = runId
-            closeVisible()
-            handler to runId
+            captureCancellationLocked() ?: return
         }
+        dispatchCancellation(cancellation)
+    }
+
+    /** Atomically consumes the active run's cancel slot; repeated callers observe no run. */
+    private fun captureCancellationLocked(): Pair<(() -> Unit)?, Long>? {
+        val runId = activeRunId ?: return null
+        if (!isRunning || isCancelRequested) return null
+        val handler = activeCancelHandler
+        activeCancelHandler = null
+        isCancelRequested = true
+        cancelledRunId = runId
+        closeVisible()
+        return handler to runId
+    }
+
+    private fun dispatchCancellation(cancellation: Pair<(() -> Unit)?, Long>) {
+        beforeCancelDispatchHook?.invoke()
         val (handler, runId) = cancellation
         when {
             handler != null -> handler.invoke()

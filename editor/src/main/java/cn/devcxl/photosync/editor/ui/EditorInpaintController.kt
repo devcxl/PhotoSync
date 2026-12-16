@@ -125,6 +125,12 @@ internal class EditorInpaintController(
     /** Per-run cancel hook set by [EditorInpaintToolHost] for the brush inference run. */
     internal var onInpaintInferenceCancel: ((Long) -> Unit)? = null
 
+    /** Test seam observed before the synchronous install-state read; no state lock is held. */
+    internal var beforeInstallStateReadHook: (() -> Unit)? = null
+
+    /** Test seam observed after the run re-check and before showing the install prompt. */
+    internal var beforeInstallPromptShowHook: (() -> Unit)? = null
+
     /** The initial values `EditorInpaintToolHost` pushes into the brush panel. */
     val initialBrushDiameterPx: Int
         get() = settings.inpaintBrushPx
@@ -218,7 +224,7 @@ internal class EditorInpaintController(
                     if (!inferenceBar.isRunCurrent(runId)) return@fold
                     Timber.e(error, "The local MI-GAN model was rejected")
                     inferenceBar.fail(runId, showInstallFailure(error))
-                    promptModelInstall()
+                    promptModelInstall(runId)
                 }
             )
         }
@@ -255,38 +261,58 @@ internal class EditorInpaintController(
         }
 
     override fun onInpaintFailed(runId: Long?, cause: Throwable) {
-        inferenceBar.withRunStateLock {
+        val pending = inferenceBar.withRunStateLock {
             if (runId == null) {
-                if (inferenceBar.hasActiveRun()) return@withRunStateLock
+                if (inferenceBar.hasActiveRun()) return@withRunStateLock null
             } else if (!inferenceBar.isRunCurrent(runId)) {
-                return@withRunStateLock
+                return@withRunStateLock null
             }
-            when (cause) {
+            val effect = when (cause) {
                 is InpaintUserMessageException -> {
                     val message = context.getString(
                         cause.messageRes,
                         *cause.messageArgs.toTypedArray()
                     )
                     failInference(runId, message)
-                    showToast(cause.messageRes, *cause.messageArgs.toTypedArray())
+                    FailureEffect.Toast(cause.messageRes, cause.messageArgs)
                 }
                 is MiGanInpaintException -> when (cause.reason) {
                     MiGanFailureReason.MODEL_MISSING -> {
                         failInference(runId, context.getString(R.string.editor_inpaint_failed))
-                        promptModelInstall()
+                        FailureEffect.PromptModelInstall
                     }
                     else -> {
                         failInference(runId, context.getString(R.string.editor_inpaint_failed))
-                        showToast(R.string.editor_inpaint_failed)
+                        FailureEffect.Toast(R.string.editor_inpaint_failed)
                     }
                 }
                 else -> {
-                    Timber.e(cause, "Inpainting failed")
                     failInference(runId, context.getString(R.string.editor_inpaint_failed))
-                    showToast(R.string.editor_inpaint_failed)
+                    FailureEffect.Toast(R.string.editor_inpaint_failed, log = cause)
                 }
             }
+            val failedRunId = inferenceBar.activeRunId ?: return@withRunStateLock null
+            failedRunId to effect
+        } ?: return
+        val (failedRunId, effect) = pending
+        if (!inferenceBar.isRunCurrent(failedRunId)) return
+        when (effect) {
+            is FailureEffect.Toast -> {
+                effect.log?.let { Timber.e(it, "Inpainting failed") }
+                showToast(effect.messageRes, *effect.args.toTypedArray())
+            }
+            FailureEffect.PromptModelInstall -> promptModelInstall(failedRunId)
         }
+    }
+
+    private sealed interface FailureEffect {
+        data class Toast(
+            val messageRes: Int,
+            val args: List<Any> = emptyList(),
+            val log: Throwable? = null
+        ) : FailureEffect
+
+        data object PromptModelInstall : FailureEffect
     }
 
     private fun failInference(runId: Long?, message: CharSequence) {
@@ -548,7 +574,9 @@ internal class EditorInpaintController(
         }
     }
 
-    private fun promptModelInstall() {
+    private fun promptModelInstall(runId: Long) {
+        if (!inferenceBar.isRunCurrent(runId)) return
+        beforeInstallStateReadHook?.invoke()
         val spec = AiModelCatalog.MI_GAN_PIPELINE
         val state = AiModelInstallUi.idle(
             spec = spec,
@@ -556,6 +584,9 @@ internal class EditorInpaintController(
             partialBytes = downloads.partFile(spec).takeIf { it.isFile }?.length() ?: 0L,
             lastProbe = downloads.lastProbeResult(spec)
         )
+        if (!inferenceBar.isRunCurrent(runId)) return
+        beforeInstallPromptShowHook?.invoke()
+        if (!inferenceBar.isRunCurrent(runId)) return
         AiModelPromptDialog.show(
             context = context,
             spec = spec,
@@ -598,7 +629,7 @@ internal class EditorInpaintController(
                     if (!inferenceBar.isRunCurrent(runId)) return@fold
                     Timber.e(error, "The MI-GAN model download failed")
                     inferenceBar.fail(runId, showInstallFailure(error))
-                    promptModelInstall()
+                    promptModelInstall(runId)
                 }
             )
         }
