@@ -51,7 +51,8 @@ internal class EditorSubjectController(
     sourceProvider: () -> EditorSource?,
     private val onGraphCommitted: (EditGraph, EditParameterKey) -> Unit,
     onImportRequested: () -> Unit,
-    onRepaintRequested: () -> Unit
+    onRepaintRequested: () -> Unit,
+    private val feedback: EditorFeedback = NoOpEditorFeedback
 ) {
 
     /**
@@ -69,7 +70,8 @@ internal class EditorSubjectController(
         filesDir = filesDir,
         scope = scope,
         inferenceBar = inferenceBar,
-        onImportRequested = onImportRequested
+        onImportRequested = onImportRequested,
+        feedback = feedback
     )
     private val composites = SubjectCompositeRefresher(
         filesDir = filesDir,
@@ -84,7 +86,8 @@ internal class EditorSubjectController(
         inferenceBar = inferenceBar,
         sourceProvider = sourceProvider,
         composites = composites,
-        segmenter = segmenter
+        segmenter = segmenter,
+        feedback = feedback
     )
     private val committer = SubjectGraphCommitter(
         composites = composites,

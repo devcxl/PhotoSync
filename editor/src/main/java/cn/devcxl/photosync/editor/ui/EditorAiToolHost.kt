@@ -56,7 +56,8 @@ internal class EditorAiToolHost(
     launchImport: ((InputStream) -> Unit) -> Unit,
     private val panelProvider: () -> EditorPanelController,
     private val onPreviewGraph: (EditGraph) -> Unit,
-    private val onRawDenoiseCancel: () -> Unit = {}
+    private val onRawDenoiseCancel: () -> Unit = {},
+    private val feedback: EditorFeedback = NoOpEditorFeedback
 ) {
 
     private val inferenceBar = AiInferenceBarController(
@@ -94,7 +95,8 @@ internal class EditorAiToolHost(
             filesDir = filesDir,
             scope = scope,
             inferenceBar = inferenceBar,
-            onImportRequested = { launchImport(::importRawDenoiseModel) }
+            onImportRequested = { launchImport(::importRawDenoiseModel) },
+            feedback = feedback
         )
         subjectController = EditorSubjectController(
             context = context,
@@ -107,7 +109,8 @@ internal class EditorAiToolHost(
             sourceProvider = { previewSession.source },
             onGraphCommitted = { _, _ -> onGraphChanged() },
             onImportRequested = { launchImport(subjectController::importModel) },
-            onRepaintRequested = onRepaintRequested
+            onRepaintRequested = onRepaintRequested,
+            feedback = feedback
         )
         skyController = EditorSkyController(
             context = context,
@@ -119,7 +122,8 @@ internal class EditorAiToolHost(
             scope = scope,
             onGraphEdited = { graph, _ -> onPreviewGraph(graph) },
             onGraphCommitted = { _, _ -> onGraphChanged() },
-            onUiRefresh = { panelProvider().refresh() }
+            onUiRefresh = { panelProvider().refresh() },
+            feedback = feedback
         )
         inpaintTools = EditorInpaintToolHost(
             context = context,
@@ -140,7 +144,8 @@ internal class EditorAiToolHost(
             onSubjectCompositeStale = {
                 subjectController.refreshSourceComposite(undoController.currentGraph)
             },
-            launchImport = launchImport
+            launchImport = launchImport,
+            feedback = feedback
         )
         binding.subjectPanel.root.gradingListener = object : SubjectPanelView.GradingListener {
             override fun onSubjectAdjusted(subject: SubjectOps) =
@@ -162,7 +167,8 @@ internal class EditorAiToolHost(
             onGraphCommitted = { onGraphChanged() },
             onCloudLayerPreview = { layer ->
                 onPreviewGraph(undoController.currentGraph.copy(cloudLayer = layer))
-            }
+            },
+            feedback = feedback
         )
         cloud.installGeometryGuard(undoController)
     }

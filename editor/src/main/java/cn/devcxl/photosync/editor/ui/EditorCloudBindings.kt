@@ -2,7 +2,6 @@ package cn.devcxl.photosync.editor.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.widget.Toast
 
 import kotlinx.coroutines.CoroutineScope
 
@@ -60,7 +59,8 @@ internal class EditorCloudHostBridge(
     private val subjectMaskProvider: () -> SubjectMask?,
     private val onConsentAccepted: () -> Unit,
     private val onGraphChanged: (EditGraph) -> Unit,
-    private val onCloudLayerPreview: (CloudEditLayerRef?) -> Unit
+    private val onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
+    private val feedback: EditorFeedback = NoOpEditorFeedback
 ) : EditorCloudHost {
 
     override fun currentPostPassABitmap(): Bitmap? = postPassAProvider()
@@ -80,8 +80,8 @@ internal class EditorCloudHostBridge(
 
     override fun hideProgress() = inferenceBar.dismiss()
 
-    override fun showToast(messageRes: Int) {
-        Toast.makeText(context, messageRes, Toast.LENGTH_SHORT).show()
+    override fun showFeedback(messageRes: Int) {
+        feedback.show(messageRes)
     }
 
     override fun showConsentDialog(onAccepted: () -> Unit) {
@@ -123,7 +123,8 @@ internal object EditorCloudBindings {
         paintedMaskProvider: () -> Bitmap?,
         subjectMaskProvider: () -> SubjectMask?,
         onGraphCommitted: (EditGraph) -> Unit,
-        onCloudLayerPreview: (CloudEditLayerRef?) -> Unit
+        onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
+        feedback: EditorFeedback = NoOpEditorFeedback
     ): EditorCloudController {
         val providers = ConfigStoreCloudProviderSource(CloudProviderConfigStore(context))
         val consent = CloudConsentStore(context)
@@ -137,7 +138,8 @@ internal object EditorCloudBindings {
                 subjectMaskProvider = subjectMaskProvider,
                 onConsentAccepted = consent::accept,
                 onGraphChanged = onGraphCommitted,
-                onCloudLayerPreview = onCloudLayerPreview
+                onCloudLayerPreview = onCloudLayerPreview,
+                feedback = feedback
             ),
             panel = CloudPanelAdapter(binding.cloudPanelView, panelProvider),
             undoController = undoController,
