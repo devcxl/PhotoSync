@@ -7,7 +7,9 @@ import android.content.Context
 import android.view.View
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -47,7 +49,8 @@ internal class RawDenoiseModelInstaller(
     private val modalTrigger: () -> View? = { null },
     private val downloads: AiModelDownloadManager = AiModelDownloadManager(
         File(filesDir, AiModelCatalog.MODELS_DIR_NAME)
-    )
+    ),
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) {
 
     private val spec: AiModelSpec = AiModelCatalog.RAW_DENOISE_TREENET_LIGHT
@@ -58,6 +61,8 @@ internal class RawDenoiseModelInstaller(
     private var activeBarToken: Long? = null
     private var pendingReady: (() -> Unit)? = null
     private var installStarted = false
+
+    private data class TaskStart(val generation: Long, val previousJob: Job?)
 
     /** True when the verified artifact is already installed. */
     fun isInstalled(): Boolean = downloads.isInstalled(spec)
@@ -141,20 +146,24 @@ internal class RawDenoiseModelInstaller(
     /** Downloads the pinned artifact and invokes the remembered readiness callback. */
     fun download() {
         val token = AiModelDownloadCancellation()
-        val generation = beginTask(token)
+        val start = beginTask(token)
+        val generation = start.generation
         val launched = scope.launch {
             var barToken: Long? = null
             try {
+                start.previousJob?.join()
                 if (!isCurrentTask(generation)) return@launch
-                barToken = showTaskBar(
+                val shownToken = showTaskBar(
                     generation,
                     context.getString(R.string.editor_subject_model_downloading)
                 ) ?: return@launch
+                barToken = shownToken
                 val result = downloads.download(
                     spec = spec,
                     onProgress = { ratio ->
                         if (isCurrentTask(generation)) {
-                            inferenceBar.updateProgress((ratio * 100).toInt().coerceIn(0, 100))
+                            val percent = (ratio * 100).toInt().coerceIn(0, 100)
+                            postTaskProgress(generation, shownToken, percent)
                         }
                     },
                     cancellation = token
@@ -186,16 +195,19 @@ internal class RawDenoiseModelInstaller(
 
     /** Imports a SAF-selected `.onnx` file and invokes the remembered readiness callback. */
     fun import(input: InputStream) {
-        val generation = beginTask(newCancellation = null)
+        val start = beginTask(newCancellation = null)
+        val generation = start.generation
         val launched = try {
             EditorImportStreams.launchConsuming(scope, input) { stream ->
                 var barToken: Long? = null
                 try {
+                    start.previousJob?.join()
                     if (!isCurrentTask(generation)) return@launchConsuming
-                    barToken = showTaskBar(
+                    val shownToken = showTaskBar(
                         generation,
                         context.getString(R.string.editor_subject_model_importing)
                     ) ?: return@launchConsuming
+                    barToken = shownToken
                     val result = downloads.importLocal(spec, stream)
                     if (!isCurrentTask(generation)) return@launchConsuming
                     dismissTaskBar(generation, barToken)
@@ -226,7 +238,7 @@ internal class RawDenoiseModelInstaller(
         assignJob(generation, launched)
     }
 
-    private fun beginTask(newCancellation: AiModelDownloadCancellation?): Long {
+    private fun beginTask(newCancellation: AiModelDownloadCancellation?): TaskStart {
         val previousJob: Job?
         val previousCancellation: AiModelDownloadCancellation?
         val previousBarToken: Long?
@@ -244,7 +256,18 @@ internal class RawDenoiseModelInstaller(
         previousCancellation?.cancel()
         previousJob?.cancel()
         previousBarToken?.let { inferenceBar.dismissIfCurrent(it) }
-        return generation
+        return TaskStart(generation, previousJob)
+    }
+
+    private fun postTaskProgress(generation: Long, barToken: Long, percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        scope.launch(mainDispatcher) {
+            val ownsBar = synchronized(taskLock) {
+                generation == taskGeneration && activeBarToken == barToken
+            }
+            if (!ownsBar) return@launch
+            inferenceBar.updateProgressIfCurrent(barToken, clamped)
+        }
     }
 
     private fun assignJob(generation: Long, launched: Job) {

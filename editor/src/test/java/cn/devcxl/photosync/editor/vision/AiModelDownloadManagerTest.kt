@@ -6,9 +6,15 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -535,6 +541,102 @@ class AiModelDownloadManagerTest {
         assertEquals(AiModelProbeOutcome.FAILED, reread.outcome)
         assertEquals(AiModelFailureReason.SOURCE_GONE, reread.failureReason)
         assertTrue(reread.sourceGone)
+    }
+
+    @Test
+    fun shouldSerializeCanceledTransferAndKeepNextDownloadIntact() = runBlocking {
+        val urlA = "https://mirror.example/race-a"
+        val urlB = "https://mirror.example/race-b"
+        val specA = spec(
+            listOf(urlA),
+            id = "race-model",
+            fileName = "race.onnx",
+            byteSize = payload.size.toLong(),
+            sha256 = sha256Of(payload)
+        )
+        val specB = specA.copy(mirrorUrls = listOf(urlB))
+        val wrongPayload = ByteArray(payload.size) { 0x3A }
+        val aBlocked = CountDownLatch(1)
+        val aRelease = CountDownLatch(1)
+        val bOpened = CountDownLatch(1)
+
+        val sourceA = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse =
+                ModelHttpResponse(
+                    statusCode = 200,
+                    totalBytes = wrongPayload.size.toLong(),
+                    body = object : InputStream() {
+                        private var gated = false
+
+                        override fun read(): Int = read(ByteArray(1), 0, 1)
+
+                        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                            if (!gated) {
+                                gated = true
+                                aBlocked.countDown()
+                                aRelease.await(5, TimeUnit.SECONDS)
+                            }
+                            return -1
+                        }
+                    }
+                )
+        }
+        val sourceB = object : ModelHttpSource {
+            override fun open(url: String, rangeStart: Long): ModelHttpResponse {
+                bOpened.countDown()
+                val body = if (rangeStart > 0L) {
+                    payload.copyOfRange(rangeStart.toInt(), payload.size)
+                } else {
+                    payload
+                }
+                return ModelHttpResponse(
+                    statusCode = if (rangeStart > 0L) 206 else 200,
+                    totalBytes = body.size.toLong(),
+                    body = ByteArrayInputStream(body)
+                )
+            }
+        }
+        val managerA = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceA,
+            ioDispatcher = Dispatchers.IO
+        )
+        val managerB = AiModelDownloadManager(
+            modelsRootDir = tempDir,
+            http = sourceB,
+            ioDispatcher = Dispatchers.IO
+        )
+        val tokenA = AiModelDownloadCancellation()
+
+        val jobA = launch(Dispatchers.Default) {
+            runCatching { managerA.download(specA, cancellation = tokenA) }
+        }
+        assertTrue("A transfer should block in its body", aBlocked.await(5, TimeUnit.SECONDS))
+        tokenA.cancel()
+        jobA.cancel()
+        val jobB = async(Dispatchers.Default) { managerB.download(specB) }
+        delay(50)
+        assertFalse(
+            "B must wait for the canceled A transfer to exit before touching the shared part file",
+            bOpened.await(200, TimeUnit.MILLISECONDS)
+        )
+
+        aRelease.countDown()
+        val resultB = withTimeout(5_000) { jobB.await() }
+        jobA.join()
+
+        assertTrue("B download should verify and install", resultB.isSuccess)
+        assertTrue(managerB.isInstalled(specB))
+        assertTrue(managerB.modelFile(specB).readBytes().contentEquals(payload))
+        assertFalse(managerB.partFile(specB).exists())
+        assertEquals(
+            setOf("race.onnx", ".probe.properties"),
+            managerB.modelDir(specB).listFiles()?.map { it.name }?.toSet()
+        )
+        assertFalse(
+            "canceled A must not publish or overwrite B with its bytes",
+            managerB.modelFile(specB).readBytes().contentEquals(wrongPayload)
+        )
     }
 
     @Test

@@ -7,6 +7,7 @@ import android.content.Context
 import android.view.View
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -100,15 +101,16 @@ internal class EditorInpaintController(
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val sourceReader: InpaintSourceReader = InpaintSourceReader(),
     private val modalRequester: EditorModalRequester? = null,
-    private val modalTrigger: () -> View? = { null }
+    private val modalTrigger: () -> View? = { null },
+    private val downloads: AiModelDownloadManager = AiModelDownloadManager(
+        modelsRootDir = File(filesDir, AiModelCatalog.MODELS_DIR_NAME),
+        variantCompatibility = InpaintVariantDetector().compatibility()
+    ),
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) : InpaintBrushController.Host {
 
     private val assets = AiAssetStore(filesDir)
     private val settings = EditorSettings(context)
-    private val downloads = AiModelDownloadManager(
-        modelsRootDir = File(filesDir, AiModelCatalog.MODELS_DIR_NAME),
-        variantCompatibility = InpaintVariantDetector().compatibility()
-    )
 
     /**
      * The process-wide ORT owner, or a private fallback for hosts that did not inject one.
@@ -127,6 +129,9 @@ internal class EditorInpaintController(
     private var installCancellation: AiModelDownloadCancellation? = null
     private var installGeneration: Long = 0L
     private var installBarToken: Long? = null
+    private var inferenceBarToken: Long? = null
+
+    private data class InstallTaskStart(val generation: Long, val previousJob: Job?)
 
     /** The initial values `EditorInpaintToolHost` pushes into the brush panel. */
     val initialBrushDiameterPx: Int
@@ -180,11 +185,8 @@ internal class EditorInpaintController(
             installBarToken = null
             installGeneration++
         }
-        if (previousCancellation != null) {
-            previousCancellation.cancel()
-        } else {
-            previousJob?.cancel()
-        }
+        previousCancellation?.cancel()
+        previousJob?.cancel()
         previousBarToken?.let { inferenceBar.dismissIfCurrent(it) }
     }
 
@@ -200,16 +202,19 @@ internal class EditorInpaintController(
 
     /** Persists a user-selected `.onnx` file and continues the pending removal. */
     fun importModel(input: InputStream) {
-        val generation = beginInstallTask(newCancellation = null)
+        val start = beginInstallTask(newCancellation = null)
+        val generation = start.generation
         val launched = try {
             EditorImportStreams.launchConsuming(scope, input) { stream ->
                 var barToken: Long? = null
                 try {
+                    start.previousJob?.join()
                     if (!isInstallCurrent(generation)) return@launchConsuming
-                    barToken = showInstallBar(
+                    val shownToken = showInstallBar(
                         generation,
                         context.getString(R.string.editor_inpaint_model_importing)
                     ) ?: return@launchConsuming
+                    barToken = shownToken
                     val result = downloads.importLocalAny(
                         candidates = AiModelCatalog.importCandidates(AiModelCatalog.MI_GAN_PIPELINE),
                         input = stream
@@ -255,16 +260,33 @@ internal class EditorInpaintController(
         onCanvasTransform(transform)
 
     override fun onInpaintInferenceStarted() {
-        inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
+        val token = inferenceBar.show(context.getString(R.string.editor_inpaint_inference_running))
+        synchronized(installLock) {
+            inferenceBarToken = token
+        }
     }
 
     override fun onInpaintInferenceProgress(percent: Int) {
-        // Reported from the inference dispatcher: the bar belongs to the main thread.
-        scope.launch { inferenceBar.updateProgress(percent) }
+        val token = synchronized(installLock) { inferenceBarToken } ?: return
+        val clamped = percent.coerceIn(0, 100)
+        scope.launch(mainDispatcher) {
+            val ownsBar = synchronized(installLock) {
+                inferenceBarToken == token
+            }
+            if (!ownsBar) return@launch
+            inferenceBar.updateProgressIfCurrent(token, clamped)
+        }
     }
 
     override fun onInpaintInferenceFinished() {
-        inferenceBar.dismiss()
+        val token = synchronized(installLock) {
+            val current = inferenceBarToken
+            inferenceBarToken = null
+            current
+        }
+        scope.launch(mainDispatcher) {
+            if (token != null) inferenceBar.dismissIfCurrent(token)
+        }
     }
 
     override fun onInpaintFailed(cause: Throwable) {
@@ -477,7 +499,6 @@ internal class EditorInpaintController(
     }
 
     private fun promptModelInstall() {
-        inferenceBar.dismiss()
         val spec = AiModelCatalog.MI_GAN_PIPELINE
         val state = AiModelInstallUi.idle(
             spec = spec,
@@ -509,26 +530,25 @@ internal class EditorInpaintController(
 
     private fun downloadModel() {
         val token = AiModelDownloadCancellation()
-        val generation = beginInstallTask(token)
+        val start = beginInstallTask(token)
+        val generation = start.generation
         val launched = scope.launch {
             var barToken: Long? = null
             try {
+                start.previousJob?.join()
                 if (!isInstallCurrent(generation)) return@launch
                 val spec = AiModelCatalog.MI_GAN_PIPELINE
-                barToken = showInstallBar(
+                val shownToken = showInstallBar(
                     generation,
                     context.getString(R.string.editor_inpaint_model_downloading)
                 ) ?: return@launch
+                barToken = shownToken
                 val result = downloads.download(
                     spec = spec,
                     onProgress = { progress ->
                         if (isInstallCurrent(generation)) {
                             val percent = (progress * PROGRESS_SCALE).toInt().coerceIn(0, 100)
-                            scope.launch {
-                                if (isInstallCurrent(generation)) {
-                                    inferenceBar.updateProgress(percent)
-                                }
-                            }
+                            postInstallProgress(generation, shownToken, percent)
                         }
                     },
                     cancellation = token
@@ -571,7 +591,7 @@ internal class EditorInpaintController(
         onConfirmRequested()
     }
 
-    private fun beginInstallTask(newCancellation: AiModelDownloadCancellation?): Long {
+    private fun beginInstallTask(newCancellation: AiModelDownloadCancellation?): InstallTaskStart {
         val previousJob: Job?
         val previousCancellation: AiModelDownloadCancellation?
         val previousBarToken: Long?
@@ -588,7 +608,18 @@ internal class EditorInpaintController(
         previousCancellation?.cancel()
         previousJob?.cancel()
         previousBarToken?.let { inferenceBar.dismissIfCurrent(it) }
-        return generation
+        return InstallTaskStart(generation, previousJob)
+    }
+
+    private fun postInstallProgress(generation: Long, barToken: Long, percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        scope.launch(mainDispatcher) {
+            val ownsBar = synchronized(installLock) {
+                generation == installGeneration && installBarToken == barToken
+            }
+            if (!ownsBar) return@launch
+            inferenceBar.updateProgressIfCurrent(barToken, clamped)
+        }
     }
 
     private fun assignInstallJob(generation: Long, launched: Job) {

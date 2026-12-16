@@ -8,6 +8,8 @@ import android.view.View
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -290,6 +292,8 @@ internal class SubjectMaskWorkflow(
             awaitingMask = false
             return
         }
+        // A canceled install/inference coroutine must not commit its late result over a newer run.
+        currentCoroutineContext().ensureActive()
         val current = undoController.currentGraph
         val base = current.subject.copy(
             maskRef = result.maskRef,

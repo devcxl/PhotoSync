@@ -116,6 +116,28 @@ class AiInferenceBarControllerTest {
     }
 
     @Test
+    fun shouldIgnoreTokenScopedProgressAndLabelUpdatesAfterAnotherRunTakesOver() {
+        val host = FakeHost()
+        val controller = AiInferenceBarController(host) { }
+        val first = controller.show("sky segmentation", initialProgress = 20)
+        val second = controller.show("RAW denoise", initialProgress = 40)
+
+        assertFalse(controller.updateProgressIfCurrent(first, 90))
+        assertFalse(controller.updateLabelIfCurrent(first, "stale"))
+        assertEquals(40, controller.progress)
+        assertEquals(40, host.progressValue)
+        assertEquals("RAW denoise", host.labelText.toString())
+        assertFalse(controller.isCurrent(first))
+
+        assertTrue(controller.isCurrent(second))
+        assertTrue(controller.updateLabelIfCurrent(second, "RAW denoise 2/4"))
+        assertTrue(controller.updateProgressIfCurrent(second, 65))
+        assertEquals(65, controller.progress)
+        assertEquals(65, host.progressValue)
+        assertEquals("RAW denoise 2/4", host.labelText.toString())
+    }
+
+    @Test
     fun shouldDismissOnlyWhenTheRunTokenIsStillCurrent() {
         val host = FakeHost()
         val controller = AiInferenceBarController(host) { }

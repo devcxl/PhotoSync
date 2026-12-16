@@ -5,12 +5,14 @@ import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -42,7 +44,7 @@ import timber.log.Timber
  *
  * Blocking work runs on [ioDispatcher]; the class itself has no Android dependency.
  */
-class AiModelDownloadManager(
+open class AiModelDownloadManager(
     private val modelsRootDir: File,
     private val http: ModelHttpSource = HttpUrlConnectionSource(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -53,13 +55,13 @@ class AiModelDownloadManager(
     private val probes = AiModelProbeStore(modelsRootDir)
 
     /** The per-model directory under `<modelsRoot>/<model-id>/`. */
-    fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
+    open fun modelDir(spec: AiModelSpec): File = File(modelsRootDir, spec.id)
 
     /** The final verified model path, whether or not it exists yet. */
-    fun modelFile(spec: AiModelSpec): File = File(modelDir(spec), spec.fileName)
+    open fun modelFile(spec: AiModelSpec): File = File(modelDir(spec), spec.fileName)
 
     /** The partial download path kept across attempts for the `Range` resume. */
-    fun partFile(spec: AiModelSpec): File = File(modelDir(spec), spec.partFileName)
+    open fun partFile(spec: AiModelSpec): File = File(modelDir(spec), spec.partFileName)
 
     /**
      * Cheap installed check used by the settings list: the final file exists with the pinned size.
@@ -67,13 +69,13 @@ class AiModelDownloadManager(
      * The SHA-256 is not recomputed here because that would hash tens of megabytes on every list
      * refresh; [download] verifies it before reusing a file.
      */
-    fun isInstalled(spec: AiModelSpec): Boolean {
+    open fun isInstalled(spec: AiModelSpec): Boolean {
         val file = modelFile(spec)
         return spec.hasPinnedArtifact && file.isFile && file.length() == spec.byteSize
     }
 
     /** The last real probe recorded for [spec], or a "not probed" result. */
-    fun lastProbeResult(spec: AiModelSpec): AiModelProbeResult = probes.read(spec)
+    open fun lastProbeResult(spec: AiModelSpec): AiModelProbeResult = probes.read(spec)
 
     /** Bytes currently occupied by [spec], including a partial download. */
     fun bytesOnDisk(spec: AiModelSpec): Long = AiModelTransferHelper.totalBytes(modelDir(spec))
@@ -100,25 +102,36 @@ class AiModelDownloadManager(
      *   resume.
      * @return The verified model file, or a failure carrying [AiModelInstallException].
      */
-    suspend fun download(
+    open suspend fun download(
         spec: AiModelSpec,
         onProgress: (Float) -> Unit = {},
         forceRedownload: Boolean = false,
         cancellation: AiModelDownloadCancellation? = null
     ): Result<File> = withContext(ioDispatcher) {
+        withModelLocks(listOf(spec)) {
+            downloadSerialized(spec, onProgress, forceRedownload, cancellation)
+        }
+    }
+
+    private suspend fun downloadSerialized(
+        spec: AiModelSpec,
+        onProgress: (Float) -> Unit,
+        forceRedownload: Boolean,
+        cancellation: AiModelDownloadCancellation?
+    ): Result<File> {
         if (!spec.isDownloadable) {
-            return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
+            return installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
         if (!forceRedownload) {
             val cached = verifiedFileOnDisk(spec)
             if (cached != null) {
                 onProgress(1f)
-                return@withContext Result.success(cached)
+                return Result.success(cached)
             }
         }
         if (!ensureModelDir(spec)) {
             probes.record(spec, AiModelProbeOutcome.FAILED, AiModelFailureReason.STORAGE_FAILURE)
-            return@withContext installFailure(AiModelFailureReason.STORAGE_FAILURE)
+            return installFailure(AiModelFailureReason.STORAGE_FAILURE)
         }
         if (!forceRedownload) discardInvalidFinalFile(spec)
         val failures = mutableListOf<AiModelFailureReason>()
@@ -132,7 +145,13 @@ class AiModelDownloadManager(
                 }
                 when (val outcome = transfer(spec, url, onProgress, cancellation)) {
                     TransferOutcome.SUCCESS -> {
+                        if (stopIfCancelled(spec, cancellation)) {
+                            return installFailure(AiModelFailureReason.TRANSPORT)
+                        }
                         val failure = verifyPartFile(spec)
+                        if (stopIfCancelled(spec, cancellation)) {
+                            return installFailure(AiModelFailureReason.TRANSPORT)
+                        }
                         if (failure != null) {
                             failures += failure
                             partFile(spec).delete()
@@ -145,17 +164,20 @@ class AiModelDownloadManager(
                             Timber.w("Model mirror %s served a file with an unexpected signature", url)
                             continue
                         }
+                        if (stopIfCancelled(spec, cancellation)) {
+                            return installFailure(AiModelFailureReason.TRANSPORT)
+                        }
                         if (!promotePartFile(spec)) {
                             probes.record(
                                 spec,
                                 AiModelProbeOutcome.FAILED,
                                 AiModelFailureReason.STORAGE_FAILURE
                             )
-                            return@withContext installFailure(AiModelFailureReason.STORAGE_FAILURE)
+                            return installFailure(AiModelFailureReason.STORAGE_FAILURE)
                         }
                         deleteStaleFiles(spec)
                         probes.record(spec, AiModelProbeOutcome.SUCCEEDED, null)
-                        return@withContext Result.success(modelFile(spec))
+                        return Result.success(modelFile(spec))
                     }
                     TransferOutcome.CANCELLED -> {
                         wasCancelled = true
@@ -174,7 +196,7 @@ class AiModelDownloadManager(
                 if (wasCancelled) AiModelProbeOutcome.CANCELLED else AiModelProbeOutcome.FAILED,
                 reason
             )
-            installFailure(reason)
+            return installFailure(reason)
         } catch (e: CancellationException) {
             // The coroutine was cancelled externally. The .part file is never deleted here, so a
             // later attempt resumes, but a cancelled context cannot carry a Result back to the UI.
@@ -184,6 +206,16 @@ class AiModelDownloadManager(
             runCatching { http.close() }
                 .onFailure { Timber.w(it, "Failed to close the model HTTP source") }
         }
+    }
+
+    private suspend fun stopIfCancelled(
+        spec: AiModelSpec,
+        cancellation: AiModelDownloadCancellation?
+    ): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (cancellation?.isCancelled != true) return false
+        probes.record(spec, AiModelProbeOutcome.CANCELLED, AiModelFailureReason.TRANSPORT)
+        return true
     }
 
     /**
@@ -196,7 +228,7 @@ class AiModelDownloadManager(
      * @param onProgress Receives the completion ratio in `[0, 1]`; called on [ioDispatcher].
      * @return The verified model file, or a failure carrying [AiModelInstallException].
      */
-    suspend fun importLocal(
+    open suspend fun importLocal(
         spec: AiModelSpec,
         input: InputStream,
         onProgress: (Float) -> Unit = {}
@@ -209,7 +241,7 @@ class AiModelDownloadManager(
      * generator file: the stream is staged once, then matched against the pinned length and SHA-256
      * of every supported entry. The first matching candidate wins.
      */
-    suspend fun importLocalAny(
+    open suspend fun importLocalAny(
         candidates: List<AiModelSpec>,
         input: InputStream,
         onProgress: (Float) -> Unit = {}
@@ -218,51 +250,64 @@ class AiModelDownloadManager(
         if (pinned.isEmpty()) {
             return@withContext installFailure(AiModelFailureReason.NOT_AVAILABLE)
         }
+        withModelLocks(pinned) {
+            importLocalAnySerialized(pinned, input, onProgress)
+        }
+    }
+
+    private suspend fun importLocalAnySerialized(
+        pinned: List<AiModelSpec>,
+        input: InputStream,
+        onProgress: (Float) -> Unit
+    ): Result<File> {
         val reportSpec = pinned.first()
         fun fail(reason: AiModelFailureReason, cause: Throwable? = null): Result<File> {
             probes.record(reportSpec, AiModelProbeOutcome.FAILED, reason)
             return installFailure(reason, cause)
         }
         if (!ensureModelsRoot()) {
-            return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
+            return fail(AiModelFailureReason.STORAGE_FAILURE)
         }
         val staging = try {
             File.createTempFile(IMPORT_STAGING_PREFIX, ".part", modelsRootDir)
         } catch (e: IOException) {
             Timber.e(e, "Could not create an import staging file")
-            return@withContext fail(AiModelFailureReason.STORAGE_FAILURE, e)
+            return fail(AiModelFailureReason.STORAGE_FAILURE, e)
         }
         try {
             val bound = pinned.maxByOrNull { it.byteSize } ?: pinned.first()
             FileOutputStream(staging).use { output ->
                 AiModelTransferHelper.copyBounded(bound, input, output, onProgress)?.let { failure ->
-                    return@withContext fail(failure)
+                    return fail(failure)
                 }
             }
+            currentCoroutineContext().ensureActive()
             val length = staging.length()
             val candidatesOfSize = pinned.filter { it.byteSize == length }
             if (candidatesOfSize.isEmpty()) {
-                return@withContext fail(AiModelFailureReason.SIZE_MISMATCH)
+                return fail(AiModelFailureReason.SIZE_MISMATCH)
             }
             val digestHex = digest(staging)
+            currentCoroutineContext().ensureActive()
             val matched = candidatesOfSize.firstOrNull {
                 it.sha256.equals(digestHex, ignoreCase = true)
-            } ?: return@withContext fail(AiModelFailureReason.CHECKSUM_MISMATCH)
+            } ?: return fail(AiModelFailureReason.CHECKSUM_MISMATCH)
             if (!variantCompatibility.accepts(staging, matched.variantHint)) {
-                return@withContext fail(AiModelFailureReason.INCOMPATIBLE)
+                return fail(AiModelFailureReason.INCOMPATIBLE)
             }
+            currentCoroutineContext().ensureActive()
             if (!ensureModelDir(matched)) {
-                return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
+                return fail(AiModelFailureReason.STORAGE_FAILURE)
             }
             if (!promoteStagedFile(staging, matched)) {
-                return@withContext fail(AiModelFailureReason.STORAGE_FAILURE)
+                return fail(AiModelFailureReason.STORAGE_FAILURE)
             }
             deleteStaleFiles(matched)
             probes.record(matched, AiModelProbeOutcome.SUCCEEDED, null)
-            Result.success(modelFile(matched))
+            return Result.success(modelFile(matched))
         } catch (e: IOException) {
             Timber.e(e, "Failed to copy the selected ONNX file into the model directory")
-            fail(AiModelFailureReason.STORAGE_FAILURE, e)
+            return fail(AiModelFailureReason.STORAGE_FAILURE, e)
         } finally {
             if (staging.exists() && !staging.delete()) {
                 Timber.w("Could not delete the import staging file %s", staging.name)
@@ -278,7 +323,7 @@ class AiModelDownloadManager(
      *
      * @return `true` when the directory is gone afterwards.
      */
-    fun delete(spec: AiModelSpec): Boolean {
+    open fun delete(spec: AiModelSpec): Boolean {
         val directory = modelDir(spec)
         if (!directory.exists()) return true
         return directory.deleteRecursively()
@@ -435,6 +480,45 @@ class AiModelDownloadManager(
         else -> AiModelFailureReason.TRANSPORT
     }
 
+    private fun modelLock(spec: AiModelSpec): Pair<String, Mutex> {
+        val directory = modelDir(spec)
+        val key = try {
+            directory.canonicalPath
+        } catch (_: Exception) {
+            directory.absoluteFile.normalize().path
+        }
+        return key to modelLocks.computeIfAbsent(key) { Mutex() }
+    }
+
+    /**
+     * Serializes transfer and publication for every model directory touched by [specs].
+     *
+     * Locks are acquired in canonical-path order so concurrent import candidates cannot deadlock.
+     * Waiting on the lock suspends on the caller's dispatcher, so cancelling a waiting download
+     * never blocks a UI thread or the canceled transfer's cleanup.
+     */
+    private suspend fun <T> withModelLocks(
+        specs: Collection<AiModelSpec>,
+        block: suspend () -> T
+    ): T {
+        val locks = specs
+            .map { modelLock(it) }
+            .distinctBy { it.first }
+            .sortedBy { it.first }
+        val acquired = mutableListOf<Mutex>()
+        try {
+            for ((_, mutex) in locks) {
+                mutex.lock()
+                acquired += mutex
+            }
+            return block()
+        } finally {
+            for (mutex in acquired.asReversed()) {
+                mutex.unlock()
+            }
+        }
+    }
+
     private fun installFailure(
         reason: AiModelFailureReason,
         cause: Throwable? = null
@@ -452,6 +536,7 @@ class AiModelDownloadManager(
     }
 
     private companion object {
+        private val modelLocks = ConcurrentHashMap<String, Mutex>()
         private const val HTTP_PARTIAL_CONTENT = 206
         private const val IMPORT_STAGING_PREFIX = ".import-"
         private const val PROBE_FILE_NAME = ".probe.properties"
