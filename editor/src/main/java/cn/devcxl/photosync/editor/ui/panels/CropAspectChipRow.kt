@@ -2,6 +2,7 @@ package cn.devcxl.photosync.editor.ui.panels
 
 import android.content.Context
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.TextView
 
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -20,6 +21,7 @@ internal class CropAspectChipRow(
 
     private val density = context.resources.displayMetrics.density
     private val chipViews = mutableMapOf<String, TextView>()
+    private var lastActiveKey: String? = null
 
     init {
         binding.aspectChipContainer.removeAllViews()
@@ -48,6 +50,28 @@ internal class CropAspectChipRow(
         chipViews.forEach { (key, view) ->
             PanelChipFactory.applySelection(context, view, key == activeKey)
         }
+        if (activeKey != lastActiveKey && chipViews.containsKey(activeKey)) {
+            lastActiveKey = activeKey
+            ensureSelectedVisible(activeKey, postWhenUnlaidOut = true)
+        }
+    }
+
+    private fun ensureSelectedVisible(key: String, postWhenUnlaidOut: Boolean) {
+        val chip = chipViews[key] ?: return
+        val scroll: HorizontalScrollView = binding.aspectChipScroll
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
+        if (viewport <= 0 || chip.width <= 0) {
+            if (postWhenUnlaidOut) {
+                scroll.post { ensureSelectedVisible(key, postWhenUnlaidOut = false) }
+            }
+            return
+        }
+        val target = when {
+            chip.left < scroll.scrollX -> chip.left
+            chip.right > scroll.scrollX + viewport -> chip.right - viewport
+            else -> scroll.scrollX
+        }
+        if (target != scroll.scrollX) scroll.scrollTo(target.coerceAtLeast(0), 0)
     }
 
     private companion object {

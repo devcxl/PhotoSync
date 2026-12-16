@@ -125,6 +125,14 @@ class InpaintPanelView @JvmOverloads constructor(
         refreshQualityChips()
     }
 
+    /** Restores the session brush mode and quality without notifying the brush controller. */
+    fun restoreSubSelection(brushMode: InpaintBrushMode, qualityMode: InpaintQualityMode) {
+        this.brushMode = brushMode
+        this.qualityMode = qualityMode
+        refreshModeChips()
+        refreshQualityChips()
+    }
+
     override fun setWorkload(eta: InpaintTileEta?) {
         workload = eta
         if (eta == null || eta.tileCount <= 0) {

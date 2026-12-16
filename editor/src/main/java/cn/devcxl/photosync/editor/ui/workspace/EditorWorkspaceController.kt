@@ -38,7 +38,8 @@ import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
  */
 class EditorWorkspaceController(
     private val binding: ActivityEditorBinding,
-    private val host: EditorWorkspaceHost
+    private val host: EditorWorkspaceHost,
+    private val imeController: EditorImeController = AndroidEditorImeController(binding.root)
 ) {
 
     /** Currently selected category; defaults to tone on first entry. */
@@ -68,6 +69,22 @@ class EditorWorkspaceController(
             EditorGroup.AI to binding.railAi
         )
     }
+
+    private val railDots: Map<EditorGroup, View> by lazy {
+        mapOf(
+            EditorGroup.PRESET to binding.railPresetDot,
+            EditorGroup.GEOMETRY to binding.railGeometryDot,
+            EditorGroup.TONE to binding.railToneDot,
+            EditorGroup.COLOR to binding.railColorDot,
+            EditorGroup.DETAIL to binding.railDetailDot,
+            EditorGroup.PORTRAIT to binding.railPortraitDot,
+            EditorGroup.AI to binding.railAiDot
+        )
+    }
+
+    private val categoryModifiedStates = mutableMapOf<EditorGroup, Boolean>()
+    private val scrollPositions = mutableMapOf<Pair<EditorGroup, EditorTool>, Int>()
+    private var pendingScrollY: Int? = null
 
     private var windowWidthDp = 0f
     private var windowHeightDp = 0f
@@ -118,6 +135,8 @@ class EditorWorkspaceController(
         bindDrawerCloseControl()
         installTopBarTouchTargets()
         updateRailSelection()
+        updateRailDots()
+        installScrollRestoreObservers()
         refreshFromView(binding.root.width, binding.root.height)
     }
 
@@ -153,14 +172,22 @@ class EditorWorkspaceController(
     /**
      * Selects a category and its default sub-tool, then forwards the choice to [host].
      *
+     * Scroll memory is keyed by `(category, tool)`: the previous position is stored before the
+     * switch and the target position (or the top for a first visit) is restored after the panel
+     * content updates.
+     *
      * @param group Category to select.
      */
     fun selectCategory(group: EditorGroup) {
-        selectedGroup = group
         val defaultTool = EditorToolCatalog.defaultToolFor(group)
-        if (defaultTool != EditorTool.NONE) selectedTool = defaultTool
+        val nextTool = if (defaultTool != EditorTool.NONE) defaultTool else selectedTool
+        val changed = group != selectedGroup || nextTool != selectedTool
+        if (changed) rememberCurrentScroll()
+        selectedGroup = group
+        selectedTool = nextTool
         updateRailSelection()
         host.onCategorySelected(group, selectedTool)
+        if (changed) restoreScrollForCurrentSelection()
     }
 
     /**
@@ -170,10 +197,13 @@ class EditorWorkspaceController(
      */
     fun selectTool(tool: EditorTool) {
         val spec = EditorToolCatalog.specFor(tool) ?: return
+        val changed = spec.group != selectedGroup || tool != selectedTool
+        if (changed) rememberCurrentScroll()
         selectedGroup = spec.group
         selectedTool = tool
         updateRailSelection()
         host.onToolSelected(tool)
+        if (changed) restoreScrollForCurrentSelection()
     }
 
     /**
@@ -184,10 +214,37 @@ class EditorWorkspaceController(
      * @param tool Current panel sub-tool.
      */
     fun syncPanelSelection(group: EditorGroup, tool: EditorTool) {
+        val changed = group != selectedGroup || tool != selectedTool
+        if (changed) rememberCurrentScroll()
         selectedGroup = group
         selectedTool = tool
         updateRailSelection()
+        if (changed) restoreScrollForCurrentSelection()
     }
+
+    /**
+     * Updates the category modification dots from the current edit graph.
+     *
+     * Each category dot is visible only while at least one of its tools reports `isModified`.
+     *
+     * @param states Current modified flag per category.
+     */
+    fun updateCategoryModifiedStates(states: Map<EditorGroup, Boolean>) {
+        states.forEach { (group, modified) -> categoryModifiedStates[group] = modified }
+        updateRailDots()
+    }
+
+    /**
+     * Returns the remembered drawer scroll offset for [group] and [tool], if visited.
+     */
+    fun rememberedScrollY(group: EditorGroup, tool: EditorTool): Int? =
+        scrollPositions[group to tool]
+
+    /**
+     * Returns whether the rail dot of [group] is currently marked modified.
+     */
+    fun isCategoryMarkedModified(group: EditorGroup): Boolean =
+        categoryModifiedStates[group] == true
 
     /** Toggles the parameter drawer and recomputes the budget. */
     fun toggleDrawer() = setDrawerExpanded(!isDrawerExpanded)
@@ -199,9 +256,11 @@ class EditorWorkspaceController(
      */
     fun setDrawerExpanded(expanded: Boolean) {
         if (isDrawerExpanded == expanded) return
+        if (!expanded) rememberCurrentScroll()
         isDrawerExpanded = expanded
         recomputeLayout()
         host.onDrawerExpandedChanged(expanded)
+        if (expanded) restoreScrollForCurrentSelection()
     }
 
     /**
@@ -219,18 +278,21 @@ class EditorWorkspaceController(
     }
 
     /**
-     * Handles a system Back press that belongs to the workspace chrome.
+     * Handles a system Back press in priority order: visible IME first, then an open drawer,
+     * otherwise leave the event to the activity's discard/exit flow.
      *
-     * In the single-window drawer state Back closes the drawer and returns to the canvas state
-     * instead of leaving the editor. Other states are not consumed so the activity can continue
-     * its existing discard/exit flow.
+     * In the single-window drawer state closing the drawer returns to the canvas state instead of
+     * exiting the editor, matching the normal/degraded collapse behavior.
      *
      * @return True when Back was consumed, false when the activity should handle it.
      */
     fun handleBackPressed(): Boolean {
-        val layout = currentLayout ?: return false
-        if (layout.mode != EditorLayoutMode.SINGLE_WINDOW || !layout.drawerExpanded) return false
-        return closeDrawer()
+        if (imeController.isImeVisible()) {
+            imeController.hideIme()
+            return true
+        }
+        if (isDrawerExpanded) return closeDrawer()
+        return false
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -286,6 +348,46 @@ class EditorWorkspaceController(
         binding.btnDrawerClose.setOnClickListener { closeDrawer() }
     }
 
+    private fun installScrollRestoreObservers() {
+        val applyPending = { _: View, _: Int, _: Int, _: Int, _: Int, _: Int, _: Int, _: Int, _: Int ->
+            applyPendingScroll()
+        }
+        binding.drawerScroll.addOnLayoutChangeListener(applyPending)
+        binding.drawerContent.addOnLayoutChangeListener(applyPending)
+    }
+
+    private fun rememberCurrentScroll() {
+        scrollPositions[selectedGroup to selectedTool] =
+            pendingScrollY ?: binding.drawerScroll.scrollY
+    }
+
+    private fun restoreScrollForCurrentSelection() {
+        val target = scrollPositions[selectedGroup to selectedTool] ?: 0
+        pendingScrollY = target.coerceAtLeast(0)
+        binding.drawerContent.requestLayout()
+        val group = selectedGroup
+        val tool = selectedTool
+        binding.drawerScroll.post {
+            if (group == selectedGroup && tool == selectedTool) applyPendingScroll()
+        }
+    }
+
+    private fun applyPendingScroll() {
+        val pending = pendingScrollY ?: return
+        val scrollHeight = binding.drawerScroll.height
+        val contentHeight = binding.drawerContent.height
+        if (scrollHeight <= 0 || contentHeight <= 0) {
+            if (pending == 0) {
+                binding.drawerScroll.scrollTo(0, 0)
+                pendingScrollY = null
+            }
+            return
+        }
+        val maxScroll = (contentHeight - scrollHeight).coerceAtLeast(0)
+        binding.drawerScroll.scrollTo(0, pending.coerceIn(0, maxScroll))
+        pendingScrollY = null
+    }
+
     private fun updateRailSelection() {
         val context = binding.root.context
         val selectedIconTint = ColorStateList.valueOf(
@@ -305,6 +407,28 @@ class EditorWorkspaceController(
             icon.imageTintList = if (selected) selectedIconTint else unselectedIconTint
             label.setTextColor(if (selected) selectedTextColor else unselectedTextColor)
             label.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        }
+        updateDrawerTitle()
+    }
+
+    private fun updateDrawerTitle() {
+        binding.drawerCategoryTitle.setText(groupLabelRes(selectedGroup))
+    }
+
+    private fun groupLabelRes(group: EditorGroup): Int = when (group) {
+        EditorGroup.PRESET -> R.string.editor_tab_preset
+        EditorGroup.GEOMETRY -> R.string.editor_tab_geometry
+        EditorGroup.TONE -> R.string.editor_tab_tone
+        EditorGroup.COLOR -> R.string.editor_tab_color
+        EditorGroup.DETAIL -> R.string.editor_tab_detail
+        EditorGroup.PORTRAIT -> R.string.editor_tab_portrait
+        EditorGroup.AI -> R.string.editor_tab_ai
+    }
+
+    private fun updateRailDots() {
+        railDots.forEach { (group, dot) ->
+            dot.visibility =
+                if (categoryModifiedStates[group] == true) View.VISIBLE else View.GONE
         }
     }
 
@@ -380,12 +504,9 @@ class EditorWorkspaceController(
             if (layout.drawerVisible && layout.drawerWidth > 0f) View.VISIBLE else View.GONE
         binding.categoryRail.visibility =
             if (layout.railVisible && layout.railWidth > 0f) View.VISIBLE else View.GONE
-        binding.drawerCloseRow.visibility =
-            if (layout.mode == EditorLayoutMode.SINGLE_WINDOW && layout.drawerVisible) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+        val headerVisible = layout.drawerVisible && layout.drawerWidth > 0f
+        binding.drawerHeader.visibility = if (headerVisible) View.VISIBLE else View.GONE
+        binding.drawerCloseRow.visibility = if (headerVisible) View.VISIBLE else View.GONE
     }
 
     private fun setBounds(view: View, xPx: Int, yPx: Int, widthPx: Int, heightPx: Int) {

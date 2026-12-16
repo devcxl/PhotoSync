@@ -53,11 +53,26 @@ internal class RawDenoisePanelBinder(
         fun effectiveIso(): Float?
     }
 
+    /** Snapshot of the RAW-denoiser ISO mode and selector expansion state. */
+    data class IsoSubSelection(val manual: Boolean, val expanded: Boolean)
+
     private val isoChoices: List<Int> = COMMON_ISO_VALUES
 
     /** The adapter's initial selection and programmatic selections must never write the graph. */
     private var suppressSpinnerCallback = true
     private var released = false
+    private var isoSelectorExpanded = false
+
+    /** Returns the current ISO mode and expansion state for session memory. */
+    fun captureSubSelection(): IsoSubSelection = IsoSubSelection(
+        manual = binding.rawDenoiseIsoSpinner.visibility == View.VISIBLE,
+        expanded = isoSelectorExpanded
+    )
+
+    /** Restores the expansion flag; the manual/auto mode itself remains graph-backed. */
+    fun restoreSubSelection(state: IsoSubSelection) {
+        isoSelectorExpanded = state.expanded
+    }
 
     init {
         val adapter = ArrayAdapter(
@@ -148,6 +163,7 @@ internal class RawDenoisePanelBinder(
         } else {
             context.getString(R.string.editor_raw_denoise_iso_auto)
         }
+        isoSelectorExpanded = manual
         binding.rawDenoiseIsoSpinner.visibility = if (manual) View.VISIBLE else View.GONE
         binding.rawDenoiseIsoSpinner.isEnabled = linear && enabled
         if (manual) selectSpinnerIso(ops.isoOverride ?: DEFAULT_MANUAL_ISO)

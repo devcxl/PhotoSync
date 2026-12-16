@@ -5,6 +5,7 @@ import android.content.Context
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.TextView
 
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -24,11 +25,13 @@ internal class SubToolChipRow(
 
     private val density = context.resources.displayMetrics.density
     private val chipViews = mutableMapOf<EditorTool, TextView>()
+    private var lastSelectedTool: EditorTool? = null
 
     /** Rebuilds the row for [tools]. */
     fun build(tools: List<EditorToolSpec>) {
         binding.subToolChipContainer.removeAllViews()
         chipViews.clear()
+        lastSelectedTool = null
         tools.forEach { spec ->
             val chip = PanelChipFactory.create(
                 context = context,
@@ -52,23 +55,57 @@ internal class SubToolChipRow(
             PanelChipFactory.applySelection(context, view, selected)
             view.alpha = if (selected) 1.0f else 0.75f
         }
+        if (currentTool != lastSelectedTool && chipViews.containsKey(currentTool)) {
+            lastSelectedTool = currentTool
+            ensureSelectedVisible(currentTool, postWhenUnlaidOut = true)
+        }
+    }
+
+    private fun ensureSelectedVisible(tool: EditorTool, postWhenUnlaidOut: Boolean) {
+        val chip = chipViews[tool] ?: return
+        val scroll: HorizontalScrollView = binding.subToolChipScroll
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
+        if (viewport <= 0 || chip.width <= 0) {
+            if (postWhenUnlaidOut) {
+                scroll.post { ensureSelectedVisible(tool, postWhenUnlaidOut = false) }
+            }
+            return
+        }
+        val left = chip.left
+        val right = chip.right
+        val target = when {
+            left < scroll.scrollX -> left
+            right > scroll.scrollX + viewport -> right - viewport
+            else -> scroll.scrollX
+        }
+        if (target != scroll.scrollX) scroll.scrollTo(target.coerceAtLeast(0), 0)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun createTouchListener(spec: EditorToolSpec): View.OnTouchListener {
+        var longPressHandled = false
         val detector = GestureDetector(
             context,
             object : GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent): Boolean = true
+                override fun onDown(e: MotionEvent): Boolean {
+                    longPressHandled = false
+                    return true
+                }
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    onSelected(spec)
+                    if (!longPressHandled) onSelected(spec)
                     return true
                 }
 
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    onResetRequested(spec)
+                    if (!longPressHandled) onResetRequested(spec)
                     return true
+                }
+
+                override fun onLongPress(e: MotionEvent) {
+                    if (longPressHandled) return
+                    longPressHandled = true
+                    onResetRequested(spec)
                 }
             }
         )

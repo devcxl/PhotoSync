@@ -99,7 +99,12 @@ class CurveEditorView @JvmOverloads constructor(
         refreshChannelChips()
     }
 
-    private fun selectChannel(channel: CurveChannel) {
+    /** Currently selected curve channel. */
+    val selectedChannel: CurveChannel
+        get() = activeChannel
+
+    /** Selects [channel] without resetting the curve knots or emitting change callbacks. */
+    fun selectChannel(channel: CurveChannel) {
         activeChannel = channel
         curveCanvas.bindState(currentOps, activeChannel)
         refreshChannelChips()

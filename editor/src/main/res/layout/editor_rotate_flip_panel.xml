@@ -11,9 +11,10 @@
 
     <ImageButton
         android:id="@+id/btnRotateCcw"
-        android:layout_width="40dp"
+        android:layout_width="0dp"
         android:layout_height="40dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginEnd="2dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_editor_icon_btn"
         android:contentDescription="@string/editor_rotate_ccw"
         android:padding="9dp"
@@ -23,9 +24,10 @@
 
     <ImageButton
         android:id="@+id/btnRotateCw"
-        android:layout_width="40dp"
+        android:layout_width="0dp"
         android:layout_height="40dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginEnd="2dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_editor_icon_btn"
         android:contentDescription="@string/editor_rotate_cw"
         android:padding="9dp"
@@ -35,9 +37,10 @@
 
     <ImageButton
         android:id="@+id/btnFlipHorizontal"
-        android:layout_width="40dp"
+        android:layout_width="0dp"
         android:layout_height="40dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginEnd="2dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_editor_icon_btn"
         android:contentDescription="@string/editor_tool_flip_horizontal"
         android:padding="9dp"
@@ -47,9 +50,10 @@
 
     <ImageButton
         android:id="@+id/btnFlipVertical"
-        android:layout_width="40dp"
+        android:layout_width="0dp"
         android:layout_height="40dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginEnd="2dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_editor_icon_btn"
         android:contentDescription="@string/editor_tool_flip_vertical"
         android:padding="9dp"
@@ -59,8 +63,9 @@
 
     <ImageButton
         android:id="@+id/btnRotateReset"
-        android:layout_width="40dp"
+        android:layout_width="0dp"
         android:layout_height="40dp"
+        android:layout_weight="1"
         android:background="@drawable/bg_editor_icon_btn"
         android:contentDescription="@string/editor_rotate_reset"
         android:padding="9dp"

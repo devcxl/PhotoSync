@@ -1,0 +1,940 @@
+package cn.devcxl.photosync.editor.ui.workspace
+
+import java.io.File
+import java.io.InputStream
+
+import android.os.SystemClock
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.View.MeasureSpec
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+import androidx.appcompat.view.ContextThemeWrapper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+
+import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
+import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.EditParameterKey
+import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
+import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
+import cn.devcxl.photosync.editor.domain.SkyCustomAsset
+import cn.devcxl.photosync.editor.domain.SkyOps
+import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
+import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.settings.InpaintQualityMode
+import cn.devcxl.photosync.editor.ui.InpaintBrushMode
+import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
+import cn.devcxl.photosync.editor.ui.gesture.EditorTool
+import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
+import cn.devcxl.photosync.editor.ui.panels.EditorPanelKey
+import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
+import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
+
+/**
+ * Seam under test: [EditorWorkspaceController] plus the real drawer-bound [EditorPanelController]
+ * on the real `activity_editor.xml` layout with fake hosts and an injected IME seam. Covers the
+ * ticket 04 navigation rules, fixed header, single scroll region, inline panels, scroll/sub-state
+ * memory and Back priority without starting GL, MediaPipe or a database.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "land-mdpi")
+class EditorDrawerNavigationTest {
+
+    private lateinit var binding: ActivityEditorBinding
+    private lateinit var undo: EditorUndoController
+    private lateinit var panelHost: FakePanelHost
+    private lateinit var workspaceHost: ConnectedWorkspaceHost
+    private lateinit var panel: EditorPanelController
+    private lateinit var controller: EditorWorkspaceController
+    private lateinit var ime: FakeImeController
+
+    private val density: Float
+        get() = binding.root.resources.displayMetrics.density
+
+    @Before
+    fun setUp() {
+        val application = RuntimeEnvironment.getApplication()
+        val context = ContextThemeWrapper(
+            application,
+            androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
+        )
+        binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
+        undo = EditorUndoController()
+        ime = FakeImeController()
+        panelHost = FakePanelHost(undo, binding)
+        panel = EditorPanelController(
+            context = context,
+            binding = binding,
+            undoController = undo,
+            host = panelHost,
+            lutStore = CubeLutStore(File(application.filesDir, "drawer-test-luts")),
+            owner = TestLifecycleOwner()
+        )
+        workspaceHost = ConnectedWorkspaceHost(panel)
+        controller = EditorWorkspaceController(binding, workspaceHost, ime)
+        panelHost.onToolChanged = { tool ->
+            controller.syncPanelSelection(panel.currentGroup, tool)
+        }
+        panelHost.onModifiedStates = { states ->
+            controller.updateCategoryModifiedStates(states)
+        }
+        controller.bind()
+        panel.selectGroup(EditorGroup.TONE)
+        layout(800f, 360f)
+    }
+
+    @Test
+    fun shouldKeepSevenRailItemsInFixedOrderAndDefaultToToneExposureCollapsed() {
+        assertEquals(EditorGroup.TONE, controller.selectedGroup)
+        assertEquals(EditorTool.EXPOSURE, controller.selectedTool)
+        assertFalse(controller.isDrawerExpanded)
+        assertEquals(
+            listOf(
+                R.id.railPreset,
+                R.id.railGeometry,
+                R.id.railTone,
+                R.id.railColor,
+                R.id.railDetail,
+                R.id.railPortrait,
+                R.id.railAi
+            ),
+            (0 until binding.categoryRailItems.childCount).map {
+                binding.categoryRailItems.getChildAt(it).id
+            }
+        )
+        assertTrue(binding.railTone.isSelected)
+        assertFalse(binding.railColor.isSelected)
+        assertTrue(binding.railTone.findViewById<View>(R.id.railToneDot).visibility != View.VISIBLE)
+        assertTrue(binding.railColor.findViewById<View>(R.id.railColorDot).visibility != View.VISIBLE)
+        assertEquals(View.GONE, binding.bottomPanel.visibility)
+    }
+
+    @Test
+    fun shouldSwitchCategoryAndToggleDrawerOnRailClicks() {
+        binding.railColor.performClick()
+        layout(800f, 360f)
+
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.TEMPERATURE, controller.selectedTool)
+        assertTrue(controller.isDrawerExpanded)
+        assertTrue(binding.railColor.isSelected)
+        assertEquals(
+            binding.root.context.getString(R.string.editor_tab_color),
+            binding.drawerCategoryTitle.text.toString()
+        )
+        assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
+
+        binding.railColor.performClick()
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertFalse(controller.isDrawerExpanded)
+        assertEquals(View.GONE, binding.bottomPanel.visibility)
+
+        binding.railColor.performClick()
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertTrue(controller.isDrawerExpanded)
+        assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
+
+        binding.railTone.performClick()
+        assertEquals(EditorGroup.TONE, controller.selectedGroup)
+        assertEquals(EditorTool.EXPOSURE, controller.selectedTool)
+        assertTrue(controller.isDrawerExpanded)
+    }
+
+    @Test
+    fun shouldMarkRailCategoryDotsFromGraphModifications() {
+        val context = binding.root.context
+        controller.setDrawerExpanded(true)
+        layout(800f, 360f)
+        modifyGraph { it.copy(tone = it.tone.copy(exposure = 0.5f)) }
+        panel.refresh()
+        assertEquals(View.VISIBLE, binding.railToneDot.visibility)
+        assertEquals(View.GONE, binding.railColorDot.visibility)
+        assertTrue(controller.isCategoryMarkedModified(EditorGroup.TONE))
+        assertFalse(controller.isCategoryMarkedModified(EditorGroup.COLOR))
+
+        modifyGraph {
+            it.copy(
+                color = it.color.copy(temp = 12),
+                detail = it.detail.copy(clarity = 8),
+                geometry = it.geometry.copy(rotate90 = 1),
+                portrait = it.portrait.copy(skin = it.portrait.skin.copy(smooth = 20)),
+                sky = it.sky.copy(relight = 15)
+            )
+        }
+        panel.refresh()
+        assertEquals(View.VISIBLE, binding.railColorDot.visibility)
+        assertEquals(View.VISIBLE, binding.railDetailDot.visibility)
+        assertEquals(View.VISIBLE, binding.railGeometryDot.visibility)
+        assertEquals(View.VISIBLE, binding.railPortraitDot.visibility)
+        assertEquals(View.VISIBLE, binding.railAiDot.visibility)
+        assertEquals(View.VISIBLE, binding.railPresetDot.visibility)
+        assertNotNull(context)
+
+        modifyGraph { EditGraph() }
+        panel.refresh()
+        assertEquals(View.GONE, binding.railToneDot.visibility)
+        assertEquals(View.GONE, binding.railColorDot.visibility)
+        assertEquals(View.GONE, binding.railPresetDot.visibility)
+    }
+
+    @Test
+    fun shouldScrollRailVerticallyToReachAllSevenItemsWhenHeightIsInsufficient() {
+        layout(500f, 260f)
+        controller.setDrawerExpanded(false)
+        layout(500f, 260f)
+        val rail = binding.categoryRail
+        val railWidthPx = (48f * density).toInt()
+        val railHeightPx = (216f * density).toInt()
+        rail.measure(
+            MeasureSpec.makeMeasureSpec(railWidthPx, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(railHeightPx, MeasureSpec.EXACTLY)
+        )
+        rail.layout(0, 0, railWidthPx, railHeightPx)
+        ShadowLooper.idleMainLooper()
+
+        val items = listOf(
+            binding.railPreset,
+            binding.railGeometry,
+            binding.railTone,
+            binding.railColor,
+            binding.railDetail,
+            binding.railPortrait,
+            binding.railAi
+        )
+        items.forEach { item ->
+            assertEquals(railWidthPx, item.width)
+            assertTrue(item.height >= (36f * density).toInt())
+        }
+        assertTrue(binding.categoryRailItems.height > railHeightPx)
+        rail.scrollTo(0, binding.categoryRailItems.height - railHeightPx)
+        assertTrue(rail.scrollY > 0)
+        assertTrue(binding.railAi.bottom <= rail.scrollY + railHeightPx + 1)
+    }
+
+    @Test
+    fun shouldKeepFixedHeaderOutsideScrollWithTitleCloseAndOrderedSlots() {
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        val header = binding.drawerHeader
+        assertEquals(R.id.aiInferenceBar, (header.getChildAt(0) as ViewGroup).id)
+        assertEquals(R.id.drawerCloseRow, header.getChildAt(1).id)
+        assertEquals(R.id.subToolChipScroll, header.getChildAt(2).id)
+        assertEquals(R.id.aspectChipScroll, header.getChildAt(3).id)
+        assertEquals(View.GONE, binding.aiInferenceBar.visibility)
+        assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
+        assertEquals(
+            binding.root.context.getString(R.string.editor_tab_ai),
+            binding.drawerCategoryTitle.text.toString()
+        )
+        assertEquals(
+            binding.root.context.getString(R.string.editor_drawer_close),
+            binding.btnDrawerClose.contentDescription
+        )
+        assertFalse(isDescendant(binding.drawerScroll, binding.drawerHeader))
+
+        val headerTopBefore = header.top
+        val headerBottomBefore = header.bottom
+        assertTrue(binding.drawerHeader.bottom <= binding.drawerScroll.top + 1)
+        val maxScroll = binding.drawerContent.height - binding.drawerScroll.height
+        assertTrue(maxScroll > 20)
+        binding.drawerScroll.scrollTo(0, maxScroll.coerceAtMost(80))
+        ShadowLooper.idleMainLooper()
+        assertTrue(binding.drawerScroll.scrollY > 0)
+        assertEquals(headerTopBefore, header.top)
+        assertEquals(headerBottomBefore, header.bottom)
+
+        workspaceHost.drawerEvents.clear()
+        binding.btnDrawerClose.performClick()
+        assertFalse(controller.isDrawerExpanded)
+        assertEquals(EditorGroup.AI, controller.selectedGroup)
+        assertEquals(EditorTool.AI_SUBJECT, controller.selectedTool)
+        assertEquals(listOf(false), workspaceHost.drawerEvents)
+    }
+
+    private fun isDescendant(root: ViewGroup, target: View): Boolean {
+        for (index in 0 until root.childCount) {
+            val child = root.getChildAt(index)
+            if (child === target) return true
+            if (child is ViewGroup && isDescendant(child, target)) return true
+        }
+        return false
+    }
+
+    @Test
+    fun shouldKeepAspectChipsOnlyForCropAndScrollSelectedSubToolIntoView() {
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.COLOR)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.LUT)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+
+        val subScroll = binding.subToolChipScroll
+        val subContainer = binding.subToolChipContainer
+        assertTrue(subContainer.width > subScroll.width - subScroll.paddingLeft - subScroll.paddingRight)
+        val viewport = subScroll.width - subScroll.paddingLeft - subScroll.paddingRight
+        val lutChip = findByText(subContainer, R.string.editor_tool_lut)
+        assertNotNull(lutChip)
+        assertTrue(subScroll.scrollX > 0)
+        assertTrue(lutChip!!.left >= subScroll.scrollX)
+        assertTrue(lutChip.right <= subScroll.scrollX + viewport)
+
+        subScroll.scrollTo(0, 0)
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, subScroll.scrollX)
+        subScroll.scrollTo(subContainer.width, 0)
+        ShadowLooper.idleMainLooper()
+        val lastChip = subContainer.getChildAt(subContainer.childCount - 1)
+        assertTrue(lastChip.right <= subScroll.scrollX + viewport + 1)
+
+        controller.selectTool(EditorTool.CURVE)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+        val curveChip = findByText(subContainer, R.string.editor_tool_curve)
+        assertNotNull(curveChip)
+        assertTrue(curveChip!!.left >= subScroll.scrollX)
+        assertTrue(curveChip.right <= subScroll.scrollX + viewport)
+
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, binding.aspectChipScroll.visibility)
+        assertEquals(EditorTool.CROP, controller.selectedTool)
+        controller.selectTool(EditorTool.STRAIGHTEN)
+        layout(800f, 360f)
+        assertEquals(View.GONE, binding.aspectChipScroll.visibility)
+    }
+
+    @Test
+    fun shouldShowModificationSuffixAndResetToolOnDoubleTapAndLongPress() {
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.TONE)
+        layout(800f, 360f)
+        modifyGraph { it.copy(tone = it.tone.copy(brightness = 40)) }
+        panel.refresh()
+        ShadowLooper.idleMainLooper()
+        val brightnessChip = findByText(
+            binding.subToolChipContainer,
+            R.string.editor_tool_brightness_modified
+        ) ?: findByText(binding.subToolChipContainer, R.string.editor_tool_brightness)
+        assertNotNull(brightnessChip)
+        assertTrue(brightnessChip!!.text.endsWith("•"))
+
+        doubleTap(brightnessChip)
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, undo.currentGraph.tone.brightness)
+        assertEquals(0, undo.currentGraph.tone.exposure.toInt())
+
+        modifyGraph { it.copy(tone = it.tone.copy(contrast = 35)) }
+        panel.refresh()
+        ShadowLooper.idleMainLooper()
+        val contrastChip = findByText(
+            binding.subToolChipContainer,
+            R.string.editor_tool_contrast_modified
+        ) ?: findByText(binding.subToolChipContainer, R.string.editor_tool_contrast)
+        assertNotNull(contrastChip)
+        longPress(contrastChip!!)
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, undo.currentGraph.tone.contrast)
+    }
+
+    @Test
+    fun shouldShowAllSevenCategoryToolsWithInlineControlsWithoutClipping() {
+        assertAllToolsLayoutWithoutClipping(800f, 360f)
+    }
+
+    @Test
+    @Config(fontScale = 1.3f)
+    fun shouldShowAllSevenCategoryToolsWithoutClippingAt640x320WithLargeFont() {
+        assertAllToolsLayoutWithoutClipping(640f, 320f)
+    }
+
+    private fun assertAllToolsLayoutWithoutClipping(widthDp: Float, heightDp: Float) {
+        panelHost.cloudAvailable = true
+        controller.setDrawerExpanded(true)
+        layout(widthDp, heightDp)
+        val context = binding.root.context
+        EditorGroup.entries.forEach { group ->
+            controller.selectCategory(group)
+            layout(widthDp, heightDp)
+            val tools = EditorToolCatalog.toolsFor(group)
+            assertTrue("$group must expose tools", tools.isNotEmpty())
+            tools.forEach { spec ->
+                controller.selectTool(spec.tool)
+                layout(widthDp, heightDp)
+                ShadowLooper.idleMainLooper()
+                layout(widthDp, heightDp)
+
+                assertEquals(spec.tool, controller.selectedTool)
+                assertEquals(group, controller.selectedGroup)
+                assertEquals(
+                    context.getString(spec.labelRes),
+                    binding.activeToolLabel.text.toString()
+                )
+                assertExpectedControlsVisible(group, spec.tool)
+                assertNoHorizontalOrVerticalOverflow(binding.bottomPanel)
+                assertVerticalLinearChildrenDoNotOverlap(binding.bottomPanel)
+                assertScrollTopAndBottomReachable()
+                assertTrue(binding.drawerContent.paddingBottom >= (12f * density).toInt())
+                assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
+            }
+        }
+    }
+
+    @Test
+    fun shouldRememberScrollAndSubSelectionsPerCategoryAndTool() {
+        panelHost.cloudAvailable = true
+        controller.setDrawerExpanded(true)
+        layout(800f, 360f)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        assertScrollableEnoughFor(EditorTool.AI_SUBJECT)
+        val subjectScroll = scrollableOffsetForSubject()
+        binding.drawerScroll.scrollTo(0, subjectScroll)
+        ShadowLooper.idleMainLooper()
+        assertEquals(subjectScroll, binding.drawerScroll.scrollY)
+
+        controller.selectTool(EditorTool.AI_RAW_DENOISE)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+        assertEquals(0, binding.drawerScroll.scrollY)
+
+        binding.rawDenoisePanel.rawDenoiseIsoManualChip.performClick()
+        panel.refresh()
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSpinner.visibility)
+
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        layout(800f, 360f)
+        assertEquals(subjectScroll, binding.drawerScroll.scrollY)
+
+        controller.selectTool(EditorTool.AI_RAW_DENOISE)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.rawDenoiseIsoSpinner.visibility)
+        val rawStateAfter = panel.subSelections.get(
+            EditorPanelKey(EditorGroup.AI, EditorTool.AI_RAW_DENOISE)
+        )
+        assertEquals(true, rawStateAfter.rawIsoManual)
+        assertEquals(true, rawStateAfter.rawIsoExpanded)
+
+        assertHslCurveAndSplitRememberSubSelections()
+        assertLiquifyAndInpaintRememberSubSelections()
+        assertPresetSkyAndCloudHoldersExist()
+    }
+
+    @Test
+    fun shouldCloseImeThenDrawerThenReturnFalseForExitInPriorityOrder() {
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.COLOR)
+        layout(800f, 360f)
+        ime.visible = true
+        workspaceHost.drawerEvents.clear()
+
+        assertTrue(controller.handleBackPressed())
+        assertEquals(1, ime.hideCalls)
+        assertFalse(ime.visible)
+        assertTrue(controller.isDrawerExpanded)
+        assertTrue(workspaceHost.drawerEvents.isEmpty())
+
+        assertTrue(controller.handleBackPressed())
+        assertFalse(controller.isDrawerExpanded)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.TEMPERATURE, controller.selectedTool)
+        assertEquals(listOf(false), workspaceHost.drawerEvents)
+
+        assertFalse(controller.handleBackPressed())
+        assertFalse(controller.handleBackPressed())
+    }
+
+    @Test
+    fun shouldReturnToSingleWindowCanvasOnBackAndCloseWithoutLeavingEditor() {
+        layout(500f, 260f)
+        binding.railColor.performClick()
+        layout(500f, 260f)
+        assertTrue(controller.isDrawerExpanded)
+        assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
+
+        ime.visible = true
+        assertTrue(controller.handleBackPressed())
+        assertEquals(1, ime.hideCalls)
+        assertTrue(controller.isDrawerExpanded)
+
+        assertTrue(controller.handleBackPressed())
+        assertFalse(controller.isDrawerExpanded)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+        assertEquals(EditorTool.TEMPERATURE, controller.selectedTool)
+        assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
+        assertEquals(View.GONE, binding.bottomPanel.visibility)
+
+        binding.railColor.performClick()
+        layout(500f, 260f)
+        workspaceHost.drawerEvents.clear()
+        binding.btnDrawerClose.performClick()
+        assertFalse(controller.isDrawerExpanded)
+        assertEquals(EditorGroup.COLOR, controller.selectedGroup)
+    }
+
+    private fun assertHslCurveAndSplitRememberSubSelections() {
+        controller.selectCategory(EditorGroup.COLOR)
+        controller.selectTool(EditorTool.HSL)
+        layout(800f, 360f)
+        assertEquals(EditorTool.HSL, controller.selectedTool)
+        val hsl = binding.colorPanels.hslPanelView
+        val blueChip = findByText(hsl, R.string.editor_hsl_band_blue)
+        assertNotNull(blueChip)
+        blueChip!!.performClick()
+        assertEquals(5, hsl.selectedBandIndex)
+
+        controller.selectTool(EditorTool.CURVE)
+        layout(800f, 360f)
+        val curve = binding.colorPanels.curveEditorView
+        val channelG = findByText(curve, R.string.editor_curve_channel_g)
+        assertNotNull(channelG)
+        channelG!!.performClick()
+        assertEquals(CurveChannel.G, curve.selectedChannel)
+
+        controller.selectTool(EditorTool.SPLIT_TONING)
+        layout(800f, 360f)
+        val split = binding.colorPanels.splitToningPanelView
+        val shadows = findByText(split, R.string.editor_split_shadows)
+        assertNotNull(shadows)
+        shadows!!.performClick()
+        assertEquals(1, split.selectedZoneIndex)
+
+        controller.selectTool(EditorTool.HSL)
+        layout(800f, 360f)
+        assertEquals(5, hsl.selectedBandIndex)
+
+        controller.selectTool(EditorTool.HSL)
+        layout(800f, 360f)
+        assertEquals(5, hsl.selectedBandIndex)
+
+        controller.selectTool(EditorTool.CURVE)
+        layout(800f, 360f)
+        assertEquals(CurveChannel.G, curve.selectedChannel)
+
+        controller.selectTool(EditorTool.SPLIT_TONING)
+        layout(800f, 360f)
+        assertEquals(1, split.selectedZoneIndex)
+    }
+
+    private fun assertLiquifyAndInpaintRememberSubSelections() {
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        controller.selectTool(EditorTool.LIQUIFY)
+        layout(800f, 360f)
+        val restoreChip = findByText(binding.liquifyPanel, R.string.editor_liquify_mode_restore)
+        assertNotNull(restoreChip)
+        restoreChip!!.performClick()
+        assertEquals(LiquifyBrushMode.RESTORE, panelHost.lastLiquifySettings.mode)
+
+        controller.selectTool(EditorTool.CROP)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.LIQUIFY)
+        layout(800f, 360f)
+        val state = panel.subSelections.get(EditorPanelKey(EditorGroup.GEOMETRY, EditorTool.LIQUIFY))
+        assertEquals(LiquifyBrushMode.RESTORE.name, state.liquifyMode)
+
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_ERASE)
+        layout(800f, 360f)
+        binding.inpaintPanelView.findViewById<View>(R.id.inpaintModeEraseChip).performClick()
+        binding.inpaintPanelView.findViewById<View>(R.id.inpaintQualityFastChip).performClick()
+        assertEquals(InpaintBrushMode.ERASE, binding.inpaintPanelView.brushMode)
+        assertEquals(InpaintQualityMode.FAST, binding.inpaintPanelView.qualityMode)
+
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.AI_ERASE)
+        layout(800f, 360f)
+        assertEquals(InpaintBrushMode.ERASE, binding.inpaintPanelView.brushMode)
+        assertEquals(InpaintQualityMode.FAST, binding.inpaintPanelView.qualityMode)
+        val eraseState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_ERASE))
+        assertEquals(InpaintBrushMode.ERASE.name, eraseState.inpaintBrushMode)
+        assertEquals(InpaintQualityMode.FAST.name, eraseState.inpaintQualityMode)
+    }
+
+    private fun assertPresetSkyAndCloudHoldersExist() {
+        controller.selectCategory(EditorGroup.PRESET)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.PRESET)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.PRESET)
+        val presetState = panel.subSelections.get(EditorPanelKey(EditorGroup.PRESET, EditorTool.PRESET))
+        assertNotNull(presetState)
+
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_SKY)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        val skyState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_SKY))
+        assertTrue(skyState.skySelection != null)
+
+        controller.selectTool(EditorTool.AI_CLOUD)
+        layout(800f, 360f)
+        controller.selectTool(EditorTool.AI_SUBJECT)
+        layout(800f, 360f)
+        val cloudState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_CLOUD))
+        assertNotNull(cloudState)
+    }
+
+    private fun assertExpectedControlsVisible(group: EditorGroup, tool: EditorTool) {
+        when (tool) {
+            EditorTool.PRESET -> assertVisible(binding.presetPanel.presetPanelRoot)
+            EditorTool.CROP -> assertEquals(View.VISIBLE, binding.aspectChipScroll.visibility)
+            EditorTool.STRAIGHTEN -> assertVisible(binding.dialSeekBar)
+            EditorTool.ROTATE90 -> assertVisible(binding.rotateFlipPanel.rotateFlipPanelRoot)
+            EditorTool.LIQUIFY -> assertVisible(binding.liquifyPanel)
+            EditorTool.CURVE -> assertVisible(binding.colorPanels.curveEditorView)
+            EditorTool.HSL -> assertVisible(binding.colorPanels.hslPanelView)
+            EditorTool.SPLIT_TONING -> assertVisible(binding.colorPanels.splitToningPanelView)
+            EditorTool.LUT -> assertVisible(binding.effectPanels.lutPanelView)
+            EditorTool.SHARPEN -> assertVisible(binding.detailPanels.sharpenPanelView)
+            EditorTool.NOISE_REDUCTION -> assertVisible(binding.detailPanels.noiseReductionPanelView)
+            EditorTool.GRAIN -> assertVisible(binding.effectPanels.grainPanelView)
+            EditorTool.VIGNETTE -> assertVisible(binding.effectPanels.vignettePanelView)
+            EditorTool.SKIN_SMOOTH -> assertVisible(binding.portraitPanels.skinPanelView)
+            EditorTool.FACE_RESHAPE -> assertVisible(binding.portraitPanels.faceReshapePanelView)
+            EditorTool.BODY_RESHAPE -> assertVisible(binding.portraitPanels.bodyReshapePanelView)
+            EditorTool.AI_SUBJECT -> assertVisible(binding.subjectPanel.root)
+            EditorTool.AI_ERASE -> assertVisible(binding.inpaintPanelView)
+            EditorTool.AI_SKY -> assertVisible(binding.skyPanel.root)
+            EditorTool.AI_CLOUD -> assertVisible(binding.cloudPanelView)
+            EditorTool.AI_RAW_DENOISE -> assertVisible(binding.rawDenoisePanel.root)
+            else -> {
+                if (group == EditorGroup.TONE) assertVisible(binding.dialSeekBar)
+                if (tool != EditorTool.CROP) {
+                    assertEquals(View.GONE, binding.aspectChipScroll.visibility)
+                }
+            }
+        }
+    }
+
+    private fun assertScrollTopAndBottomReachable() {
+        val scroll = binding.drawerScroll
+        scroll.scrollTo(0, 0)
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, scroll.scrollY)
+        val maxScroll = (binding.drawerContent.height - scroll.height).coerceAtLeast(0)
+        scroll.scrollTo(0, maxScroll)
+        ShadowLooper.idleMainLooper()
+        assertEquals(maxScroll, scroll.scrollY)
+        val lastVisible = lastVisibleChild(binding.drawerContent)
+        if (lastVisible != null) {
+            val screenBottom = lastVisible.bottom - scroll.scrollY
+            assertTrue(
+                "last control ${lastVisible.id} must be fully visible at the bottom",
+                screenBottom <= scroll.height + 1
+            )
+        }
+    }
+
+    private fun assertScrollableEnoughFor(tool: EditorTool) {
+        val maxScroll = (binding.drawerContent.height - binding.drawerScroll.height)
+        assertTrue("$tool should overflow the compact scroll viewport", maxScroll > 20 * density)
+    }
+
+    private fun scrollableOffsetForSubject(): Int {
+        val maxScroll = (binding.drawerContent.height - binding.drawerScroll.height).coerceAtLeast(0)
+        return minOf((60 * density).toInt(), maxScroll).coerceAtLeast(1)
+    }
+
+    private fun assertVisible(view: View) {
+        assertEquals("${view.id} should be visible", View.VISIBLE, view.visibility)
+        assertTrue("${view.id} should have size", view.width > 0 && view.height > 0)
+    }
+
+    private fun assertNoHorizontalOrVerticalOverflow(root: View) {
+        if (!isEffectivelyVisible(root)) return
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                val child = root.getChildAt(index)
+                if (!isEffectivelyVisible(child)) continue
+                if (root !is HorizontalScrollView) {
+                    assertTrue(
+                        "${child.id} left ${child.left} < 0 in ${root.id}",
+                        child.left >= -1
+                    )
+                    assertTrue(
+                        "${child.id} right ${child.right} > ${root.width} in ${root.id}",
+                        child.right <= root.width + 1
+                    )
+                }
+                if (root !is ScrollView) {
+                    assertTrue(
+                        "${child.id} top ${child.top} < 0 in ${root.id}",
+                        child.top >= -1
+                    )
+                    assertTrue(
+                        "${child.id} bottom ${child.bottom} > ${root.height} in ${root.id}",
+                        child.bottom <= root.height + 1
+                    )
+                }
+                if (child.isClickable) {
+                    assertTrue("${child.id} clickable width must be > 0", child.width > 0)
+                    assertTrue("${child.id} clickable height must be > 0", child.height > 0)
+                }
+                assertNoHorizontalOrVerticalOverflow(child)
+            }
+        }
+    }
+
+    private fun assertVerticalLinearChildrenDoNotOverlap(root: View) {
+        if (!isEffectivelyVisible(root)) return
+        if (root is ViewGroup) {
+            if (root is LinearLayout && root.orientation == LinearLayout.VERTICAL) {
+                var previousBottom = -1
+                for (index in 0 until root.childCount) {
+                    val child = root.getChildAt(index)
+                    if (!isEffectivelyVisible(child)) continue
+                    assertTrue(
+                        "${child.id} overlaps previous sibling in ${root.id}",
+                        child.top >= previousBottom - 1
+                    )
+                    previousBottom = child.bottom
+                }
+            }
+            for (index in 0 until root.childCount) {
+                assertVerticalLinearChildrenDoNotOverlap(root.getChildAt(index))
+            }
+        }
+    }
+
+    private fun isEffectivelyVisible(view: View): Boolean {
+        var current: View? = view
+        while (current != null) {
+            if (current.visibility != View.VISIBLE) return false
+            val parent = current.parent
+            current = parent as? View
+            if (current === binding.root) break
+        }
+        return true
+    }
+
+    private fun lastVisibleChild(group: ViewGroup): View? {
+        for (index in group.childCount - 1 downTo 0) {
+            val child = group.getChildAt(index)
+            if (isEffectivelyVisible(child) && child.height > 0) return child
+        }
+        return null
+    }
+
+    private fun findByText(root: View, stringRes: Int): TextView? {
+        val expected = binding.root.context.getString(stringRes)
+        return findTextViews(root).firstOrNull { it.text.toString() == expected }
+    }
+
+    private fun findTextViews(root: View): List<TextView> {
+        val result = mutableListOf<TextView>()
+        if (root is TextView) result += root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                result += findTextViews(root.getChildAt(index))
+            }
+        }
+        return result
+    }
+
+    private fun doubleTap(view: View) {
+        val now = SystemClock.uptimeMillis()
+        dispatchTouch(view, MotionEvent.ACTION_DOWN, now)
+        dispatchTouch(view, MotionEvent.ACTION_UP, now + 20)
+        dispatchTouch(view, MotionEvent.ACTION_DOWN, now + 100)
+        dispatchTouch(view, MotionEvent.ACTION_UP, now + 120)
+    }
+
+    private fun longPress(view: View) {
+        val now = SystemClock.uptimeMillis()
+        dispatchTouch(view, MotionEvent.ACTION_DOWN, now)
+        ShadowLooper.idleMainLooper(700, java.util.concurrent.TimeUnit.MILLISECONDS)
+        dispatchTouch(view, MotionEvent.ACTION_UP, now + 700)
+    }
+
+    private fun dispatchTouch(view: View, action: Int, time: Long) {
+        val event = MotionEvent.obtain(time, time, action, view.width / 2f, view.height / 2f, 0)
+        try {
+            view.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun modifyGraph(transform: (EditGraph) -> EditGraph) {
+        undo.onParameterDrag(transform(undo.currentGraph), EditParameterKey.TONE_EXPOSURE)
+        undo.onParameterRelease()
+    }
+
+    private fun layout(windowWidthDp: Float, windowHeightDp: Float) {
+        controller.updateWindowMetrics(windowWidthDp, windowHeightDp)
+        val drawerWidthDp = controller.currentLayout?.drawerWidth ?: 0f
+        val drawerHeightDp = controller.currentLayout?.drawerRect?.height ?: 0f
+        if (drawerWidthDp > 0f && drawerHeightDp > 0f) {
+            val widthPx = Math.round(drawerWidthDp * density)
+            val heightPx = Math.round(drawerHeightDp * density)
+            binding.bottomPanel.measure(
+                MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(heightPx, MeasureSpec.EXACTLY)
+            )
+            binding.bottomPanel.layout(0, 0, widthPx, heightPx)
+        }
+        val railWidthDp = controller.currentLayout?.railWidth ?: 0f
+        val workspaceHeightDp = controller.currentLayout?.workspaceRect?.height ?: 0f
+        if (railWidthDp > 0f && workspaceHeightDp > 0f) {
+            val widthPx = Math.round(railWidthDp * density)
+            val heightPx = Math.round(workspaceHeightDp * density)
+            binding.categoryRail.measure(
+                MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(heightPx, MeasureSpec.EXACTLY)
+            )
+            binding.categoryRail.layout(0, 0, widthPx, heightPx)
+        }
+        ShadowLooper.idleMainLooper()
+    }
+
+    private class FakeImeController : EditorImeController {
+        var visible = false
+        var hideCalls = 0
+
+        override fun isImeVisible(): Boolean = visible
+
+        override fun hideIme() {
+            hideCalls++
+            visible = false
+        }
+    }
+
+    private class TestLifecycleOwner : LifecycleOwner {
+        private val registry = LifecycleRegistry(this).apply {
+            currentState = Lifecycle.State.RESUMED
+        }
+
+        override val lifecycle: Lifecycle
+            get() = registry
+    }
+
+    private class ConnectedWorkspaceHost(
+        private val panel: EditorPanelController
+    ) : EditorWorkspaceHost {
+        val drawerEvents = mutableListOf<Boolean>()
+
+        override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) = Unit
+
+        override fun onCategorySelected(group: EditorGroup, tool: EditorTool) {
+            panel.selectGroup(group)
+            if (tool != EditorTool.NONE && panel.currentTool != tool) panel.selectTool(tool)
+        }
+
+        override fun onToolSelected(tool: EditorTool) = panel.selectTool(tool)
+
+        override fun onDrawerExpandedChanged(expanded: Boolean) {
+            drawerEvents += expanded
+        }
+
+        override fun onUndoRequested() = Unit
+
+        override fun onRedoRequested() = Unit
+
+        override fun onCompareChanged(comparing: Boolean) = Unit
+
+        override fun onBaseLookSelected(baseLook: cn.devcxl.photosync.editor.domain.BaseLook) = Unit
+
+        override fun onSaveAndFinishRequested() = Unit
+
+        override fun onExportRequested() = Unit
+
+        override fun launchModelImport(importer: (InputStream) -> Unit) = Unit
+    }
+
+    private class FakePanelHost(
+        private val undo: EditorUndoController,
+        private val binding: ActivityEditorBinding
+    ) : EditorPanelController.Host {
+        var cloudAvailable = true
+        var lastLiquifySettings = LiquifyBrushSettings()
+        var onToolChanged: (EditorTool) -> Unit = {}
+        var onModifiedStates: (Map<EditorGroup, Boolean>) -> Unit = {}
+
+        override fun onEditorToolChanged(tool: EditorTool) = onToolChanged(tool)
+
+        override fun onGraphEdited(graph: EditGraph, parameterKey: EditParameterKey) = Unit
+
+        override fun onGraphCommitted(graph: EditGraph, parameterKey: EditParameterKey) = Unit
+
+        override fun onResetAllRequested(): Boolean {
+            undo.resetTo(EditGraph())
+            return true
+        }
+
+        override fun previewAspect(): Float = 16f / 9f
+
+        override fun onLiquifySettingsChanged(settings: LiquifyBrushSettings) {
+            lastLiquifySettings = settings
+        }
+
+        override fun onLiquifyResetRequested() = Unit
+
+        override fun onLutImportRequested() = Unit
+
+        override fun onSubjectModeRequested(mode: SubjectBackgroundMode) = Unit
+
+        override fun onSubjectColorRequested(argb: Int) = Unit
+
+        override fun isCloudToolAvailable(): Boolean = cloudAvailable
+
+        override fun onSkySelected(sky: SkyOps) = Unit
+
+        override fun onSkyAdjusted(sky: SkyOps) = Unit
+
+        override fun onSkyAdjustmentStopped() = Unit
+
+        override fun onSkyImportRequested() = Unit
+
+        override fun onSkyDeleteRequested(sha256: String) = Unit
+
+        override fun skyCustomAssets(): List<SkyCustomAsset> = emptyList()
+
+        override fun skyHasSky(): Boolean = true
+
+        override fun isLinearRawSource(): Boolean = true
+
+        override fun effectiveRawDenoiseIso(): Float? = null
+
+        override fun isRawDenoiseModelInstalled(): Boolean = true
+
+        override fun requestRawDenoiseModel(onReady: () -> Unit) = onReady()
+
+        override fun defaultRawDenoiseStrength(): Int = 70
+
+        override fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) =
+            onModifiedStates(states)
+    }
+}

@@ -87,6 +87,16 @@ class SplitToningPanelView @JvmOverloads constructor(
         refreshUi()
     }
 
+    /** Index of the selected split-toning zone (`0` highlights, `1` shadows). */
+    val selectedZoneIndex: Int
+        get() = activeZone.ordinal
+
+    /** Restores the selected split-toning zone without emitting change callbacks. */
+    fun selectZone(index: Int) {
+        activeZone = ToneZone.entries[index.coerceIn(0, ToneZone.entries.lastIndex)]
+        refreshUi()
+    }
+
     private fun createRow(
         min: Float,
         max: Float,
