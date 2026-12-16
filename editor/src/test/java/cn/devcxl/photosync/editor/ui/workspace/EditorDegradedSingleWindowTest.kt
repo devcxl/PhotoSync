@@ -78,7 +78,7 @@ class EditorDegradedSingleWindowTest {
             rail = RectDp(552f, 44f, 48f, 256f)
         )
         assertVisibleDrawerShell()
-        assertEquals(View.GONE, binding.drawerCloseRow.visibility)
+        assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
     }
 
     @Test
@@ -124,7 +124,7 @@ class EditorDegradedSingleWindowTest {
             drawer = RectDp(348f, 44f, 244f, 276f),
             rail = RectDp(592f, 44f, 48f, 276f)
         )
-        assertEquals(View.GONE, binding.drawerCloseRow.visibility)
+        assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
     }
 
     @Test

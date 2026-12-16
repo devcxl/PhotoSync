@@ -103,14 +103,14 @@
             android:textColor="@color/editor_text_primary"
             android:textSize="11sp" />
 
-        <Spinner
-            android:id="@+id/rawDenoiseIsoSpinner"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:visibility="gone" />
     </LinearLayout>
+
+    <Spinner
+        android:id="@+id/rawDenoiseIsoSpinner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/rawDenoiseModelStatus"

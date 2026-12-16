@@ -60,6 +60,13 @@ internal class LiquifyBrushPanelController(
         if (visible) refresh()
     }
 
+    /** Restores the brush mode from session state without re-notifying the host. */
+    fun restoreMode(mode: LiquifyBrushMode) {
+        if (settings.mode == mode) return
+        settings = settings.withMode(mode)
+        refresh()
+    }
+
     /** Re-reads [settings] into the chips and both sliders. */
     fun refresh() {
         modeChips.forEach { (mode, chip) ->

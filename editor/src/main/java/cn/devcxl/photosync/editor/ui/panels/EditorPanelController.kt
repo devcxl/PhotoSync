@@ -12,23 +12,28 @@ import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
 import cn.devcxl.photosync.editor.domain.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 import cn.devcxl.photosync.editor.ui.gesture.CropHandleMath
+import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
+import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
 import cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
 
 /**
- * Binds the three-tier bottom drawer to the edit graph: seven category tabs, the sub-tool chips of
- * the active category, the tier-1 control slot (`DialSeekBar`, color, spatial-detail, effect,
- * liquify, subject or inpaint panels), the crop aspect chips and the value read-out.
+ * Binds the three-tier drawer to the edit graph: the horizontal sub-tool chips of the active
+ * category (rendered in the fixed drawer header), the tier-1 control slot (`DialSeekBar`, color,
+ * spatial-detail, effect, liquify, subject or inpaint panels), the crop aspect chips and the value
+ * read-out. The category rail in the workspace controller is the single category entry point.
  *
- * The seventh `AI` tab hosts the subject cut-out, the MI-GAN erase tool and the P3 sky tool inside
- * one chip container.
+ * The `AI` category hosts the subject cut-out, the MI-GAN erase tool, the P3 sky tool, the cloud
+ * layer and RAW denoise inside one chip container.
  */
 internal class EditorPanelController(
     private val context: Context,
@@ -102,6 +107,12 @@ internal class EditorPanelController(
 
         /** Default strength of a newly enabled RAW-denoise switch. */
         fun defaultRawDenoiseStrength(): Int
+
+        /**
+         * Reports whether each category currently has at least one modified tool so the rail can
+         * show its modification dot.
+         */
+        fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) = Unit
     }
 
     var currentGroup: EditorGroup = EditorGroup.TONE
@@ -225,6 +236,24 @@ internal class EditorPanelController(
     private var dialTool: EditorTool? = null
     private var cloudPanelVisible = false
 
+    /** Session store of per-(category, tool) panel sub-selections. */
+    internal val subSelections = EditorPanelSubSelectionStore()
+
+    /** Current liquify brush settings, exposed for session-state regression tests. */
+    internal val currentLiquifySettings: LiquifyBrushSettings
+        get() = liquifyPanel.settings
+
+    /** Key of the currently highlighted preset chip, for session-state regression tests. */
+    internal fun currentPresetSelectedKey(): String? = presetPanels.currentSelectedKey()
+
+    /** True while the selected sub-tool chip awaits its next layout pass before scrolling. */
+    internal val isSubToolChipScrollPending: Boolean
+        get() = chipRow.hasPendingSelectedScroll
+
+    /** True while the selected crop aspect chip awaits its next layout pass before scrolling. */
+    internal val isAspectChipScrollPending: Boolean
+        get() = aspectRow.hasPendingSelectedScroll
+
     init {
         setupDial()
         liquifyPanel.setVisible(false)
@@ -262,10 +291,12 @@ internal class EditorPanelController(
         aspectRow.setVisible(currentTool == EditorTool.CROP)
         aspectRow.refresh(lockedAspect, host.previewAspect())
         applyCloudPanelVisibility()
+        notifyModifiedStates(graph)
     }
 
-    /** Selects a category tab and, when it has tools, its first sub-tool. */
+    /** Selects a category and, when it has tools, its first sub-tool. */
     fun selectGroup(group: EditorGroup) {
+        captureSubSelection()
         currentGroup = group
         val tools = availableTools(group)
         if (tools.isEmpty()) {
@@ -273,12 +304,31 @@ internal class EditorPanelController(
             return
         }
         chipRow.build(tools)
-        selectTool(tools.first().tool, applyInstantAction = false)
+        applyToolSelection(tools.first().tool, applyInstantAction = false, restoreState = true)
     }
 
     /** Selects a sub-tool, applying its one-tap action when [applyInstantAction] is true. */
     fun selectTool(tool: EditorTool, applyInstantAction: Boolean = true) {
         val spec = EditorToolCatalog.specFor(tool) ?: return
+        val changed = tool != currentTool || spec.group != currentGroup
+        if (changed) captureSubSelection()
+        applyToolSelection(
+            tool = tool,
+            applyInstantAction = applyInstantAction,
+            restoreState = changed
+        )
+    }
+
+    private fun applyToolSelection(
+        tool: EditorTool,
+        applyInstantAction: Boolean,
+        restoreState: Boolean
+    ) {
+        val spec = EditorToolCatalog.specFor(tool) ?: return
+        if (spec.group != currentGroup) {
+            currentGroup = spec.group
+            chipRow.build(availableTools(spec.group))
+        }
         currentTool = tool
         configureTierOneControl(spec)
         binding.activeToolLabel.setText(spec.labelRes)
@@ -286,8 +336,71 @@ internal class EditorPanelController(
         if (applyInstantAction && spec.controlStyle == EditorControlStyle.INSTANT && action != null) {
             commit(spec.parameterKey) { action(it) }
         }
+        if (restoreState) restoreSubSelection(tool)
         refresh()
         host.onEditorToolChanged(tool)
+    }
+
+    private fun captureSubSelection() {
+        val key = EditorPanelKey(currentGroup, currentTool)
+        val previous = subSelections.get(key)
+        val rawIso = rawDenoisePanels.captureSubSelection()
+        subSelections.put(
+            key,
+            EditorPanelSubSelection(
+                hslBandIndex = binding.colorPanels.hslPanelView.selectedBandIndex,
+                curveChannel = binding.colorPanels.curveEditorView.selectedChannel.name,
+                splitToneZone = binding.colorPanels.splitToningPanelView.selectedZoneIndex,
+                liquifyMode = liquifyPanel.settings.mode.name,
+                inpaintBrushMode = binding.inpaintPanelView.brushMode.name,
+                inpaintQualityMode = binding.inpaintPanelView.qualityMode.name,
+                rawIsoManual = rawIso.manual,
+                rawIsoExpanded = rawIso.expanded,
+                presetActionRow = presetPanels.currentSelectedKey() ?: previous.presetActionRow,
+                presetConfirmState = previous.presetConfirmState,
+                skySelection = skyPanels.currentSelectionSignature(),
+                skyConfirmState = previous.skyConfirmState,
+                cloudMode = binding.cloudPanelView.lastRenderedMode?.name ?: previous.cloudMode
+            )
+        )
+    }
+
+    private fun restoreSubSelection(tool: EditorTool) {
+        val state = subSelections.get(EditorPanelKey(currentGroup, tool))
+        state.hslBandIndex?.let { binding.colorPanels.hslPanelView.selectBand(it) }
+        state.curveChannel?.let { name ->
+            runCatching { CurveChannel.valueOf(name) }.getOrNull()?.let {
+                binding.colorPanels.curveEditorView.selectChannel(it)
+            }
+        }
+        state.splitToneZone?.let { binding.colorPanels.splitToningPanelView.selectZone(it) }
+        state.liquifyMode?.let { name ->
+            runCatching { LiquifyBrushMode.valueOf(name) }.getOrNull()?.let {
+                liquifyPanel.restoreMode(it)
+            }
+        }
+        val brushMode = state.inpaintBrushMode
+            ?.let { runCatching { InpaintBrushMode.valueOf(it) }.getOrNull() }
+            ?: binding.inpaintPanelView.brushMode
+        val qualityMode = state.inpaintQualityMode
+            ?.let { runCatching { InpaintQualityMode.valueOf(it) }.getOrNull() }
+            ?: binding.inpaintPanelView.qualityMode
+        binding.inpaintPanelView.restoreSubSelection(brushMode, qualityMode)
+        if (state.rawIsoManual != null || state.rawIsoExpanded != null) {
+            rawDenoisePanels.restoreSubSelection(
+                RawDenoisePanelBinder.IsoSubSelection(
+                    manual = state.rawIsoManual == true,
+                    expanded = state.rawIsoExpanded == true
+                )
+            )
+        }
+    }
+
+    private fun notifyModifiedStates(graph: EditGraph) {
+        val states = EditorGroup.entries.associateWith { group ->
+            EditorToolCatalog.toolsFor(group).any { spec -> spec.isModified(graph) }
+        }
+        host.onModifiedStatesChanged(states)
     }
 
     /** Releases or installs the crop aspect lock and re-fits the crop rectangle. */

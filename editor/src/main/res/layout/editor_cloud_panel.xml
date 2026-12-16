@@ -11,13 +11,19 @@
         android:textColor="@color/editor_text_secondary"
         android:textSize="11sp" />
 
-    <LinearLayout
-        android:id="@+id/cloudModeRow"
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal" />
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/cloudModeRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
 
     <EditText
         android:id="@+id/cloudPromptInput"
