@@ -299,6 +299,110 @@ class EditorModalPresenterTest {
         assertEquals(View.GONE, binding.editorModalScrim.visibility)
     }
 
+
+    @Test
+    fun shouldDismissActiveDialogSilentlyAndRemainIdempotent_whenPresenterReleased() {
+        var accepted = 0
+        var removed = 0
+        var cancelled = 0
+        var confirmed = 0
+        var downloaded = 0
+        var imported = 0
+        var dismissed = 0
+        val requests = listOf<() -> EditorModalRequest>(
+            { EditorModalRequest.CloudConsent(onAccept = { accepted++ }) },
+            {
+                EditorModalRequest.CloudGeometryConflict(
+                    onRemoveLayer = { removed++ },
+                    onCancel = { cancelled++ }
+                )
+            },
+            {
+                EditorModalRequest.PresetNameInput(
+                    titleRes = R.string.editor_preset_save_title,
+                    initialName = null,
+                    onConfirm = { confirmed++ },
+                    onCancel = { cancelled++ }
+                )
+            },
+            {
+                EditorModalRequest.AiModelInstall(
+                    spec = AiModelCatalog.MODNET_PORTRAIT,
+                    onDownload = { downloaded++ },
+                    onImport = { imported++ },
+                    onDismiss = {}
+                )
+            }
+        )
+
+        requests.forEach { createRequest ->
+            val presenter = AndroidEditorModalPresenter(context)
+            presenter.show(createRequest()) { dismissed++ }
+            val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+            assertTrue(dialog.isShowing)
+
+            presenter.release()
+            presenter.release()
+            ShadowLooper.idleMainLooper()
+
+            assertFalse("released dialog window must be dismissed", dialog.isShowing)
+        }
+
+        assertEquals(0, accepted)
+        assertEquals(0, removed)
+        assertEquals(0, cancelled)
+        assertEquals(0, confirmed)
+        assertEquals(0, downloaded)
+        assertEquals(0, imported)
+        assertEquals(0, dismissed)
+    }
+
+    @Test
+    fun shouldDismissActiveDialogAndSkipFocusRestore_whenControllerDestroys() {
+        val binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
+        val presenter = AndroidEditorModalPresenter(context)
+        val controller = EditorWorkspaceController(
+            binding = binding,
+            host = EmptyWorkspaceHost(),
+            imeController = object : EditorImeController {
+                override fun isImeVisible(): Boolean = false
+                override fun hideIme() = Unit
+            },
+            modalPresenter = presenter
+        )
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f, EditorWorkspaceInsets.None)
+        binding.btnExport.isFocusableInTouchMode = true
+        assertTrue(binding.btnExport.requestFocus())
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.PresetNameInput(
+                    titleRes = R.string.editor_preset_save_title,
+                    initialName = "Draft",
+                    onConfirm = {}
+                ),
+                trigger = binding.btnExport
+            )
+        )
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        assertTrue(dialog.isShowing)
+        assertFalse(binding.btnExport.isFocused)
+
+        controller.release()
+        controller.release()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse("activity destroy must dismiss the active dialog", dialog.isShowing)
+        assertFalse(controller.isModalActive)
+        assertTrue(controller.isReleased)
+        assertEquals(View.GONE, binding.editorModalScrim.visibility)
+        assertFalse(binding.btnExport.isFocused)
+        assertFalse(
+            controller.requestModal(EditorModalRequest.CloudConsent(onAccept = {}))
+        )
+        assertSame(dialog, ShadowDialog.getLatestDialog())
+    }
+
     private class EmptyWorkspaceHost : EditorWorkspaceHost {
         override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) = Unit
         override fun onCategorySelected(

@@ -19,25 +19,25 @@ import cn.devcxl.photosync.editor.domain.GeometryOps
  */
 internal class RotateFlipPanelBinder(
     private val binding: ActivityEditorBinding,
-    private val onCommit: (EditParameterKey, (EditGraph) -> EditGraph) -> Unit
+    private val onCommit: (EditParameterKey, View, (EditGraph) -> EditGraph) -> Unit
 ) {
 
     init {
         val panel = binding.rotateFlipPanel
-        panel.btnRotateCcw.setOnClickListener {
-            applyGeometry(DiscreteOrientationOps::rotateCounterClockwise90)
+        panel.btnRotateCcw.setOnClickListener { view ->
+            applyGeometry(view, DiscreteOrientationOps::rotateCounterClockwise90)
         }
-        panel.btnRotateCw.setOnClickListener {
-            applyGeometry(DiscreteOrientationOps::rotateClockwise90)
+        panel.btnRotateCw.setOnClickListener { view ->
+            applyGeometry(view, DiscreteOrientationOps::rotateClockwise90)
         }
-        panel.btnFlipHorizontal.setOnClickListener {
-            applyGeometry(DiscreteOrientationOps::toggleFlipHorizontal)
+        panel.btnFlipHorizontal.setOnClickListener { view ->
+            applyGeometry(view, DiscreteOrientationOps::toggleFlipHorizontal)
         }
-        panel.btnFlipVertical.setOnClickListener {
-            applyGeometry(DiscreteOrientationOps::toggleFlipVertical)
+        panel.btnFlipVertical.setOnClickListener { view ->
+            applyGeometry(view, DiscreteOrientationOps::toggleFlipVertical)
         }
-        panel.btnRotateReset.setOnClickListener {
-            applyGeometry(DiscreteOrientationOps::resetOrientation)
+        panel.btnRotateReset.setOnClickListener { view ->
+            applyGeometry(view, DiscreteOrientationOps::resetOrientation)
         }
     }
 
@@ -62,8 +62,8 @@ internal class RotateFlipPanelBinder(
         panel.btnRotateReset.alpha = if (modified) 1.0f else DISABLED_ALPHA
     }
 
-    private fun applyGeometry(transform: (GeometryOps) -> GeometryOps) {
-        onCommit(EditParameterKey.GEOMETRY_ROTATE_FLIP) { graph ->
+    private fun applyGeometry(anchor: View, transform: (GeometryOps) -> GeometryOps) {
+        onCommit(EditParameterKey.GEOMETRY_ROTATE_FLIP, anchor) { graph ->
             graph.copy(geometry = transform(graph.geometry))
         }
     }

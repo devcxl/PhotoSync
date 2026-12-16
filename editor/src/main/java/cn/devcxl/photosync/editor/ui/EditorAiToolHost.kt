@@ -29,6 +29,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.widgets.SubjectPanelView
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 
 /**
@@ -115,7 +116,8 @@ internal class EditorAiToolHost(
             onImportRequested = { launchImport(subjectController::importModel) },
             onRepaintRequested = onRepaintRequested,
             feedback = feedback,
-            modalRequester = modalRequester
+            modalRequester = modalRequester,
+            modalTrigger = { EditorModalFocusAnchors.preferred(binding) }
         )
         skyController = EditorSkyController(
             context = context,
@@ -180,11 +182,13 @@ internal class EditorAiToolHost(
         cloud.installGeometryGuard(undoController)
     }
 
-    /** Routes a subject mode chip tap. */
-    fun requestSubjectMode(mode: SubjectBackgroundMode) = subjectController.requestMode(mode)
+    /** Routes a subject mode chip tap with its visible anchor for focus restoration. */
+    fun requestSubjectMode(mode: SubjectBackgroundMode, anchor: View? = null) =
+        subjectController.requestMode(mode, anchor)
 
-    /** Routes a background swatch tap. */
-    fun requestSubjectColor(argb: Int) = subjectController.requestColor(argb)
+    /** Routes a background swatch tap with its visible anchor for focus restoration. */
+    fun requestSubjectColor(argb: Int, anchor: View? = null) =
+        subjectController.requestColor(argb, anchor)
 
     /** Restores the cut-out after reopening the editor. */
     fun restoreSubject(graph: EditGraph) = subjectController.restore(graph)

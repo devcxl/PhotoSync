@@ -24,6 +24,7 @@ import androidx.lifecycle.LifecycleRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -669,6 +670,25 @@ class EditorDrawerNavigationTest {
         assertEquals(EditorTool.HSL, controller.selectedTool)
         assertTrue(controller.isDrawerExpanded)
         assertEquals(scrollBefore, binding.drawerScroll.scrollY)
+    }
+
+    @Test
+    fun shouldExposeClickedRotateAndAspectControlsAsVisibleGeometryModalAnchors() {
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        controller.selectTool(EditorTool.ROTATE90)
+        layout(800f, 360f)
+
+        val rotate = binding.rotateFlipPanel.btnRotateCw
+        assertTrue(rotate.performClick())
+        assertSame(rotate, panel.geometryModalAnchor())
+
+        controller.selectTool(EditorTool.CROP)
+        layout(800f, 360f)
+        val aspectChip = binding.aspectChipContainer.getChildAt(1)
+        assertNotNull(aspectChip)
+        assertTrue(aspectChip.performClick())
+        assertSame(aspectChip, panel.geometryModalAnchor())
     }
 
     @Test

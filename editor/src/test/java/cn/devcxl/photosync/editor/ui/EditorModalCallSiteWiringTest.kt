@@ -4,6 +4,7 @@ import java.io.File
 
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.TextView
 
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.lifecycle.Lifecycle
@@ -13,6 +14,7 @@ import androidx.lifecycle.LifecycleRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,7 +32,11 @@ import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.domain.ToneOps
+import cn.devcxl.photosync.editor.lut.CubeLutStore
+import cn.devcxl.photosync.editor.render.EditorGlRenderer
+import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
 import cn.devcxl.photosync.editor.ui.panels.PresetPanelBinder
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalKind
@@ -113,6 +119,8 @@ class EditorModalCallSiteWiringTest {
         var imported = 0
         var downloaded = 0
         var dismissed = 0
+        val fallbackAnchor = TextView(themedContext).apply { isFocusable = true }
+        val clickedChip = TextView(themedContext).apply { isFocusable = true }
         val installer = SubjectModelInstaller(
             context = themedContext,
             filesDir = File(application.filesDir, "modal-wiring-subject"),
@@ -123,15 +131,21 @@ class EditorModalCallSiteWiringTest {
             modalRequester = { request ->
                 requests += request
                 accept
-            }
+            },
+            modalTrigger = { fallbackAnchor }
         )
 
-        val firstShown = installer.showPrompt(onDownload = { downloaded++ }, onDismiss = { dismissed++ })
+        val firstShown = installer.showPrompt(
+            onDownload = { downloaded++ },
+            onDismiss = { dismissed++ },
+            trigger = clickedChip
+        )
 
         assertFalse(firstShown)
         assertEquals(1, requests.size)
         val rejected = requests.single() as EditorModalRequest.AiModelInstall
         assertEquals(AiModelCatalog.MODNET_PORTRAIT, rejected.spec)
+        assertSame(clickedChip, rejected.trigger)
         assertEquals(1, dismissed)
 
         accept = true
@@ -139,6 +153,7 @@ class EditorModalCallSiteWiringTest {
         assertTrue(secondShown)
         assertEquals(2, requests.size)
         val accepted = requests.last() as EditorModalRequest.AiModelInstall
+        assertSame(fallbackAnchor, accepted.trigger)
         accepted.onImport()
         assertEquals(1, imported)
         accepted.onDownload()
@@ -212,6 +227,8 @@ class EditorModalCallSiteWiringTest {
 
     @Test
     fun shouldRouteCloudConsentAndGeometryRequestsThroughRequester() {
+        binding.bottomPanel.visibility = View.VISIBLE
+        binding.cloudPanelView.visibility = View.VISIBLE
         val requests = mutableListOf<EditorModalRequest>()
         var accept = true
         var consentAccepted = 0
@@ -271,6 +288,73 @@ class EditorModalCallSiteWiringTest {
         accept = false
         assertFalse(bridge.requestGeometryConflictDialog({ removed++ }, { cancelled++ }))
         assertEquals(4, requests.size)
+    }
+
+    @Test
+    fun shouldForwardClickedSubjectAnchorThroughControllerToModelPrompt() {
+        val filesDir = File(application.cacheDir, "modal-wiring-subject-controller-${System.nanoTime()}")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val undo = EditorUndoController()
+        val renderer = EditorGlRenderer()
+        val previewSession = EditorPreviewSession(
+            renderer = renderer,
+            cacheDir = File(filesDir, "cache"),
+            photoId = 7L,
+            lutStore = CubeLutStore(File(filesDir, "luts")),
+            filesDir = filesDir
+        )
+        val requests = mutableListOf<EditorModalRequest>()
+        val fallback = TextView(themedContext).apply { isFocusable = true }
+        val controller = EditorSubjectController(
+            context = themedContext,
+            filesDir = filesDir,
+            photoId = 7L,
+            undoController = undo,
+            previewSession = previewSession,
+            inferenceBar = dummyInferenceBar(),
+            scope = scope,
+            sourceProvider = { null },
+            onGraphCommitted = { _, _ -> },
+            onImportRequested = {},
+            onRepaintRequested = {},
+            feedback = NoEffectFeedback,
+            modalRequester = { request ->
+                requests += request
+                true
+            },
+            modalTrigger = { fallback }
+        )
+
+        val clickedMode = TextView(themedContext).apply {
+            isFocusable = true
+            visibility = View.VISIBLE
+        }
+        controller.requestMode(SubjectBackgroundMode.TRANSPARENT, clickedMode)
+        assertSame(
+            clickedMode,
+            (requests.single() as EditorModalRequest.AiModelInstall).trigger
+        )
+
+        requests.clear()
+        val clickedSwatch = View(themedContext).apply {
+            isFocusable = true
+            visibility = View.VISIBLE
+        }
+        controller.requestColor(0xFFFF0000.toInt(), clickedSwatch)
+        assertSame(
+            clickedSwatch,
+            (requests.single() as EditorModalRequest.AiModelInstall).trigger
+        )
+
+        requests.clear()
+        controller.requestMode(SubjectBackgroundMode.TRANSPARENT, anchor = null)
+        assertSame(
+            fallback,
+            (requests.single() as EditorModalRequest.AiModelInstall).trigger
+        )
+
+        controller.release()
+        scope.cancel()
     }
 
     private fun dummyInferenceBar(): AiInferenceBarController = AiInferenceBarController(

@@ -1,0 +1,301 @@
+package cn.devcxl.photosync.editor.ui.workspace
+
+import java.io.InputStream
+
+import android.view.LayoutInflater
+import android.view.View
+
+import androidx.appcompat.view.ContextThemeWrapper
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+
+import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
+import cn.devcxl.photosync.editor.domain.BaseLook
+import cn.devcxl.photosync.editor.ui.EditorCloudHostBridge
+import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
+import cn.devcxl.photosync.editor.ui.gesture.EditorTool
+import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
+import cn.devcxl.photosync.editor.ui.panels.SubjectPanelBinder
+import cn.devcxl.photosync.editor.vision.AiModelCatalog
+
+/**
+ * Seam under test: [EditorModalFocusAnchors] + [EditorWorkspaceController] + cloud bridge / subject
+ * panel anchor wiring. Verifies focus returns to real visible anchors after modal close instead of
+ * a hidden cloud generate button or a missing touch-mode focus target, and degrades safely when
+ * no visible anchor exists.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "land-mdpi")
+class EditorModalFocusAnchorTest {
+
+    private lateinit var binding: ActivityEditorBinding
+    private lateinit var context: ContextThemeWrapper
+    private lateinit var presenter: TestModalPresenter
+    private lateinit var controller: EditorWorkspaceController
+
+    private val density: Float
+        get() = binding.root.resources.displayMetrics.density
+
+    @Before
+    fun setUp() {
+        val application = RuntimeEnvironment.getApplication()
+        context = ContextThemeWrapper(
+            application,
+            androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
+        )
+        binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
+        presenter = TestModalPresenter()
+        controller = EditorWorkspaceController(
+            binding = binding,
+            host = EmptyHost(),
+            imeController = object : EditorImeController {
+                override fun isImeVisible(): Boolean = false
+                override fun hideIme() = Unit
+            },
+            modalPresenter = presenter
+        )
+    }
+
+    @Test
+    fun shouldFallbackToVisibleRailAnchor_whenCloudGenerateButtonIsGone() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layoutRoot(800f, 360f)
+        binding.cloudPanelView.visibility = View.GONE
+        val hiddenGenerate = binding.cloudPanelView.findViewById<View>(R.id.cloudGenerateButton)
+        assertFalse(EditorModalFocusAnchors.isEffectivelyVisible(hiddenGenerate))
+
+        val bridge = cloudBridge(
+            modalTrigger = { hiddenGenerate },
+            geometryTrigger = { null }
+        )
+        assertTrue(
+            bridge.requestGeometryConflictDialog(
+                onRemoveLayer = {},
+                onCancel = {}
+            )
+        )
+
+        assertTrue(controller.isModalActive)
+        assertEquals(EditorModalKind.CLOUD_GEOMETRY_CONFLICT, controller.activeModalKind)
+        assertNotNull(presenter.latestRequest)
+        val expectedAnchor = binding.railGeometry
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(expectedAnchor))
+        assertNotSame(hiddenGenerate, expectedAnchor)
+
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertSame(expectedAnchor, binding.root.findFocus())
+        assertFalse(hiddenGenerate.isFocused)
+        assertTrue(EditorModalFocusAnchors.isEffectivelyVisible(binding.root.findFocus()))
+    }
+
+    @Test
+    fun shouldFocusActualVisibleGeometryControl_whenBridgePassesItsAnchor() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        controller.setDrawerExpanded(true)
+        binding.rotateFlipPanel.rotateFlipPanelRoot.visibility = View.VISIBLE
+        layoutRoot(800f, 360f)
+        val rotate = binding.rotateFlipPanel.btnRotateCw
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(rotate))
+
+        val bridge = cloudBridge(
+            modalTrigger = { binding.cloudPanelView.findViewById(R.id.cloudGenerateButton) },
+            geometryTrigger = { rotate }
+        )
+        assertTrue(
+            bridge.requestGeometryConflictDialog(
+                onRemoveLayer = {},
+                onCancel = {}
+            )
+        )
+        val request = presenter.latestRequest as EditorModalRequest.CloudGeometryConflict
+        assertSame(rotate, request.trigger)
+
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertSame(rotate, binding.root.findFocus())
+    }
+
+    @Test
+    fun shouldFocusClickedSubjectChipAndSwatch_whenSubjectInstallPromptCloses() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        controller.setDrawerExpanded(true)
+        layoutRoot(800f, 360f)
+        val anchors = mutableListOf<View?>()
+        val binder = SubjectPanelBinder(
+            binding = binding,
+            host = object : SubjectPanelBinder.Host {
+                override fun onSubjectModeRequested(
+                    mode: cn.devcxl.photosync.editor.domain.SubjectBackgroundMode,
+                    anchor: View?
+                ) {
+                    requestSubjectInstall(anchor, anchors)
+                }
+
+                override fun onSubjectColorRequested(argb: Int, anchor: View?) {
+                    requestSubjectInstall(anchor, anchors)
+                }
+            }
+        )
+        binder.setVisible(true)
+        layoutRoot(800f, 360f)
+        val chip = binding.subjectPanel.root
+            .findViewById<android.view.ViewGroup>(R.id.subjectModeRow)
+            .getChildAt(1)
+        val swatch = binding.subjectPanel.root
+            .findViewById<android.view.ViewGroup>(R.id.subjectSwatchRow)
+            .getChildAt(0)
+        assertNotNull(chip)
+        assertNotNull(swatch)
+
+        assertTrue(chip.performClick())
+        assertTrue(controller.isModalActive)
+        assertEquals(EditorModalKind.AI_MODEL_INSTALL, controller.activeModalKind)
+        assertSame(chip, anchors.last())
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+        assertSame(chip, binding.root.findFocus())
+
+        assertTrue(swatch.performClick())
+        assertTrue(controller.isModalActive)
+        assertSame(swatch, anchors.last())
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+        assertSame(swatch, binding.root.findFocus())
+        assertTrue(EditorModalFocusAnchors.isEffectivelyVisible(binding.root.findFocus()))
+    }
+
+    @Test
+    fun shouldOpenWithoutFocusRestore_whenNoVisibleAnchorExists() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        layoutRoot(800f, 360f)
+        binding.categoryRail.visibility = View.GONE
+        binding.bottomPanel.visibility = View.GONE
+        binding.editorTopBar.visibility = View.GONE
+        binding.cloudPanelView.visibility = View.GONE
+        val hiddenGenerate = binding.cloudPanelView.findViewById<View>(R.id.cloudGenerateButton)
+        assertNull(EditorModalFocusAnchors.preferred(binding))
+
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.CloudConsent(onAccept = {}),
+                trigger = hiddenGenerate
+            )
+        )
+        assertTrue(controller.isModalActive)
+
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertFalse(controller.isFocusRestorePending)
+        assertFalse(hiddenGenerate.isFocused)
+    }
+
+    private fun requestSubjectInstall(anchor: View?, anchors: MutableList<View?>) {
+        anchors += anchor
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.AiModelInstall(
+                    spec = AiModelCatalog.MODNET_PORTRAIT,
+                    onDownload = {},
+                    onImport = {},
+                    trigger = anchor
+                )
+            )
+        )
+    }
+
+    private fun cloudBridge(
+        modalTrigger: () -> View?,
+        geometryTrigger: () -> View?
+    ): EditorCloudHostBridge = EditorCloudHostBridge(
+        context = context,
+        inferenceBar = dummyInferenceBar(),
+        postPassAProvider = { null },
+        paintedMaskProvider = { null },
+        subjectMaskProvider = { null },
+        onConsentAccepted = {},
+        onGraphChanged = {},
+        onCloudLayerPreview = {},
+        modalRequester = { controller.requestModal(it) },
+        modalTrigger = modalTrigger,
+        geometryTrigger = geometryTrigger
+    )
+
+    private fun dummyInferenceBar(): AiInferenceBarController = AiInferenceBarController(
+        host = object : AiInferenceBarController.Host {
+            override fun setVisible(visible: Boolean) = Unit
+            override fun setLabel(label: CharSequence) = Unit
+            override fun setProgress(percent: Int) = Unit
+        },
+        onCancelRequested = {}
+    )
+
+    private fun layoutRoot(widthDp: Float, heightDp: Float) {
+        val widthPx = Math.round(widthDp * density)
+        val heightPx = Math.round(heightDp * density)
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+        binding.root.measure(widthSpec, heightSpec)
+        binding.root.layout(0, 0, widthPx, heightPx)
+    }
+
+    private class TestModalPresenter : EditorModalPresenter {
+        var latestRequest: EditorModalRequest? = null
+            private set
+        private var latestDismiss: (() -> Unit)? = null
+
+        override fun show(
+            request: EditorModalRequest,
+            onDismissed: () -> Unit
+        ): EditorModalHandle {
+            latestRequest = request
+            latestDismiss = onDismissed
+            return object : EditorModalHandle {
+                override fun dismiss() = onDismissed()
+            }
+        }
+
+        fun completeLatest() {
+            latestDismiss?.invoke()
+        }
+    }
+
+    private class EmptyHost : EditorWorkspaceHost {
+        override fun applyWorkspaceLayout(layout: EditorWorkspaceLayout) = Unit
+        override fun onCategorySelected(group: EditorGroup, tool: EditorTool) = Unit
+        override fun onToolSelected(tool: EditorTool) = Unit
+        override fun onDrawerExpandedChanged(expanded: Boolean) = Unit
+        override fun onUndoRequested() = Unit
+        override fun onRedoRequested() = Unit
+        override fun onCompareChanged(comparing: Boolean) = Unit
+        override fun onBaseLookSelected(baseLook: BaseLook) = Unit
+        override fun onSaveAndFinishRequested() = Unit
+        override fun onExportRequested() = Unit
+        override fun launchModelImport(importer: (InputStream) -> Unit) = Unit
+    }
+}

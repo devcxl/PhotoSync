@@ -161,6 +161,7 @@
                         android:layout_height="44dp"
                         android:background="@drawable/bg_editor_icon_btn"
                         android:contentDescription="@string/editor_drawer_close"
+                        android:focusable="true"
                         android:padding="10dp"
                         android:scaleType="centerInside"
                         android:src="@drawable/ic_editor_close_24"

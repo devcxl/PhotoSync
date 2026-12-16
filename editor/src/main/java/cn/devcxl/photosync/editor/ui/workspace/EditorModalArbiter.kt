@@ -106,6 +106,13 @@ interface EditorModalPresenter {
      * Called only after the arbiter has confirmed that no other application modal is open.
      */
     fun show(request: EditorModalRequest, onDismissed: () -> Unit): EditorModalHandle
+
+    /**
+     * Releases any active dialog/window owned by the presenter when the editor is destroyed.
+     *
+     * Implementations must dismiss silently without invoking business callbacks and be idempotent.
+     */
+    fun release() = Unit
 }
 
 /** Narrow callback surface the arbiter uses to keep editor chrome in sync with modal visibility. */
@@ -161,16 +168,22 @@ class EditorModalArbiter(
     private var activeHandle: EditorModalHandle? = null
     private var sessionToken: Int = 0
     private var dismissedToken: Int = -1
+    private var released: Boolean = false
+
+    /** True while an active presenter handle is registered (cleared on dismiss and release). */
+    internal val hasActiveHandle: Boolean
+        get() = activeHandle != null
 
     /**
      * Requests [request] to be shown when no application modal is active.
      *
      * @param trigger Fallback trigger control when [EditorModalRequest.trigger] is null.
      * @return True when the modal was shown, false when an active modal caused the request to be
-     *   ignored. Ignored requests are not queued or applied later.
+     *   ignored or the arbiter has been released. Ignored requests are not queued or applied
+     *   later.
      */
     fun request(request: EditorModalRequest, trigger: View? = null): Boolean {
-        if (activeKind != null) return false
+        if (released || activeKind != null) return false
         val effectiveTrigger = request.trigger ?: trigger
         val token = ++sessionToken
         activeKind = request.kind
@@ -196,6 +209,7 @@ class EditorModalArbiter(
      * @return True when a modal was active and has been closed, false when there was none.
      */
     fun dismissActive(): Boolean {
+        if (released) return false
         activeKind ?: return false
         val token = sessionToken
         val request = activeRequest
@@ -208,6 +222,22 @@ class EditorModalArbiter(
             finish(token, cancelled = false)
         }
         return true
+    }
+
+    /**
+     * Releases the modal slot for editor destruction without invoking host focus/layout callbacks
+     * or business cancellation callbacks. Idempotent; later requests and late presenter
+     * dismissals are ignored.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        sessionToken++
+        dismissedToken = sessionToken
+        activeKind = null
+        activeRequest = null
+        activeTrigger = null
+        activeHandle = null
     }
 
     private fun onPresenterDismissed(token: Int) {

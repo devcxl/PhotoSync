@@ -20,6 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -571,6 +572,78 @@ class EditorModalArbitrationTest {
         assertNull(fresh.modalRestorationPolicy.restoredRequest())
     }
 
+    @Test
+    fun shouldReleaseActiveModalSlotAndSkipFocusRestore_whenDestroyed() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        layoutRoot(800f, 360f)
+        binding.btnExport.isFocusableInTouchMode = true
+        assertTrue(binding.btnExport.requestFocus())
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.CloudConsent(onAccept = {}),
+                trigger = binding.btnExport
+            )
+        )
+        assertTrue(controller.hasActiveModalHandle)
+        assertFalse(binding.btnExport.isFocused)
+        host.clear()
+
+        controller.release()
+        controller.release()
+
+        assertTrue(controller.isReleased)
+        assertFalse(controller.isModalActive)
+        assertNull(controller.activeModalKind)
+        assertFalse(controller.hasActiveModalHandle)
+        assertEquals(1, presenter.releaseCount)
+        assertEquals(View.GONE, binding.editorModalScrim.visibility)
+        assertFalse(binding.btnExport.isFocused)
+
+        // A late platform dismissal after destruction must be ignored without focus/layout work.
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        assertTrue(host.layouts.isEmpty())
+        assertTrue(host.compareEvents.isEmpty())
+        assertFalse(binding.btnExport.isFocused)
+        val requestsBefore = presenter.requests.size
+        assertFalse(controller.requestModal(EditorModalRequest.CloudConsent(onAccept = {})))
+        assertEquals(requestsBefore, presenter.requests.size)
+        assertFalse(controller.handleBackPressed())
+    }
+
+    @Test
+    fun shouldCancelQueuedFocusRestoreCallback_whenReleased() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        layoutRoot(800f, 360f)
+        binding.btnExport.isFocusableInTouchMode = true
+        binding.btnDone.isFocusableInTouchMode = true
+        assertTrue(binding.btnExport.requestFocus())
+
+        assertTrue(
+            controller.requestModal(
+                EditorModalRequest.CloudConsent(onAccept = {}),
+                trigger = binding.btnExport
+            )
+        )
+        presenter.completeLatest()
+
+        assertTrue(controller.isFocusRestorePending)
+        assertSame(binding.btnExport, binding.root.findFocus())
+        assertTrue(binding.btnDone.requestFocus())
+        assertSame(binding.btnDone, binding.root.findFocus())
+
+        controller.release()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isFocusRestorePending)
+        assertSame(binding.btnDone, binding.root.findFocus())
+        assertFalse(binding.btnExport.isFocused)
+    }
+
     private fun dispatchCropTouch(action: Int, x: Float, y: Float): Boolean {
         val now = SystemClock.uptimeMillis()
         val event = MotionEvent.obtain(now, now, action, x, y, 0)
@@ -639,6 +712,13 @@ class EditorModalArbitrationTest {
             val request = latestRequest as EditorModalRequest.PresetNameInput
             request.onConfirm(name)
             latestDismiss?.invoke()
+        }
+
+        var releaseCount = 0
+            private set
+
+        override fun release() {
+            releaseCount++
         }
     }
 

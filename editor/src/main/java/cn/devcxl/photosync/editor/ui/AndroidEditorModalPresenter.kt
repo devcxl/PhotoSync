@@ -24,27 +24,49 @@ import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
  * Each presentation wraps its callbacks so repeated dismiss/cancel notifications from the platform
  * dialog (which arrive asynchronously via the main looper) never double-fire business callbacks.
  *
+ * The presenter tracks the one active dialog window so [release] can dismiss it silently when the
+ * activity is destroyed, preventing a leaked dialog window and ignoring any late platform
+ * callbacks.
+ *
  * @param context Themed context used to create dialogs.
  */
 internal class AndroidEditorModalPresenter(
     private val context: Context
 ) : EditorModalPresenter {
 
+    private var activeSession: ActiveModal? = null
+    private var released: Boolean = false
+
     override fun show(
         request: EditorModalRequest,
         onDismissed: () -> Unit
-    ): EditorModalHandle = when (request) {
-        is EditorModalRequest.CloudConsent -> showConsent(request, onDismissed)
-        is EditorModalRequest.CloudGeometryConflict -> showGeometryConflict(request, onDismissed)
-        is EditorModalRequest.PresetNameInput -> showPresetNameInput(request, onDismissed)
-        is EditorModalRequest.AiModelInstall -> showAiModelInstall(request, onDismissed)
+    ): EditorModalHandle {
+        if (released) return NoOpModalHandle
+        return when (request) {
+            is EditorModalRequest.CloudConsent -> showConsent(request, onDismissed)
+            is EditorModalRequest.CloudGeometryConflict -> showGeometryConflict(request, onDismissed)
+            is EditorModalRequest.PresetNameInput -> showPresetNameInput(request, onDismissed)
+            is EditorModalRequest.AiModelInstall -> showAiModelInstall(request, onDismissed)
+        }
+    }
+
+    override fun release() {
+        if (released) return
+        released = true
+        val session = activeSession
+        activeSession = null
+        session?.releaseSilently()
     }
 
     private fun showConsent(
         request: EditorModalRequest.CloudConsent,
         onDismissed: () -> Unit
     ): EditorModalHandle {
-        val callbacks = SessionCallbacks(onDismissed)
+        val sessionRef = arrayOfNulls<ActiveModal>(1)
+        val callbacks = SessionCallbacks {
+            clearSession(sessionRef)
+            onDismissed()
+        }
         val dialog = CloudDialogs.showConsent(
             context = context,
             onAccept = {
@@ -55,6 +77,7 @@ internal class AndroidEditorModalPresenter(
             onDismiss = { callbacks.dismissOnce() }
         )
         center(dialog)
+        registerSession(sessionRef, ActiveModal(dialog, callbacks))
         // The disclosure stays non-cancellable for outside touches, but Back is explicitly the
         // cancel action: close without accepting and without sending anything.
         dialog.setOnKeyListener { _, keyCode, event ->
@@ -79,7 +102,11 @@ internal class AndroidEditorModalPresenter(
         request: EditorModalRequest.CloudGeometryConflict,
         onDismissed: () -> Unit
     ): EditorModalHandle {
-        val callbacks = SessionCallbacks(onDismissed)
+        val sessionRef = arrayOfNulls<ActiveModal>(1)
+        val callbacks = SessionCallbacks {
+            clearSession(sessionRef)
+            onDismissed()
+        }
         val dialog = CloudDialogs.showGeometryConflict(
             context = context,
             onRemoveLayer = {
@@ -93,6 +120,7 @@ internal class AndroidEditorModalPresenter(
             onDismiss = { callbacks.dismissOnce() }
         )
         center(dialog)
+        registerSession(sessionRef, ActiveModal(dialog, callbacks))
         return dialogHandle(callbacks) {
             if (callbacks.isDismissed) return@dialogHandle
             callbacks.cancelOnce { request.onCancel() }
@@ -105,7 +133,11 @@ internal class AndroidEditorModalPresenter(
         request: EditorModalRequest.PresetNameInput,
         onDismissed: () -> Unit
     ): EditorModalHandle {
-        val callbacks = SessionCallbacks(onDismissed)
+        val sessionRef = arrayOfNulls<ActiveModal>(1)
+        val callbacks = SessionCallbacks {
+            clearSession(sessionRef)
+            onDismissed()
+        }
         val content = LayoutInflater.from(context)
             .inflate(R.layout.editor_preset_name_dialog, null)
         val input = content.findViewById<EditText>(R.id.editorPresetNameInput)
@@ -155,6 +187,7 @@ internal class AndroidEditorModalPresenter(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
         )
+        registerSession(sessionRef, ActiveModal(dialog, callbacks))
         input.requestFocus()
         return dialogHandle(callbacks) { cancelCurrent() }
     }
@@ -163,7 +196,11 @@ internal class AndroidEditorModalPresenter(
         request: EditorModalRequest.AiModelInstall,
         onDismissed: () -> Unit
     ): EditorModalHandle {
-        val callbacks = SessionCallbacks(onDismissed)
+        val sessionRef = arrayOfNulls<ActiveModal>(1)
+        val callbacks = SessionCallbacks {
+            clearSession(sessionRef)
+            onDismissed()
+        }
         val dialog = AiModelPromptDialog.show(
             context = context,
             spec = request.spec,
@@ -181,10 +218,22 @@ internal class AndroidEditorModalPresenter(
             onCancel = { callbacks.dismissOnce() }
         )
         center(dialog)
+        registerSession(sessionRef, ActiveModal(dialog, callbacks))
         return dialogHandle(callbacks) {
             callbacks.dismissOnce()
             if (dialog.isShowing) dialog.cancel()
         }
+    }
+
+    private fun registerSession(sessionRef: Array<ActiveModal?>, session: ActiveModal) {
+        sessionRef[0] = session
+        activeSession = session
+    }
+
+    private fun clearSession(sessionRef: Array<ActiveModal?>) {
+        val session = sessionRef[0] ?: return
+        if (activeSession === session) activeSession = null
+        sessionRef[0] = null
     }
 
     private fun center(dialog: AlertDialog) {
@@ -202,6 +251,17 @@ internal class AndroidEditorModalPresenter(
         override fun dismiss() {
             if (callbacks.isDismissed) return
             dismissAction()
+        }
+    }
+
+    /** Tracks the one dialog window currently owned by the presenter for synchronous release. */
+    private class ActiveModal(
+        private val dialog: AlertDialog,
+        private val callbacks: SessionCallbacks
+    ) {
+        fun releaseSilently() {
+            callbacks.silence()
+            if (dialog.isShowing) dialog.dismiss()
         }
     }
 
@@ -226,5 +286,15 @@ internal class AndroidEditorModalPresenter(
             cancelled = true
             action()
         }
+
+        /** Marks the session finished without notifying the arbiter or business callbacks. */
+        fun silence() {
+            dismissed = true
+            cancelled = true
+        }
+    }
+
+    private object NoOpModalHandle : EditorModalHandle {
+        override fun dismiss() = Unit
     }
 }

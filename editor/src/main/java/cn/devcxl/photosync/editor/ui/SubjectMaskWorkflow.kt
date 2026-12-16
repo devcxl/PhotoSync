@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
+import android.view.View
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -47,6 +48,9 @@ internal class SubjectMaskWorkflow(
     /** True while a mask prompt/download/inference is already covering the pending dial values. */
     private var awaitingMask = false
 
+    /** Actual control that started the current subject flow, when one was available. */
+    private var promptAnchor: View? = null
+
     /** Stops the in-flight download/inference; the graph is left as it was. */
     fun cancel() {
         job?.cancel()
@@ -55,6 +59,7 @@ internal class SubjectMaskWorkflow(
         pendingMode = null
         pendingGrading = null
         awaitingMask = false
+        promptAnchor = null
     }
 
     /** Releases the tool-owned jobs; the shared ORT manager stays alive. */
@@ -100,7 +105,8 @@ internal class SubjectMaskWorkflow(
      * A mask-less photo first runs the shared MODNet inference and applies the pending values when
      * it commits; an existing mask is an immediate, coalesced graph write.
      */
-    fun requestAdjustment(subject: SubjectOps) {
+    fun requestAdjustment(subject: SubjectOps, anchor: View? = null) {
+        promptAnchor = anchor
         val graph = undoController.currentGraph
         val target = committer.applyGrading(target = graph.subject, grading = subject)
         pendingGrading = target
@@ -122,7 +128,7 @@ internal class SubjectMaskWorkflow(
         if (job?.isActive == true || awaitingMask) return
         awaitingMask = true
         if (!installer.isInstalled()) {
-            showInstallPrompt(graph, target)
+            showInstallPrompt(graph, target, anchor = promptAnchor)
             return
         }
         launchWork {
@@ -174,12 +180,13 @@ internal class SubjectMaskWorkflow(
     fun applyExistingMask(
         graph: EditGraph,
         mode: SubjectBackgroundMode,
-        color: Int = graph.subject.bgColorArgb
+        color: Int = graph.subject.bgColorArgb,
+        anchor: View? = null
     ) {
         launchWork {
             val composite = composites.load(graph)
             if (composite == null) {
-                generateMask(graph.copy(subject = graph.subject.copy(maskRef = "")), mode, color)
+                generateMask(graph.copy(subject = graph.subject.copy(maskRef = "")), mode, color, anchor)
                 return@launchWork
             }
             commitOnMain(
@@ -195,11 +202,20 @@ internal class SubjectMaskWorkflow(
     }
 
     /** Starts a mask inference for [graph] after ensuring the model is available. */
-    fun generateMask(graph: EditGraph, mode: SubjectBackgroundMode, color: Int) {
+    fun generateMask(
+        graph: EditGraph,
+        mode: SubjectBackgroundMode,
+        color: Int,
+        anchor: View? = null
+    ) {
         pendingMode = mode
         pendingColor = color
+        promptAnchor = anchor
         if (!installer.isInstalled()) {
-            installer.showPrompt(onDownload = { downloadModel(graph, mode, color) })
+            installer.showPrompt(
+                onDownload = { downloadModel(graph, mode, color) },
+                trigger = promptAnchor
+            )
             return
         }
         launchWork {
@@ -210,7 +226,7 @@ internal class SubjectMaskWorkflow(
     private fun recoverMissingMask(current: EditGraph) {
         if (!installer.isInstalled()) {
             awaitingMask = true
-            showInstallPrompt(current, current.subject)
+            showInstallPrompt(current, current.subject, anchor = promptAnchor)
             return
         }
         awaitingMask = true
@@ -228,13 +244,15 @@ internal class SubjectMaskWorkflow(
         graph: EditGraph,
         grading: SubjectOps,
         mode: SubjectBackgroundMode = grading.bgMode,
-        color: Int = grading.bgColorArgb
+        color: Int = grading.bgColorArgb,
+        anchor: View? = null
     ) {
         installer.showPrompt(
             onDownload = { downloadModel(graph, mode, color) },
             onDismiss = {
                 if (!installer.isInstalled() && !installer.isBusy()) awaitingMask = false
-            }
+            },
+            trigger = anchor
         )
     }
 
@@ -257,7 +275,8 @@ internal class SubjectMaskWorkflow(
                     mode = pendingMode ?: graph.subject.bgMode,
                     color = pendingColor
                 )
-            }
+            },
+            trigger = promptAnchor
         )
     }
 

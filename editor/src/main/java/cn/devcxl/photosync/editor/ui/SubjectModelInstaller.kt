@@ -4,6 +4,7 @@ import java.io.File
 import java.io.InputStream
 
 import android.content.Context
+import android.view.View
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,7 +36,8 @@ internal class SubjectModelInstaller(
     private val inferenceBar: AiInferenceBarController,
     private val onImportRequested: () -> Unit,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
-    private val modalRequester: EditorModalRequester? = null
+    private val modalRequester: EditorModalRequester? = null,
+    private val modalTrigger: () -> View? = { null }
 ) {
 
     private val downloads = AiModelDownloadManager(File(filesDir, AiModelCatalog.MODELS_DIR_NAME))
@@ -80,7 +82,11 @@ internal class SubjectModelInstaller(
      * @return True when the prompt was shown, false when another application modal caused this
      *   request to be ignored. A rejected request drops its pending guard so a later tap can retry.
      */
-    fun showPrompt(onDownload: () -> Unit, onDismiss: () -> Unit = {}): Boolean {
+    fun showPrompt(
+        onDownload: () -> Unit,
+        onDismiss: () -> Unit = {},
+        trigger: View? = null
+    ): Boolean {
         val state = AiModelInstallUi.idle(
             spec = spec,
             installed = downloads.isInstalled(spec),
@@ -95,7 +101,8 @@ internal class SubjectModelInstaller(
                     onDownload = onDownload,
                     onImport = onImportRequested,
                     onDismiss = onDismiss,
-                    state = state
+                    state = state,
+                    trigger = trigger ?: modalTrigger()
                 )
             )
             if (!shown) onDismiss()

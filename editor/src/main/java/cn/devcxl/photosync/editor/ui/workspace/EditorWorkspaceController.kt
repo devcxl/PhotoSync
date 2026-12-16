@@ -44,7 +44,8 @@ class EditorWorkspaceController(
     private val host: EditorWorkspaceHost,
     private val imeController: EditorImeController = AndroidEditorImeController(binding.root),
     val statusSlot: EditorStatusSlot = EditorStatusSlot(binding),
-    modalPresenter: EditorModalPresenter = AndroidEditorModalPresenter(binding.root.context),
+    private val modalPresenter: EditorModalPresenter =
+        AndroidEditorModalPresenter(binding.root.context),
     val modalRestorationPolicy: EditorModalRestorationPolicy =
         EditorModalRestorationPolicy.NeverRestore
 ) {
@@ -140,6 +141,30 @@ class EditorWorkspaceController(
     private var bound = false
     private var lastNonEmptyCanvasRect: CanvasRect? = null
     private var pendingLayoutWhileModal = false
+    private var released = false
+    private var pendingFocusAnchor: View? = null
+
+    /** True once [release] has run for editor destruction. */
+    val isReleased: Boolean
+        get() = released
+
+    /** True while an active presenter handle is still registered with the modal arbiter. */
+    internal val hasActiveModalHandle: Boolean
+        get() = modalArbiter.hasActiveHandle
+
+    /** True when a modal-close focus restore is queued for the next main-loop turn. */
+    internal val isFocusRestorePending: Boolean
+        get() = pendingFocusAnchor != null
+
+    private val focusRestoreRunnable = Runnable {
+        if (released || isModalActive) {
+            pendingFocusAnchor = null
+            return@Runnable
+        }
+        val anchor = EditorModalFocusAnchors.resolve(binding, pendingFocusAnchor)
+        pendingFocusAnchor = null
+        EditorModalFocusAnchors.focusAnchor(anchor)
+    }
 
     /**
      * Attaches window/layout observation, top bar interaction binding and rail navigation.
@@ -188,6 +213,7 @@ class EditorWorkspaceController(
 
     /** Re-measures the window after the activity handled a configuration change without recreating. */
     fun onConfigurationChanged() {
+        if (released) return
         lastViewWidthPx = -1
         lastViewHeightPx = -1
         if (isModalActive) {
@@ -213,7 +239,8 @@ class EditorWorkspaceController(
      * @return True when the modal was shown; false when ignored because another modal is active.
      */
     fun requestModal(request: EditorModalRequest, trigger: View? = null): Boolean {
-        val anchor = request.trigger ?: trigger ?: binding.root.findFocus()
+        if (released) return false
+        val anchor = EditorModalFocusAnchors.resolve(binding, request.trigger, trigger)
         return modalArbiter.request(request, anchor)
     }
 
@@ -223,6 +250,29 @@ class EditorWorkspaceController(
      * @return True when a modal was active and closed, false otherwise.
      */
     fun dismissActiveModal(): Boolean = modalArbiter.dismissActive()
+
+    /**
+     * Releases modal ownership when the editor activity is destroyed.
+     *
+     * Clears the arbiter slot and active handle, silently dismisses the presenter's active dialog
+     * window, and removes any queued focus-restore callback. Idempotent; after release modal
+     * requests and late dismissal callbacks are ignored.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        binding.root.removeCallbacks(focusRestoreRunnable)
+        pendingFocusAnchor = null
+        modalArbiter.release()
+        modalPresenter.release()
+        // Hide the scrim without letting the framework auto-focus a background control (such as
+        // the previous trigger) during destruction.
+        val previousFocusability = binding.root.descendantFocusability
+        binding.root.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        binding.editorModalScrim.visibility = View.GONE
+        binding.editorModalScrim.clearFocus()
+        binding.root.descendantFocusability = previousFocusability
+    }
 
     /**
      * Mirrors a two-finger canvas gesture transform into the resize-continuity state.
@@ -396,6 +446,7 @@ class EditorWorkspaceController(
      * @return True when Back was consumed, false when the activity should handle it.
      */
     fun handleBackPressed(): Boolean {
+        if (released) return false
         if (imeController.isImeVisible()) {
             imeController.hideIme()
             return true
@@ -759,6 +810,7 @@ class EditorWorkspaceController(
     }
 
     private fun handleModalWillShow(kind: EditorModalKind, trigger: View?) {
+        if (released) return
         // Same safe cancellation semantics as second-finger preemption / resize: handles stop at
         // their last applied value, uncommitted liquify/inpaint strokes roll back, and a held
         // compare restores After without touching EditGraph, undo, drawer, selection or scroll.
@@ -774,14 +826,16 @@ class EditorWorkspaceController(
     }
 
     private fun handleModalDismissed(kind: EditorModalKind, trigger: View?) {
+        if (released) return
         binding.editorModalScrim.visibility = View.GONE
-        if (trigger != null && trigger !== binding.root) {
-            trigger.requestFocus()
+        val anchor = EditorModalFocusAnchors.resolve(binding, trigger)
+        if (anchor != null && anchor !== binding.root) {
+            EditorModalFocusAnchors.focusAnchor(anchor)
             // A real dialog window can still own window focus while its dismissal is pending;
-            // retry after that turn unless a new modal already took over.
-            binding.root.post {
-                if (!isModalActive && trigger !== binding.root) trigger.requestFocus()
-            }
+            // retry after that turn unless a new modal or activity destruction took over.
+            pendingFocusAnchor = anchor
+            binding.root.removeCallbacks(focusRestoreRunnable)
+            binding.root.post(focusRestoreRunnable)
         }
         if (pendingLayoutWhileModal) {
             pendingLayoutWhileModal = false

@@ -388,6 +388,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        if (::workspaceController.isInitialized) workspaceController.release()
         mainHandler.removeCallbacks(settleFullQualityRunnable)
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
@@ -487,7 +488,13 @@ class EditorActivity : AppCompatActivity(),
     override fun onSubjectModeRequested(mode: SubjectBackgroundMode) =
         aiTools.requestSubjectMode(mode)
 
+    override fun onSubjectModeRequested(mode: SubjectBackgroundMode, anchor: View?) =
+        aiTools.requestSubjectMode(mode, anchor)
+
     override fun onSubjectColorRequested(argb: Int) = aiTools.requestSubjectColor(argb)
+
+    override fun onSubjectColorRequested(argb: Int, anchor: View?) =
+        aiTools.requestSubjectColor(argb, anchor)
 
     override fun onSkySelected(sky: SkyOps) = aiTools.requestSkySelected(sky)
 

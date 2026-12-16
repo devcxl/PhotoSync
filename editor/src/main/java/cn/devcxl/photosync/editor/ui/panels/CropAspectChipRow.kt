@@ -16,7 +16,7 @@ import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 internal class CropAspectChipRow(
     private val context: Context,
     private val binding: ActivityEditorBinding,
-    private val onPresetSelected: (CropAspectPreset) -> Unit
+    private val onPresetSelected: (CropAspectPreset, View) -> Unit
 ) {
 
     private val density = context.resources.displayMetrics.density
@@ -43,7 +43,7 @@ internal class CropAspectChipRow(
                 textSizeSp = 11.0f,
                 paddingPx = (CHIP_PADDING_DP * density).toInt()
             )
-            chip.setOnClickListener { onPresetSelected(preset) }
+            chip.setOnClickListener { anchor -> onPresetSelected(preset, anchor) }
             chipViews[preset.key] = chip
             binding.aspectChipContainer.addView(chip)
         }

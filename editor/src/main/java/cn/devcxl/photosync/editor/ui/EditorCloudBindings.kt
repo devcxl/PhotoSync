@@ -20,6 +20,7 @@ import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelView
+import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.vision.SubjectMask
@@ -66,7 +67,8 @@ internal class EditorCloudHostBridge(
     private val onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val modalRequester: EditorModalRequester? = null,
-    private val modalTrigger: () -> View? = { null }
+    private val modalTrigger: () -> View? = { null },
+    private val geometryTrigger: () -> View? = { null }
 ) : EditorCloudHost {
 
     override fun currentPostPassABitmap(): Bitmap? = postPassAProvider()
@@ -96,7 +98,7 @@ internal class EditorCloudHostBridge(
                 onConsentAccepted()
                 onAccepted()
             },
-            trigger = modalTrigger()
+            trigger = EditorModalFocusAnchors.firstUsable(modalTrigger())
         )
         val requester = modalRequester
         if (requester != null) {
@@ -110,7 +112,7 @@ internal class EditorCloudHostBridge(
         val request = EditorModalRequest.CloudGeometryConflict(
             onRemoveLayer = onRemoveLayer,
             onCancel = onCancel,
-            trigger = modalTrigger()
+            trigger = geometryAnchor()
         )
         val requester = modalRequester
         if (requester != null) {
@@ -133,10 +135,13 @@ internal class EditorCloudHostBridge(
             EditorModalRequest.CloudGeometryConflict(
                 onRemoveLayer = onRemoveLayer,
                 onCancel = onCancel,
-                trigger = modalTrigger()
+                trigger = geometryAnchor()
             )
         )
     }
+
+    private fun geometryAnchor(): View? =
+        EditorModalFocusAnchors.firstUsable(geometryTrigger(), modalTrigger())
 
     override fun onGraphCommitted(graph: EditGraph) = onGraphChanged(graph)
 
@@ -185,7 +190,15 @@ internal object EditorCloudBindings {
                 onCloudLayerPreview = onCloudLayerPreview,
                 feedback = feedback,
                 modalRequester = modalRequester,
-                modalTrigger = { binding.cloudPanelView.findViewById(R.id.cloudGenerateButton) }
+                modalTrigger = {
+                    EditorModalFocusAnchors.firstUsable(
+                        binding.cloudPanelView.findViewById(R.id.cloudGenerateButton)
+                    ) ?: EditorModalFocusAnchors.preferred(binding)
+                },
+                geometryTrigger = {
+                    EditorModalFocusAnchors.firstUsable(panelProvider().geometryModalAnchor())
+                        ?: EditorModalFocusAnchors.preferred(binding)
+                }
             ),
             panel = CloudPanelAdapter(binding.cloudPanelView, panelProvider),
             undoController = undoController,

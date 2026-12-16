@@ -32,10 +32,16 @@ internal class SubjectPanelView @JvmOverloads constructor(
     /** Callbacks the panel reports for the exclusive background choices. */
     interface Listener {
         /** The user selected [mode]; a cut-out mode may need a model download first. */
-        fun onModeSelected(mode: SubjectBackgroundMode)
+        fun onModeSelected(mode: SubjectBackgroundMode) {}
+
+        /** Anchor-aware variant receiving the actual clicked control for focus restoration. */
+        fun onModeSelected(mode: SubjectBackgroundMode, anchor: View) = onModeSelected(mode)
 
         /** The user picked [argb]; selecting a swatch always switches to the solid mode. */
-        fun onColorSelected(argb: Int)
+        fun onColorSelected(argb: Int) {}
+
+        /** Anchor-aware variant receiving the actual clicked swatch for focus restoration. */
+        fun onColorSelected(argb: Int, anchor: View) = onColorSelected(argb)
     }
 
     /**
@@ -113,8 +119,8 @@ internal class SubjectPanelView @JvmOverloads constructor(
                 textSizeSp = 12.0f,
                 paddingPx = (12 * density).toInt()
             )
-            chip.setOnClickListener {
-                listener?.onModeSelected(mode)
+            chip.setOnClickListener { anchor ->
+                listener?.onModeSelected(mode, anchor)
             }
             modeChips[mode] = chip
             modeRow.addView(chip)
@@ -131,8 +137,9 @@ internal class SubjectPanelView @JvmOverloads constructor(
                 "#" + (color and 0xFFFFFF).toString(16).padStart(6, '0')
             )
             swatch.background = swatchBackground(color, false)
-            swatch.setOnClickListener {
-                listener?.onColorSelected(color)
+            swatch.isFocusable = true
+            swatch.setOnClickListener { anchor ->
+                listener?.onColorSelected(color, anchor)
             }
             swatchViews.add(swatch)
             swatchRow.addView(
