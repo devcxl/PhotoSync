@@ -90,15 +90,13 @@ internal object EditorModalFocusAnchors {
         return anchor.requestFocus()
     }
 
+    /** Returns the selected category rail item only while it is usable, never an unselected rail. */
     private fun selectedRailAnchor(binding: ActivityEditorBinding): View? {
         val railItems = binding.categoryRailItems
-        var firstVisible: View? = null
         for (index in 0 until railItems.childCount) {
             val item = railItems.getChildAt(index)
-            if (!isUsableFocusAnchor(item)) continue
-            if (item.isSelected) return item
-            if (firstVisible == null) firstVisible = item
+            if (isUsableFocusAnchor(item) && item.isSelected) return item
         }
-        return firstVisible
+        return null
     }
 }

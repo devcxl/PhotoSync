@@ -227,6 +227,64 @@ class EditorModalFocusAnchorTest {
     }
 
     @Test
+    fun shouldFallbackToCurrentFocus_whenSelectedRailIsDisabled() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layoutRoot(800f, 360f)
+        val selectedRail = binding.railGeometry
+        val unselectedRail = binding.railTone
+        assertTrue(selectedRail.isSelected)
+        assertFalse(unselectedRail.isSelected)
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(selectedRail))
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(unselectedRail))
+
+        selectedRail.isEnabled = false
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(selectedRail))
+        val currentFocus = binding.btnDone
+        currentFocus.isFocusableInTouchMode = true
+        assertTrue(currentFocus.requestFocus())
+        assertSame(currentFocus, binding.root.findFocus())
+
+        val preferred = EditorModalFocusAnchors.preferred(binding)
+        assertSame(currentFocus, preferred)
+        assertNotSame(unselectedRail, preferred)
+        assertTrue(EditorModalFocusAnchors.focusAnchor(binding, null))
+        assertSame(currentFocus, binding.root.findFocus())
+        assertFalse(unselectedRail.isSelected)
+    }
+
+    @Test
+    fun shouldFallbackToOtherVisibleAnchorNotUnselectedRail_whenSelectedRailIsHidden() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layoutRoot(800f, 360f)
+        val selectedRail = binding.railGeometry
+        val unselectedRail = binding.railTone
+        selectedRail.visibility = View.GONE
+        layoutRoot(800f, 360f)
+        assertFalse(EditorModalFocusAnchors.isUsableFocusAnchor(selectedRail))
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(unselectedRail))
+        assertFalse(unselectedRail.isSelected)
+
+        val resolved = EditorModalFocusAnchors.resolve(binding)
+        assertNotNull(resolved)
+        assertNotSame(unselectedRail, resolved)
+
+        assertTrue(controller.requestModal(EditorModalRequest.CloudConsent(onAccept = {})))
+        presenter.completeLatest()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(controller.isModalActive)
+        val focused = binding.root.findFocus()
+        assertNotNull(focused)
+        assertTrue(EditorModalFocusAnchors.isUsableFocusAnchor(focused))
+        assertNotSame(unselectedRail, focused)
+        assertFalse(unselectedRail.isSelected)
+    }
+
+    @Test
     fun shouldRejectDetachedHiddenDisabledNonFocusableAndZeroSizeAnchors() {
         layoutRoot(800f, 360f)
         val probe = TextView(context).apply {
