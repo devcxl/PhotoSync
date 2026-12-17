@@ -34,8 +34,6 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
             android:text="@string/editor_preset_empty"
             android:textColor="@color/editor_text_muted"
             android:textSize="10sp"

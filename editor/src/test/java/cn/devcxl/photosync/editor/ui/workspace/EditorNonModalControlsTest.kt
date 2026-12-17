@@ -1148,6 +1148,26 @@ class EditorNonModalControlsTest {
     }
 
     @Test
+    @Config(fontScale = 1.3f)
+    fun shouldWrapEmptyPresetHintWithoutClippingAtCompactLargeFont() {
+        preparePresetPanel()
+        store.presetsFlow.value = emptyList()
+        ShadowLooper.idleMainLooper()
+        layout(640f, 320f)
+        ShadowLooper.idleMainLooper()
+
+        val hint = binding.presetPanel.presetEmptyHint
+        assertEquals(View.VISIBLE, hint.visibility)
+        assertEquals(
+            context.getString(R.string.editor_preset_empty),
+            hint.text.toString()
+        )
+        assertDrawerTextViewsAllowWrap(binding.bottomPanel)
+        assertNoUnexpectedTextClipping(binding.bottomPanel)
+        assertTextViewNotTruncated(hint)
+    }
+
+    @Test
     fun shouldRemovePopupMenuSpinnerAndInlineDialogSourcesForReplacedControls() {
         val mainDir = editorMainDir()
         val replacedFiles = listOf(

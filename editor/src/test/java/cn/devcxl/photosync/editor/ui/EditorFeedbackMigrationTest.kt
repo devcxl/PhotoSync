@@ -45,7 +45,12 @@ class EditorFeedbackMigrationTest {
                     text.contains("android.widget.Toast") ||
                     text.contains("Snackbar") ||
                     text.contains("exportProgressOverlay") ||
-                    text.contains("fadeOverlay")
+                    text.contains("fadeOverlay") ||
+                    text.contains("compareStatusPill") ||
+                    text.contains("newSyncedPhotoPill") ||
+                    text.contains("rawDenoiseIsoSpinner") ||
+                    text.contains("PopupWindow") ||
+                    text.contains("ProgressDialog")
                 ) {
                     offending += file.relativeTo(mainDir).path
                 }
@@ -68,6 +73,27 @@ class EditorFeedbackMigrationTest {
         assertFalse(xml.contains("exportProgressOverlay"))
         assertFalse(xml.contains("bg_editor_progress_card"))
         assertFalse(xml.contains("editor_exporting_detail"))
+    }
+
+    @Test
+    fun shouldResolveNoLegacyOverlayPillsOrSpinnerIdsFromResources() {
+        val application = RuntimeEnvironment.getApplication()
+        val pkg = application.packageName
+        val removed = listOf(
+            "exportProgressOverlay" to "id",
+            "compareStatusPill" to "id",
+            "newSyncedPhotoPill" to "id",
+            "rawDenoiseIsoSpinner" to "id",
+            "editor_exporting_detail" to "id",
+            "bg_editor_progress_card" to "drawable"
+        )
+        removed.forEach { (name, type) ->
+            assertEquals(
+                "Legacy resource $type/$name must stay removed",
+                0,
+                application.resources.getIdentifier(name, type, pkg)
+            )
+        }
     }
 
     @Test
