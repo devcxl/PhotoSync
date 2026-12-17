@@ -163,12 +163,18 @@ internal class EditorAiToolHost(
             postPassAProvider = { postPassABitmap() },
             paintedMaskProvider = { paintedMaskBitmap() },
             subjectMaskProvider = { subjectController.currentMask() },
-            onGraphCommitted = { onGraphChanged() },
+            onGraphCommitted = {
+                panelProvider().refresh()
+                onGraphChanged()
+            },
             onCloudLayerPreview = { layer ->
                 onPreviewGraph(undoController.currentGraph.copy(cloudLayer = layer))
             },
             feedback = feedback,
-            modalRequester = modalRequester
+            modalRequester = modalRequester,
+            onGeometryChangeDiscarded = {
+                panelProvider().discardPendingCropReset()
+            }
         )
         cloud.installGeometryGuard(undoController)
     }

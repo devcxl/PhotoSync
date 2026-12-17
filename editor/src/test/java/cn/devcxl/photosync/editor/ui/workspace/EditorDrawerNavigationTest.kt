@@ -495,11 +495,21 @@ class EditorDrawerNavigationTest {
         assertEquals(cropBefore, undo.currentGraph.geometry.crop)
         assertEquals(layerBefore, undo.currentGraph.cloudLayer)
         assertNotNull(panel.lockedAspect)
+
+        // The cancelled reset target must be discarded: reaching the abandoned identity crop later
+        // (for example via undo/redo) must not clear the lock by mistake.
+        undo.resetTo(EditGraph(geometry = GeometryOps()))
+        panel.refresh()
+        assertNotNull(panel.lockedAspect)
     }
 
     @Test
     fun shouldClearLockedAspectAndCloudLayer_whenCropResetConflictIsConfirmed() {
-        val cloudHost = installCloudGeometryGuard()
+        val renderedLocks = mutableListOf<Float?>()
+        val cloudHost = installCloudGeometryGuard {
+            binding.cropOverlayView.lockedAspect = panel.lockedAspect
+            renderedLocks += panel.lockedAspect
+        }
         seedCroppedCloudGeometry()
 
         doubleTap(cropChip())
@@ -510,12 +520,17 @@ class EditorDrawerNavigationTest {
         assertNotNull(undo.currentGraph.cloudLayer)
         assertFalse(undo.currentGraph.geometry.crop.isIdentity())
 
+        binding.cropOverlayView.lockedAspect = panel.lockedAspect
+        assertNotNull("overlay must hold the old lock before confirm", binding.cropOverlayView.lockedAspect)
         cloudHost.conflictRemove!!.invoke()
         ShadowLooper.idleMainLooper()
 
         assertNull(undo.currentGraph.cloudLayer)
         assertTrue(undo.currentGraph.geometry.crop.isIdentity())
         assertNull(panel.lockedAspect)
+        assertNull("render must see the cleared lock", binding.cropOverlayView.lockedAspect)
+        assertTrue(renderedLocks.isNotEmpty())
+        assertNull(renderedLocks.last())
     }
 
     @Test
@@ -1331,15 +1346,15 @@ class EditorDrawerNavigationTest {
         }
     }
 
-    private fun installCloudGeometryGuard(): FakeCloudHost {
-        val cloudHost = FakeCloudHost(panel)
+    private fun installCloudGeometryGuard(onRender: () -> Unit = {}): FakeCloudHost {
+        val cloudHost = FakeCloudHost(panel, onRender)
         CloudGeometryGuard(
             undoController = undo,
             host = { cloudHost },
             commit = { graph, parameterKey ->
-                undo.onParameterDrag(graph, parameterKey)
+                val applied = undo.onParameterDrag(graph, parameterKey)
                 undo.onParameterRelease()
-                panel.refresh()
+                cloudHost.onGraphCommitted(applied)
             }
         ).install(undo)
         return cloudHost
@@ -1467,7 +1482,8 @@ class EditorDrawerNavigationTest {
     }
 
     private class FakeCloudHost(
-        private val panel: EditorPanelController
+        private val panel: EditorPanelController,
+        private val onRender: () -> Unit = {}
     ) : EditorCloudHost {
         var conflictRemove: (() -> Unit)? = null
         var conflictCancel: (() -> Unit)? = null
@@ -1504,10 +1520,13 @@ class EditorDrawerNavigationTest {
 
         override fun onGraphCommitted(graph: EditGraph) {
             panel.refresh()
+            onRender()
         }
 
         override fun onGeometryChangeDiscarded(graph: EditGraph) {
+            panel.discardPendingCropReset()
             panel.refresh()
+            onRender()
         }
 
         override fun onCloudLayerPreviewChanged(layer: CloudEditLayerRef?) = Unit

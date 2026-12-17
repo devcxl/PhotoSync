@@ -425,7 +425,6 @@ class EditorActivity : AppCompatActivity(),
             onGraphChanged = {
                 renderCoordinator.renderCurrentGraph(useProxy = false)
                 renderCoordinator.updateHistoryButtons()
-                if (::panel.isInitialized) panel.refresh()
             },
             onRepaintRequested = { redrawGate.request() },
             launchImport = { importer, onCancelled -> modelImport.launch(importer, onCancelled) },

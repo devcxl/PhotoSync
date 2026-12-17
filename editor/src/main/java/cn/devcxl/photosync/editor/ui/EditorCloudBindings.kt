@@ -63,7 +63,8 @@ internal class EditorCloudHostBridge(
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val modalRequester: EditorModalRequester? = null,
     private val modalTrigger: () -> View? = { null },
-    private val geometryTrigger: () -> View? = { null }
+    private val geometryTrigger: () -> View? = { null },
+    private val onGeometryChangeDiscarded: () -> Unit = {}
 ) : EditorCloudHost {
 
     override fun currentPostPassABitmap(): Bitmap? = postPassAProvider()
@@ -148,7 +149,10 @@ internal class EditorCloudHostBridge(
 
     override fun onGraphCommitted(graph: EditGraph) = onGraphChanged(graph)
 
-    override fun onGeometryChangeDiscarded(graph: EditGraph) = onGraphChanged(graph)
+    override fun onGeometryChangeDiscarded(graph: EditGraph) {
+        onGeometryChangeDiscarded()
+        onGraphChanged(graph)
+    }
 
     override fun onCloudLayerPreviewChanged(layer: CloudEditLayerRef?) = onCloudLayerPreview(layer)
 }
@@ -176,7 +180,8 @@ internal object EditorCloudBindings {
         onGraphCommitted: (EditGraph) -> Unit,
         onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
         feedback: EditorFeedback = NoOpEditorFeedback,
-        modalRequester: EditorModalRequester? = null
+        modalRequester: EditorModalRequester? = null,
+        onGeometryChangeDiscarded: () -> Unit = {}
     ): EditorCloudController {
         val providers = ConfigStoreCloudProviderSource(CloudProviderConfigStore(context))
         val consent = CloudConsentStore(context)
@@ -201,7 +206,8 @@ internal object EditorCloudBindings {
                 geometryTrigger = {
                     EditorModalFocusAnchors.firstUsable(panelProvider().geometryModalAnchor())
                         ?: EditorModalFocusAnchors.preferred(binding)
-                }
+                },
+                onGeometryChangeDiscarded = onGeometryChangeDiscarded
             ),
             panel = CloudPanelAdapter(binding.cloudPanelView),
             undoController = undoController,

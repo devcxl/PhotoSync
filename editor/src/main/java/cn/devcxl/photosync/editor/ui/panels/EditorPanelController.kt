@@ -346,6 +346,17 @@ internal class EditorPanelController(
         onControlsRefreshed = null
     }
 
+    /**
+     * Drops a deferred crop reset target that will never commit.
+     *
+     * Called when the cloud geometry conflict is cancelled or rejected so a later graph reaching
+     * the abandoned target (for example through undo or redo) cannot clear the aspect lock by
+     * mistake.
+     */
+    fun discardPendingCropReset() {
+        pendingCropReset = null
+    }
+
     /** Re-reads the graph and refreshes every chip state, panel and read-out. */
     fun refresh() {
         if (released) return
