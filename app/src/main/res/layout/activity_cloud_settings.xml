@@ -7,7 +7,7 @@
     android:background="@color/darkroom_bg"
     android:fillViewport="true"
     android:fitsSystemWindows="true"
-    tools:context=".activity.CloudSettingsActivity">
+    tools:context=".settings.CloudSettingsActivity">
 
     <LinearLayout
         android:layout_width="match_parent"

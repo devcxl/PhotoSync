@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+import cn.devcxl.photosync.gallery.resolveTransferPercent
+
 /** Snapshot rendered by the top-right transfer card. */
 internal data class TransferStatusUiState(
     val visible: Boolean = false,

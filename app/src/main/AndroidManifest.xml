@@ -33,23 +33,23 @@
                 android:resource="@xml/device_filter"/>
         </activity>
 
-        <activity android:name=".activity.SettingsActivity"
+        <activity android:name=".settings.SettingsActivity"
                   android:exported="false"
                   android:label="@string/settings_title"
                   android:theme="@style/Theme.PhotoSync"/>
 
         <!-- Level-two settings page: one category per launch, only reachable from the settings hub. -->
-        <activity android:name=".activity.SettingsCategoryActivity"
+        <activity android:name=".settings.SettingsCategoryActivity"
                   android:exported="false"
                   android:label="@string/settings_title"
                   android:theme="@style/Theme.PhotoSync"/>
 
-        <activity android:name=".activity.AiModelSettingsActivity"
+        <activity android:name=".settings.AiModelSettingsActivity"
                   android:exported="false"
                   android:label="@string/ai_models_title"
                   android:theme="@style/Theme.PhotoSync"/>
 
-        <activity android:name=".activity.CloudSettingsActivity"
+        <activity android:name=".settings.CloudSettingsActivity"
                   android:exported="false"
                   android:label="@string/cloud_settings_title"
                   android:theme="@style/Theme.PhotoSync"/>
