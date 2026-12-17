@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
+import cn.devcxl.photosync.editor.storage.SkyCustomAssetStore
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.ui.SkyImportPipeline

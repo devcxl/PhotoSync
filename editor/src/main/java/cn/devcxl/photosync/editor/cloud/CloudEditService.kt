@@ -12,8 +12,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.vision.SubjectMask
 

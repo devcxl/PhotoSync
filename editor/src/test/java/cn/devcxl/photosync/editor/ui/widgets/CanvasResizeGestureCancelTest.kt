@@ -29,7 +29,7 @@ import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
-import cn.devcxl.photosync.editor.domain.LiquifyMeshStore
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.LiquifySession
 import cn.devcxl.photosync.editor.render.CanvasLetterbox
 import cn.devcxl.photosync.editor.render.CanvasRect

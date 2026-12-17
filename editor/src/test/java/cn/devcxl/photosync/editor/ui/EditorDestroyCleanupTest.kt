@@ -55,7 +55,7 @@ import cn.devcxl.photosync.editor.contract.GallerySink
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.BaseLook
 import cn.devcxl.photosync.editor.domain.EditGraph
-import cn.devcxl.photosync.editor.domain.LiquifyMeshStore
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.LiquifySession
 import cn.devcxl.photosync.editor.export.BakeResult
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup

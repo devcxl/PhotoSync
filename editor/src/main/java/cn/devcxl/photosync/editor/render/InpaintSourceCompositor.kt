@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 import android.graphics.Bitmap
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.InpaintBBox
 import cn.devcxl.photosync.editor.domain.InpaintPatchRef
 import cn.devcxl.photosync.editor.domain.InpaintPixelRect

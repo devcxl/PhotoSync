@@ -43,9 +43,9 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.ProceduralSkyPreset
 import cn.devcxl.photosync.editor.domain.SkyAssetType
-import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
+import cn.devcxl.photosync.editor.storage.SkyCustomAssetStore
 import cn.devcxl.photosync.editor.domain.SkyOps
-import cn.devcxl.photosync.editor.domain.StagedSkyJpegImport
+import cn.devcxl.photosync.editor.storage.StagedSkyJpegImport
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.render.EditorGlRenderer
@@ -1055,7 +1055,7 @@ class EditorSkyControllerTest {
             else -> super.stageJpeg(jpeg, width, height, startDeleteSequence)
         }
 
-        override fun publishStaged(staged: StagedSkyJpegImport): cn.devcxl.photosync.editor.domain.SkyCustomAsset? =
+        override fun publishStaged(staged: StagedSkyJpegImport): cn.devcxl.photosync.editor.storage.SkyCustomAsset? =
             when (mode) {
                 Mode.PUBLISH_THROW -> throw IOException("publish failure")
                 Mode.PUBLISH_NULL -> null

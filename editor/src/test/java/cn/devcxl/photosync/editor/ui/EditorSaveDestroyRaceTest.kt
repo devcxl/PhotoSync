@@ -30,7 +30,7 @@ import cn.devcxl.photosync.editor.contract.EditStore
 import cn.devcxl.photosync.editor.contract.PhotoEditRecord
 import cn.devcxl.photosync.editor.contract.UserPresetRecord
 import cn.devcxl.photosync.editor.domain.EditGraph
-import cn.devcxl.photosync.editor.domain.LiquifyMeshStore
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.LiquifySession
 
 /**

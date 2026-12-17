@@ -1,4 +1,4 @@
-package cn.devcxl.photosync.editor.domain
+package cn.devcxl.photosync.editor.storage
 
 import java.io.File
 import java.io.FileInputStream
@@ -6,6 +6,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 
 import timber.log.Timber
+
+import cn.devcxl.photosync.editor.domain.LiquifyMeshCodec
+import cn.devcxl.photosync.editor.domain.SkyJpegProbe
+import cn.devcxl.photosync.editor.domain.isSha256Hex
 
 /**
  * One user-imported sky image already persisted in the content-addressed custom sky store.

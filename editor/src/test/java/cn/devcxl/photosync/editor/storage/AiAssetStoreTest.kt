@@ -1,4 +1,4 @@
-package cn.devcxl.photosync.editor.domain
+package cn.devcxl.photosync.editor.storage
 
 import java.io.File
 
@@ -11,6 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+
+import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
+import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.InpaintPatchRef
+import cn.devcxl.photosync.editor.domain.LiquifyMeshCodec
+import cn.devcxl.photosync.editor.domain.SkyAssetType
+import cn.devcxl.photosync.editor.domain.SkyOps
+import cn.devcxl.photosync.editor.domain.SubjectOps
 
 /**
  * Seam under test: [AiAssetStore] — the content-addressed storage contract of the `EditGraph` v2

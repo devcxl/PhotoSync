@@ -19,13 +19,13 @@ import timber.log.Timber
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.contract.GallerySink
 import cn.devcxl.photosync.editor.domain.ActivePhotoEditRegistry
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.ColumnBandTiling
 import cn.devcxl.photosync.editor.domain.DeviceGlBudget
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditValidator
 import cn.devcxl.photosync.editor.domain.LiquifyMesh
-import cn.devcxl.photosync.editor.domain.LiquifyMeshStore
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.Lut3dSamples
 import cn.devcxl.photosync.editor.domain.SourceDimensions
 import cn.devcxl.photosync.editor.domain.SourceResidencyPlan

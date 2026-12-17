@@ -185,7 +185,7 @@ object PresetGraphMerger {
      * additionally clear its [LiquifySession] mesh when it applies this reset; the history
      * coordinator records both halves as one undoable step. The external AI payloads referenced by
      * `subject`, `inpaint` and `cloudLayer` become unreferenced and are reclaimed by the offline
-     * [AiAssetStore] collector. The RAW-denoise group carries parameters only, so resetting it is
+     * [cn.devcxl.photosync.editor.storage.AiAssetStore] collector. The RAW-denoise group carries parameters only, so resetting it is
      * just another neutral assignment.
      */
     fun resetToOriginal(target: EditGraph): EditGraph = EditValidator.sanitize(

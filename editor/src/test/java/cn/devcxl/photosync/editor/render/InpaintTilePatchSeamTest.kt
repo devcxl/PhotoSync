@@ -9,8 +9,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.GeneratedTilePixels
 import cn.devcxl.photosync.editor.domain.InpaintBlendPatch
 import cn.devcxl.photosync.editor.domain.InpaintCropPlanner

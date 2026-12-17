@@ -5,7 +5,7 @@ import android.graphics.BitmapFactory
 
 import kotlin.math.roundToInt
 
-import cn.devcxl.photosync.editor.domain.SkyAssetStore
+import cn.devcxl.photosync.editor.storage.SkyAssetStore
 import cn.devcxl.photosync.editor.domain.SkyOps
 
 /** Packed ARGB pixels of the frame-aspect-cropped replacement sky. */

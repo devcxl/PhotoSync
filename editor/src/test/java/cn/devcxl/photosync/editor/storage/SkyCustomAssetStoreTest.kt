@@ -1,4 +1,4 @@
-package cn.devcxl.photosync.editor.domain
+package cn.devcxl.photosync.editor.storage
 
 import java.io.File
 

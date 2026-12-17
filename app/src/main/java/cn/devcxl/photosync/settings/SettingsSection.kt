@@ -17,8 +17,8 @@ import kotlinx.coroutines.withContext
 
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.StorageUsageReporter
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
-import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAssetStore
 import cn.devcxl.photosync.editor.lut.CubeLutInfo
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.EditorSettings

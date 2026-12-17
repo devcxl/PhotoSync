@@ -18,8 +18,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-import cn.devcxl.photosync.editor.domain.AiAssetRef
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetRef
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.InpaintBBox
 import cn.devcxl.photosync.editor.domain.InpaintCropBlender
 import cn.devcxl.photosync.editor.domain.InpaintMaskBuffer

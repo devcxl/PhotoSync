@@ -17,7 +17,7 @@ import org.junit.runner.RunWith
 
 import kotlinx.coroutines.runBlocking
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.InpaintMaskBuffer
 
 /**

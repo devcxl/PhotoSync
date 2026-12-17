@@ -13,7 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.Lut3dSamples
 import cn.devcxl.photosync.editor.domain.WarpDisplacementField

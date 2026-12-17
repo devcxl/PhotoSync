@@ -21,7 +21,7 @@ import cn.devcxl.photosync.data.PhotoDao
 import cn.devcxl.photosync.data.entity.PhotoEntity
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.ActivityMainBinding
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.ptp.manager.CameraDeleteRequest
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState

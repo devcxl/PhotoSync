@@ -6,7 +6,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.InpaintCropBlender
 import cn.devcxl.photosync.editor.domain.InpaintCropPlan
 import cn.devcxl.photosync.editor.domain.InpaintCropSpec

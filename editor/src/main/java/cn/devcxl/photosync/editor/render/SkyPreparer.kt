@@ -4,12 +4,12 @@ import java.io.File
 
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.Mat3
 import cn.devcxl.photosync.editor.domain.ProceduralSky
 import cn.devcxl.photosync.editor.domain.ProceduralSkyPreset
-import cn.devcxl.photosync.editor.domain.SkyAssetStore
+import cn.devcxl.photosync.editor.storage.SkyAssetStore
 import cn.devcxl.photosync.editor.domain.SkyBlendMath
 import cn.devcxl.photosync.editor.domain.SkyBlendParams
 import cn.devcxl.photosync.editor.domain.SkyCpuLayer

@@ -2,6 +2,8 @@ package cn.devcxl.photosync.editor.domain
 
 import java.io.File
 
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

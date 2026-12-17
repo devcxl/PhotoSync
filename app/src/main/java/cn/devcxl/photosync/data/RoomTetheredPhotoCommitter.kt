@@ -9,8 +9,8 @@ import timber.log.Timber
 import cn.devcxl.photosync.data.entity.PhotoEditEntity
 import cn.devcxl.photosync.data.entity.PhotoEntity
 import cn.devcxl.photosync.editor.contract.EditorCachePaths
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 

@@ -6,7 +6,7 @@ import android.graphics.Color
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.GeometryOps
 
