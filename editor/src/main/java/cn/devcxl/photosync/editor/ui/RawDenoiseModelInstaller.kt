@@ -61,6 +61,8 @@ internal class RawDenoiseModelInstaller(
     private var activeBarToken: Long? = null
     private var pendingReady: (() -> Unit)? = null
     private var installStarted = false
+    @Volatile
+    private var released = false
 
     private data class TaskStart(val generation: Long, val previousJob: Job?)
 
@@ -90,15 +92,26 @@ internal class RawDenoiseModelInstaller(
             installStarted = false
             pendingReady = null
         }
+        if (previousJob?.isActive == true || previousCancellation != null) {
+            Timber.i("RAW denoise model install cancelled (run=%s)", barToken ?: runId)
+        }
         previousCancellation?.cancel()
         previousJob?.cancel()
         barToken?.let { inferenceBar.dismissIfCurrent(it) }
+    }
+
+    /** Cancels the active download/import and ignores later callbacks after destruction. */
+    fun release() {
+        if (released) return
+        cancel()
+        released = true
     }
 
     /**
      * Shows the shared install sheet and remembers [onReady] until the artifact is verified.
      */
     fun requestInstall(onReady: () -> Unit) {
+        if (released) return
         if (isInstalled()) {
             onReady()
             return
@@ -149,6 +162,7 @@ internal class RawDenoiseModelInstaller(
 
     /** Downloads the pinned artifact and invokes the remembered readiness callback. */
     fun download() {
+        if (released) return
         val token = AiModelDownloadCancellation()
         val start = beginTask(token)
         val generation = start.generation
@@ -195,6 +209,7 @@ internal class RawDenoiseModelInstaller(
                     showFailure(generation, result.exceptionOrNull())
                 }
             } catch (cancel: CancellationException) {
+                Timber.i(cancel, "RAW denoise model download cancelled")
                 resetIfCurrent(generation)
                 throw cancel
             } catch (error: Throwable) {
@@ -213,6 +228,10 @@ internal class RawDenoiseModelInstaller(
 
     /** Imports a SAF-selected `.onnx` file and invokes the remembered readiness callback. */
     fun import(input: InputStream) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
         val start = beginTask(newCancellation = null)
         val generation = start.generation
         val launched = try {
@@ -250,6 +269,7 @@ internal class RawDenoiseModelInstaller(
                         showFailure(generation, result.exceptionOrNull())
                     }
                 } catch (cancel: CancellationException) {
+                    Timber.i(cancel, "RAW denoise model import cancelled")
                     resetIfCurrent(generation)
                     throw cancel
                 } catch (error: Throwable) {

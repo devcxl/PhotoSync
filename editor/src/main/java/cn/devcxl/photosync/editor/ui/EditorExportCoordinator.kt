@@ -6,6 +6,7 @@ import android.content.Context
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -53,6 +54,15 @@ internal class EditorExportCoordinator(
     var isExporting: Boolean = false
         private set
 
+    private var activeJob: Job? = null
+    private var activeSink: GallerySink? = null
+    private var activeToken: Long = 0L
+    private var released: Boolean = false
+
+    /** True once [release] has cancelled the active bake for editor destruction. */
+    val isReleased: Boolean
+        get() = released
+
     /**
      * Starts a bake for [graph].
      *
@@ -75,7 +85,7 @@ internal class EditorExportCoordinator(
         graph: EditGraph,
         outputFormat: BakeOutputFormat = BakeOutputNaming.outputFormatFor(graph)
     ) {
-        if (isExporting) return
+        if (released || isExporting) return
         val sink = EditorHostRegistry.gallerySink
         if (sink == null) {
             feedback.show(R.string.editor_export_no_sink)
@@ -87,6 +97,8 @@ internal class EditorExportCoordinator(
         }
         isExporting = true
         onExportingChanged(true)
+        val token = ++activeToken
+        activeSink = sink
         val request = BakeRequest(
             sourcePath = sourcePath,
             displayName = BakeOutputNaming.displayName(sourcePath, photoId, outputFormat),
@@ -96,7 +108,7 @@ internal class EditorExportCoordinator(
             photoId = photoId,
             jpegQuality = EditorSettings(context).exportJpegQuality
         )
-        scope.launch {
+        activeJob = scope.launch {
             var success = false
             var cancelled = false
             try {
@@ -104,20 +116,60 @@ internal class EditorExportCoordinator(
                 success = result is BakeResult.Success
             } catch (cancelledError: CancellationException) {
                 cancelled = true
+                Timber.i(cancelledError, "Editor export cancelled")
+                if (!released) cancelPendingOutput(sink)
                 throw cancelledError
             } catch (error: Throwable) {
                 Timber.e(error, "Export failed unexpectedly")
                 success = false
             } finally {
-                isExporting = false
-                onExportingChanged(false)
-                onFinished(success)
-                if (!cancelled) {
-                    feedback.show(
-                        if (success) R.string.editor_export_done else R.string.editor_export_failed
-                    )
-                }
+                finishRun(token, success, cancelled)
             }
         }
+    }
+
+    /**
+     * Cancels the in-flight bake and removes its unpublished gallery/legacy output.
+     *
+     * Called by the activity's real destruction cleanup. The lock, spinner and progress are reset
+     * synchronously; a late coroutine completion sees the invalidated token and performs no UI
+     * callback. Idempotent.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        activeToken++
+        val job = activeJob
+        activeJob = null
+        val sink = activeSink
+        activeSink = null
+        val wasExporting = isExporting
+        isExporting = false
+        if (job != null) {
+            Timber.i("Editor export cancelled for destruction")
+            job.cancel(CancellationException("Editor destroyed"))
+        }
+        if (sink != null) cancelPendingOutput(sink)
+        if (wasExporting) onExportingChanged(false)
+    }
+
+    private fun finishRun(token: Long, success: Boolean, cancelled: Boolean) {
+        if (token != activeToken || released) return
+        if (!isExporting) return
+        isExporting = false
+        activeJob = null
+        activeSink = null
+        onExportingChanged(false)
+        onFinished(success)
+        if (!cancelled) {
+            feedback.show(
+                if (success) R.string.editor_export_done else R.string.editor_export_failed
+            )
+        }
+    }
+
+    private fun cancelPendingOutput(sink: GallerySink) {
+        runCatching { sink.cleanupPendingWrites() }
+            .onFailure { error -> Timber.w(error, "Could not clean pending export output") }
     }
 }

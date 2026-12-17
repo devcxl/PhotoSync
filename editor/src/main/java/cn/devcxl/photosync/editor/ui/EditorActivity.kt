@@ -20,7 +20,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
@@ -102,6 +105,8 @@ class EditorActivity : AppCompatActivity(),
     private var pendingNavigationRestore: EditorPendingNavigationRestore? = null
     private var pendingNavigationBundle: Bundle? = null
     private var pendingRestoredNavigationState: EditorSavedNavigationState? = null
+    private var activeSaveJob: Job? = null
+    private var destroyCleanedUp: Boolean = false
 
     private var photoId: Long = 0L
     private var sourcePath: String = ""
@@ -472,18 +477,59 @@ class EditorActivity : AppCompatActivity(),
     }
 
     override fun onDestroy() {
+        cleanupForRealDestroy()
+        super.onDestroy()
+    }
+
+    /**
+     * Cancels every activity-lifetime async task and releases its unpublished outputs.
+     *
+     * Runs only on real destruction: declared configuration/window/split-screen changes are handled
+     * in [onConfigurationChanged] without recreating the activity, so in-flight work and UI state
+     * stay untouched there. Idempotent because lifecycle teardown can be triggered twice by a
+     * crashing/double-destroyed activity.
+     */
+    private fun cleanupForRealDestroy() {
+        if (destroyCleanedUp) return
+        destroyCleanedUp = true
+        Timber.i("Editor destroyed for photoId=%d", photoId)
         abandonPendingNavigationRestore()
-        if (::workspaceController.isInitialized) workspaceController.release()
-        mainHandler.removeCallbacks(settleFullQualityRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
+        // Cancel the activity scope first so no late continuation can touch UI, graph or storage.
+        lifecycleScope.cancel()
+        activeSaveJob?.cancel()
+        activeSaveJob = null
+        modelImport.release()
+        if (::lutImporter.isInitialized) lutImporter.release()
+        if (::exportCoordinator.isInitialized) exportCoordinator.release()
+        if (::saveCoordinator.isInitialized) saveCoordinator.release()
+        if (::renderCoordinator.isInitialized) renderCoordinator.release()
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
+        if (::canvas.isInitialized) {
+            canvas.detachOverlays()
+            binding.cropOverlayView.cancelActiveGesture()
+            binding.liquifyBrushOverlayView.cancelActiveGesture()
+            binding.bodyGuideOverlayView.cancelActiveGesture()
+            binding.inpaintBrushOverlayView.cancelActiveGesture()
+        }
         ActivePhotoEditRegistry.release(photoId)
-        canvas.detachOverlays()
-        portraitHost.release()
-        // A save may still be resampling the staged source on a worker thread; recycling it here
-        // would free the pixels under it. The coordinator recycles once the last reader is done.
-        saveCoordinator.releasePreviewSource { mainHandler.post(previewSession::release) }
-        super.onDestroy()
+        if (::portraitHost.isInitialized) portraitHost.release()
+        if (::workspaceController.isInitialized) workspaceController.release()
+        if (::topBar.isInitialized) topBar.release()
+        if (::previewSession.isInitialized && ::saveCoordinator.isInitialized) {
+            // A save may still be resampling the staged source on a worker thread; recycling it
+            // here would free the pixels under it. The coordinator recycles once the last reader
+            // is done, and the callback posts to the main thread only when it did not run on it.
+            val releasePreview = Runnable { previewSession.release() }
+            saveCoordinator.releasePreviewSource {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    releasePreview.run()
+                } else {
+                    mainHandler.post(releasePreview)
+                }
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -671,8 +717,8 @@ class EditorActivity : AppCompatActivity(),
     }
 
     private fun onDoneRequested() {
-        if (editLock.isLocked) return
-        EditorFinishAction.saveAndFinish(
+        if (destroyCleanedUp || editLock.isLocked) return
+        activeSaveJob = EditorFinishAction.saveAndFinish(
             scope = lifecycleScope,
             snapshot = {
                 saveCoordinator.captureSnapshot(
@@ -684,10 +730,14 @@ class EditorActivity : AppCompatActivity(),
             },
             save = saveCoordinator::persist,
             onSavingStarted = { topBar.setSaving(true) },
-            onSaved = ::finishWithSavedEdit,
+            onSaved = {
+                activeSaveJob = null
+                if (!destroyCleanedUp) finishWithSavedEdit()
+            },
             onSaveFailed = {
+                activeSaveJob = null
                 topBar.setSaving(false)
-                statusSlot.show(R.string.editor_save_failed)
+                if (!destroyCleanedUp) statusSlot.show(R.string.editor_save_failed)
             }
         )
     }
@@ -704,7 +754,7 @@ class EditorActivity : AppCompatActivity(),
     }
 
     private fun onExportRequested() {
-        if (editLock.isLocked) return
+        if (destroyCleanedUp || editLock.isLocked) return
         exportCoordinator.export(sourcePath, photoId, isRaw, undoController.currentGraph)
     }
 
@@ -820,6 +870,10 @@ class EditorActivity : AppCompatActivity(),
 
         override fun launchModelImport(importer: (InputStream) -> Unit) {
             modelImport.launch(importer)
+        }
+
+        override fun onEditorDestroyed() {
+            topBar.release()
         }
     }
 

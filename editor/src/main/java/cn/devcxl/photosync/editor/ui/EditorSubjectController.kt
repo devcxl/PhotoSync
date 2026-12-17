@@ -116,8 +116,12 @@ internal class EditorSubjectController(
         workflow.cancel()
     }
 
+    private var released: Boolean = false
+
     /** Releases the tool-owned jobs; the shared ORT manager stays alive. */
     fun release() {
+        if (released) return
+        released = true
         workflow.release()
         if (ownsSessions) sessions.close()
     }
@@ -128,6 +132,7 @@ internal class EditorSubjectController(
      * @param mode Requested background mode.
      */
     fun requestMode(mode: SubjectBackgroundMode, anchor: View? = null) {
+        if (released) return
         workflow.cancelPendingForModeChange()
         val graph = undoController.currentGraph
         val updated = graph.copy(subject = graph.subject.copy(bgMode = mode))
@@ -147,6 +152,7 @@ internal class EditorSubjectController(
 
     /** Handles a swatch tap; a swatch always selects the solid mode. */
     fun requestColor(argb: Int, anchor: View? = null) {
+        if (released) return
         workflow.cancelPendingForModeChange()
         val graph = undoController.currentGraph
         if (graph.subject.maskRef.isNotBlank()) {
@@ -176,7 +182,13 @@ internal class EditorSubjectController(
     fun restore(graph: EditGraph) = workflow.restore(graph)
 
     /** Persists a user-selected `.onnx` file and continues the pending mask generation. */
-    fun importModel(input: InputStream) = workflow.importModel(input)
+    fun importModel(input: InputStream) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
+        workflow.importModel(input)
+    }
 
     /** Clears pending subject target state when the SAF picker is cancelled or cannot open. */
     fun importModelCancelled() = workflow.importModelCancelled()

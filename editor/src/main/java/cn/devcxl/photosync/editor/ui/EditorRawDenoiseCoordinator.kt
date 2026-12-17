@@ -180,6 +180,8 @@ internal class EditorRawDenoiseCoordinator(
     private var activeKey: RawDenoiseFrameCache.Key? = null
     private var stagedKey: RawDenoiseFrameCache.Key? = null
     private var stagedStrength: Int? = null
+    @Volatile
+    private var released: Boolean = false
 
     /** Test seam observed after capturing the job for cancellation, before cancelling it. */
     internal var beforeCancelJobHook: (() -> Unit)? = null
@@ -199,6 +201,7 @@ internal class EditorRawDenoiseCoordinator(
      * run when the graph asks for one.
      */
     fun onSourceLoaded(graph: EditGraph) {
+        if (released) return
         cache.clear()
         val previous = synchronized(stateLock) {
             stagedKey = null
@@ -221,6 +224,7 @@ internal class EditorRawDenoiseCoordinator(
      * running inference and starts a new key; turning the switch off restores the untouched decode.
      */
     fun refresh(graph: EditGraph) {
+        if (released) return
         val source = host.linearSource()
         if (source == null) {
             restoreOriginal(graph)
@@ -279,6 +283,9 @@ internal class EditorRawDenoiseCoordinator(
             activeKey = null
             capturedJob to activeRunId
         }
+        if (cancellation.first != null) {
+            Timber.i("RAW denoise cancelled (run=%s)", cancellation.second)
+        }
         beforeCancelJobHook?.invoke()
         cancellation.first?.cancel()
         val activeRunId = cancellation.second
@@ -287,6 +294,8 @@ internal class EditorRawDenoiseCoordinator(
 
     /** Drops the cache and cancels everything; the activity calls this from `onDestroy`. */
     fun release() {
+        if (released) return
+        released = true
         cancel()
         cache.clear()
         synchronized(stateLock) {
@@ -313,10 +322,11 @@ internal class EditorRawDenoiseCoordinator(
                         strength = FULL_STRENGTH,
                         isoOverride = graph.rawDenoise.isoOverride,
                         onProgress = { completed, total ->
-                            publishProgress(runId, completed, total, eta)
+                            if (!released) publishProgress(runId, completed, total, eta)
                         }
                     )
                 } catch (cancelled: CancellationException) {
+                    Timber.i(cancelled, "RAW denoise inference cancelled (run=%d)", runId)
                     throw cancelled
                 } catch (error: RuntimeException) {
                     Timber.e(error, "RAW denoise could not run")
@@ -497,8 +507,10 @@ internal class EditorRawDenoiseCoordinator(
         total: Int,
         etaMillis: Long?
     ) {
+        if (released) return
         val percent = if (total <= 0) 0 else (completed * 100.0 / total).roundToInt()
         scope.launch(mainDispatcher) {
+            if (released) return@launch
             host.updateProgress(
                 runId,
                 host.progressLabel(completed, total, etaMillis),

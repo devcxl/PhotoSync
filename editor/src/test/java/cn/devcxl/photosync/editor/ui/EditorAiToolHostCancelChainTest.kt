@@ -114,6 +114,27 @@ class EditorAiToolHostCancelChainTest {
     }
 
     @Test
+    fun shouldHideBarAndIgnoreLateCallbacks_whenReleasedForDestroy() {
+        val aiTools = createHost()
+        val runId = aiTools.showRawDenoiseProgress("RAW A", 40)
+        assertTrue(aiTools.isAiRunCurrent(runId))
+        assertEquals(40, binding.aiInferenceProgress.progress)
+
+        aiTools.release()
+        aiTools.release()
+
+        assertFalse(aiTools.isAiRunCurrent(runId))
+        assertEquals(0, rawDenoiseCancelCount)
+        assertEquals(0, binding.aiInferenceProgress.progress)
+
+        aiTools.updateRawDenoiseProgress(runId, "late", 90)
+        aiTools.showRawDenoiseFailure(runId, "late failure")
+        aiTools.hideRawDenoiseProgress(runId)
+        assertEquals(0, binding.aiInferenceProgress.progress)
+        assertEquals("RAW A", binding.aiInferenceLabel.text.toString())
+    }
+
+    @Test
     fun shouldKeepNewRunWhenOldCancelCallbackIsStillRunning() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

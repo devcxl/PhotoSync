@@ -65,6 +65,17 @@ internal class EditorTopBarBinder(
         binding.btnDone.isEnabled = !saving && !isEditLocked()
     }
 
+    /** Resets the Done save spinner and button state when the editor is destroyed. */
+    fun release() {
+        saving = false
+        binding.btnDoneSpinner.visibility = View.GONE
+        binding.btnDone.setImageDrawable(
+            ContextCompat.getDrawable(binding.btnDone.context, R.drawable.ic_editor_done_24)
+        )
+        binding.btnDone.isEnabled = !isEditLocked()
+        updateHistoryButtons()
+    }
+
     private companion object {
         private const val DISABLED_ALPHA = 0.4f
     }

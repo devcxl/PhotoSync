@@ -118,6 +118,7 @@ internal open class SubjectInferenceRunner(
             dismissBar(token)
             return Result(reference.relativePath, composite)
         } catch (cancelled: CancellationException) {
+            Timber.i(cancelled, "MODNet subject inference cancelled")
             dismissBar(token)
             throw cancelled
         } catch (error: Throwable) {

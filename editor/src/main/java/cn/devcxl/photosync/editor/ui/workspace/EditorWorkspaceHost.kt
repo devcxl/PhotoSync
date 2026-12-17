@@ -145,4 +145,12 @@ interface EditorWorkspaceHost {
      * @param importer Receiver for the selected model stream.
      */
     fun launchModelImport(importer: (InputStream) -> Unit)
+
+    /**
+     * Called once when the editor workspace is released for real activity destruction.
+     *
+     * Hosts reset coordinator-owned chrome that is not part of the workspace layout, such as the
+     * Done save spinner. Configuration changes never call this hook.
+     */
+    fun onEditorDestroyed() {}
 }

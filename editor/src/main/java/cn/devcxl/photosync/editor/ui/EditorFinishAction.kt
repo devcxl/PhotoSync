@@ -3,6 +3,8 @@ package cn.devcxl.photosync.editor.ui
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -68,6 +70,7 @@ internal object EditorFinishAction {
             val persisted = try {
                 save(frozen)
             } catch (cancelled: CancellationException) {
+                Timber.i(cancelled, "Editor save cancelled before completion")
                 throw cancelled
             } catch (oom: OutOfMemoryError) {
                 Timber.e(oom, "Editor save ran out of memory")
@@ -76,6 +79,9 @@ internal object EditorFinishAction {
                 Timber.e(error, "Editor save failed unexpectedly")
                 false
             }
+            // A teardown may cancel right as save() returns; never call a UI/result callback after
+            // the owning scope was cancelled.
+            currentCoroutineContext().ensureActive()
             if (persisted) onSaved() else onSaveFailed()
         }
         // Covers the one path `save` cannot: a scope that is already cancelled never runs the body,

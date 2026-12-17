@@ -64,9 +64,14 @@ internal class SubjectMaskWorkflow(
 
     /** Actual control that started the current subject flow, when one was available. */
     private var promptAnchor: View? = null
+    @Volatile
+    private var released: Boolean = false
 
     /** Stops the in-flight download/inference; the graph is left as it was. */
     fun cancel() {
+        if (released) return
+        val active = job?.isActive == true
+        if (active) Timber.i("Subject mask flow cancelled")
         invalidateRunningWork()
         resetPendingState()
     }
@@ -79,7 +84,9 @@ internal class SubjectMaskWorkflow(
 
     /** Releases the tool-owned jobs; the shared ORT manager stays alive. */
     fun release() {
+        if (released) return
         cancel()
+        released = true
         composites.reset()
     }
 
@@ -92,6 +99,7 @@ internal class SubjectMaskWorkflow(
      * ordinary grading) instead of interrupting the user with a download sheet.
      */
     fun ensureMaskForPreset() {
+        if (released) return
         val graph = undoController.currentGraph
         // A preset is an independent operation: discard any stale slider pending values/flow so the
         // preset parameters can never be overwritten by an old pending grading snapshot.
@@ -127,6 +135,7 @@ internal class SubjectMaskWorkflow(
      * it commits; an existing mask is an immediate, coalesced graph write.
      */
     fun requestAdjustment(subject: SubjectOps, anchor: View? = null) {
+        if (released) return
         promptAnchor = anchor
         val graph = undoController.currentGraph
         val target = committer.applyGrading(target = graph.subject, grading = subject)
@@ -212,6 +221,10 @@ internal class SubjectMaskWorkflow(
 
     /** Persists a user-selected `.onnx` file and continues the pending mask generation. */
     fun importModel(input: InputStream) {
+        if (released) {
+            runCatching { input.close() }
+            return
+        }
         val graph = undoController.currentGraph
         val mode = pendingMode ?: graph.subject.bgMode
         val color = pendingColor
@@ -477,10 +490,12 @@ internal class SubjectMaskWorkflow(
     }
 
     private fun startWork(generation: Long, block: suspend (Long) -> Unit) {
+        if (released) return
         val launched = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 block(generation)
             } catch (cancelled: CancellationException) {
+                Timber.i(cancelled, "Subject mask work cancelled")
                 if (isCurrentFlow(generation)) clearPendingIfCurrent(generation)
                 throw cancelled
             } catch (error: Throwable) {

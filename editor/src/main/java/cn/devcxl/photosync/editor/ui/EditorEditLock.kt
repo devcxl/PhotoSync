@@ -36,6 +36,16 @@ class EditorEditLock {
         listeners.toList().forEach { it(locked) }
     }
 
+    /**
+     * Clears the lock state without notifying listeners.
+     *
+     * Used by workspace teardown, which resets the affected views itself and must not call back
+     * into a host whose activity is being destroyed.
+     */
+    internal fun resetSilently() {
+        isLocked = false
+    }
+
     /** Returns true when editing is currently allowed. */
     fun allowsEdits(): Boolean = !isLocked
 }

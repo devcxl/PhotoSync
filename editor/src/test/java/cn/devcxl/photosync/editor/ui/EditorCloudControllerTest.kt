@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +83,81 @@ class EditorCloudControllerTest {
     @After
     fun tearDown() {
         scope.cancel()
+    }
+
+    @Test
+    fun shouldCancelAndReportFeedback_whenUserCancelsTheActiveCloudRun() {
+        consent.accept()
+        val gate = CompletableDeferred<CloudEditOutcome>()
+        val cancellingExecutor = object : CloudEditExecutor {
+            override suspend fun execute(
+                command: CloudEditCommand,
+                onStage: (CloudJobStage) -> Unit
+            ): CloudEditOutcome {
+                onStage(CloudJobStage.RUNNING)
+                return gate.await()
+            }
+        }
+        val controller = EditorCloudController(
+            scope = scope,
+            host = host,
+            panel = panel,
+            undoController = undoController,
+            providers = source,
+            executor = cancellingExecutor,
+            consent = consent,
+            frameDispatcher = Dispatchers.Unconfined
+        )
+        controller.onCloudPromptChanged("make it cinematic")
+        controller.onCloudGenerateClicked()
+        val runId = host.progressRunIds.single()
+
+        controller.cancel(runId)
+
+        assertFalse(host.progressVisible)
+        assertEquals(host.toasts.last(), R.string.editor_cloud_cancelled)
+        assertNull(undoController.currentGraph.cloudLayer)
+        gate.complete(CloudEditOutcome.Applied(layer(GeometryOps())))
+        assertNull("late completion after cancel must not commit", undoController.currentGraph.cloudLayer)
+    }
+
+    @Test
+    fun shouldCancelActiveRunAndIgnoreLateCallbacks_whenReleased() {
+        consent.accept()
+        val gate = CompletableDeferred<CloudEditOutcome>()
+        val cancellingExecutor = object : CloudEditExecutor {
+            override suspend fun execute(
+                command: CloudEditCommand,
+                onStage: (CloudJobStage) -> Unit
+            ): CloudEditOutcome {
+                onStage(CloudJobStage.RUNNING)
+                return gate.await()
+            }
+        }
+        val controller = EditorCloudController(
+            scope = scope,
+            host = host,
+            panel = panel,
+            undoController = undoController,
+            providers = source,
+            executor = cancellingExecutor,
+            consent = consent,
+            frameDispatcher = Dispatchers.Unconfined
+        )
+        controller.onCloudPromptChanged("make it cinematic")
+        controller.onCloudGenerateClicked()
+        val toastsBefore = host.toasts.size
+
+        controller.release()
+        controller.release()
+        gate.complete(CloudEditOutcome.Applied(layer(GeometryOps())))
+
+        assertFalse(host.progressVisible)
+        assertNull("a released controller must not commit late results", undoController.currentGraph.cloudLayer)
+        assertEquals("destroy cancellation must not show feedback", toastsBefore, host.toasts.size)
+        controller.onCloudPromptChanged("late")
+        controller.onCloudGenerateClicked()
+        assertNull(undoController.currentGraph.cloudLayer)
     }
 
     @Test

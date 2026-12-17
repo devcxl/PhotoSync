@@ -151,6 +151,38 @@ class EditorRawDenoiseCoordinatorTest {
     }
 
     @Test
+    fun shouldCancelHideProgressAndIgnoreLateRefresh_whenReleasedForDestroy() {
+        val localScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val host = FakeHost()
+            val engine = GatedEngine()
+            val coordinator = coordinator(
+                host = host,
+                engine = engine,
+                scope = localScope,
+                workDispatcher = Dispatchers.Unconfined
+            )
+            host.graph = EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 70))
+            coordinator.onSourceLoaded(host.graph)
+            assertTrue(engine.firstStarted.await(5, TimeUnit.SECONDS))
+            val runId = host.progressRunIds.single()
+
+            coordinator.release()
+            coordinator.release()
+
+            assertTrue(engine.firstCancelled.await(5, TimeUnit.SECONDS))
+            assertTrue("owned progress must be hidden on destroy", host.hiddenRunIds.contains(runId))
+            assertTrue("no denoised frame may be applied after destroy", host.appliedSources.isEmpty())
+            assertTrue("cancellation must not report a failure", host.failures.isEmpty())
+
+            coordinator.refresh(host.graph)
+            assertTrue("late refresh after destroy must not start new work", host.progressRunIds.size == 1)
+        } finally {
+            localScope.cancel()
+        }
+    }
+
+    @Test
     fun shouldNotCancelReplacementJob_whenCancelAValidatesAcrossBJobSwap() {
         val localScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
@@ -287,6 +319,7 @@ class EditorRawDenoiseCoordinatorTest {
         val failures = mutableListOf<RawDenoiseFailure>()
         val failureRunIds = mutableListOf<Long?>()
         val progressRunIds = mutableListOf<Long>()
+        val hiddenRunIds = mutableListOf<Long>()
         val applySignal = CountDownLatch(1)
         private var nextRunId = 0L
         @Volatile
@@ -312,7 +345,9 @@ class EditorRawDenoiseCoordinatorTest {
 
         override fun updateProgress(runId: Long, label: CharSequence, percent: Int) = Unit
 
-        override fun hideProgress(runId: Long) = Unit
+        override fun hideProgress(runId: Long) {
+            hiddenRunIds += runId
+        }
 
         override fun isProgressRunCurrent(runId: Long): Boolean = runId == activeRunId
 

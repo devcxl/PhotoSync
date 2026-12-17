@@ -96,6 +96,40 @@ class EditorSkyControllerTest {
     }
 
     @Test
+    fun shouldCancelSegmentationCloseTasksAndIgnoreLateResult_whenReleasedForDestroy() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val undo = EditorUndoController()
+        val committed = mutableListOf<EditGraph>()
+        var uiRefreshes = 0
+        val controller = controller(
+            undo = undo,
+            segmenter = GatedSkySegmenter(maskOf(0.6f), started, release),
+            sourceProvider = { tinySource() },
+            onGraphCommitted = { graph, _ -> committed += graph },
+            onUiRefresh = { uiRefreshes++ }
+        )
+
+        controller.select(proceduralSky())
+        assertTrue("segmentation should start", started.await(5, TimeUnit.SECONDS))
+        controller.release()
+        controller.release()
+        release.countDown()
+        joinScope()
+
+        assertEquals("late segmentation must not commit after destroy", SkyOps(), undo.currentGraph.sky)
+        assertTrue(committed.isEmpty())
+        assertEquals(0, uiRefreshes)
+        assertTrue(feedback.messages.isEmpty())
+
+        // A late tap after destroy is ignored as well.
+        controller.select(proceduralSky())
+        joinScope()
+        assertTrue(committed.isEmpty())
+        assertEquals(SkyOps(), undo.currentGraph.sky)
+    }
+
+    @Test
     fun shouldRestoreTheNeutralSky_whenSegmentationFindsLessThanThreePercent() {
         val undo = EditorUndoController(
             EditGraph(

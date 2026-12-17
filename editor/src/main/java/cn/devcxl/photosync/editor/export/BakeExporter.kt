@@ -103,6 +103,7 @@ class BakeExporter(
         try {
             bakeBlocking(request, coroutine, onProgress)
         } catch (cancelled: CancellationException) {
+            cleanupCancelledOutput()
             throw cancelled
         } catch (oom: OutOfMemoryError) {
             Timber.e(oom, "Bake ran out of memory")
@@ -252,12 +253,21 @@ class BakeExporter(
             }
         )
         if (!isActive()) {
+            // Once the sink has published the entry, ownership has transferred to the gallery:
+            // cancellation cleanup only removes still-pending transaction state, never a
+            // successfully published photo.
+            cleanupCancelledOutput()
             throw CancellationException("Bake cancelled before publishing")
         }
         if (!encoded) {
             return BakeResult.Failure("gallery write failed")
         }
         return BakeResult.Success(uri, outWidth, outHeight, request.displayName)
+    }
+
+    private fun cleanupCancelledOutput() {
+        runCatching { gallerySink.cleanupPendingWrites() }
+            .onFailure { error -> Timber.w(error, "Could not clean pending export output") }
     }
 
     /**

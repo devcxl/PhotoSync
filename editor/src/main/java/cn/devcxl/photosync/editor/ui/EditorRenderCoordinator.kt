@@ -48,10 +48,26 @@ internal class EditorRenderCoordinator(
     private var cloudJob: Job? = null
     private var stagedSkyKey: String? = null
     private var skyJob: Job? = null
+    private var lutJob: Job? = null
     private var pendingResizeCanvasRect: CanvasRect? = null
+    private var released: Boolean = false
+
+    /** Cancels layer/LUT jobs and ignores late callbacks after activity destruction. */
+    fun release() {
+        if (released) return
+        released = true
+        cloudJob?.cancel()
+        cloudJob = null
+        skyJob?.cancel()
+        skyJob = null
+        lutJob?.cancel()
+        lutJob = null
+        pendingResizeCanvasRect = null
+    }
 
     /** Renders the current graph, optionally at the 1024px proxy resolution. */
     fun renderCurrentGraph(useProxy: Boolean) {
+        if (released) return
         val graph = undoController.currentGraph
         val panel = panelProvider()
         portraitHost.syncWarps(graph)
@@ -68,6 +84,7 @@ internal class EditorRenderCoordinator(
 
     /** Re-renders after an undo, redo or history jump. */
     fun applyHistoryGraph(graph: EditGraph) {
+        if (released) return
         renderCurrentGraph(useProxy = false)
         updateBaseLookPill(graph.baseLook)
         updateHistoryButtons()
@@ -81,6 +98,7 @@ internal class EditorRenderCoordinator(
      * step.
      */
     fun renderTransientGraph(graph: EditGraph) {
+        if (released) return
         val panel = panelProvider()
         val preview = EditorPreviewGeometry.previewGraph(graph, panel.currentTool)
         previewSession.applyGraph(preview, useProxy = false)
@@ -91,6 +109,7 @@ internal class EditorRenderCoordinator(
 
     /** Mirrors a pinch/pan gesture into the renderer and every overlay. */
     fun onCanvasTransformChanged(transform: CanvasTransform) {
+        if (released) return
         renderer.canvasTransform =
             CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
         overlaySyncProvider().syncCanvasTransform(transform)
@@ -105,6 +124,7 @@ internal class EditorRenderCoordinator(
      * previous transform.
      */
     fun applyResizeCanvasRect(canvasRect: CanvasRect) {
+        if (released) return
         pendingResizeCanvasRect = canvasRect
     }
 
@@ -114,6 +134,7 @@ internal class EditorRenderCoordinator(
      * share the same geometry.
      */
     fun applyResizeCanvasTransform(transform: CanvasTransform) {
+        if (released) return
         val viewportTransform = CanvasViewportTransform(transform.scale, transform.offsetX, transform.offsetY)
         val pendingRect = pendingResizeCanvasRect
         pendingResizeCanvasRect = null
@@ -126,17 +147,20 @@ internal class EditorRenderCoordinator(
 
     /** Re-stages the liquify grid after a stroke or a reset. */
     fun publishLiquifyMesh() {
+        if (released) return
         previewSession.applyLiquifyMesh(liquifySession.mesh)
         redraw.request()
     }
 
     /** Shows the `BaseLook` pill only for RAW sources that carry a linear buffer. */
     fun updateBaseLookPill(baseLook: BaseLook) {
+        if (released) return
         topBar.updateBaseLookPill(baseLook, isRaw() && previewSession.supportsBaseLook)
     }
 
     /** Refreshes the undo / redo buttons. */
     fun updateHistoryButtons() {
+        if (released) return
         topBar.updateHistoryButtons()
     }
 
@@ -159,6 +183,7 @@ internal class EditorRenderCoordinator(
         }
         cloudJob = scope.launch {
             val pixels = withContext(Dispatchers.IO) { previewSession.decodeCloudLayer(graph) }
+            if (released) return@launch
             previewSession.applyCloudLayer(pixels)
             redraw.request()
         }
@@ -187,6 +212,7 @@ internal class EditorRenderCoordinator(
         }
         skyJob = scope.launch {
             val layer = withContext(Dispatchers.IO) { previewSession.prepareSkyLayer(graph) }
+            if (released) return@launch
             previewSession.applySkyLayer(layer)
             redraw.request()
         }
@@ -196,9 +222,12 @@ internal class EditorRenderCoordinator(
      * Decodes the referenced 3D LUT off the UI thread and re-requests a frame once it is warm.
      */
     private fun preloadLutAsync(graph: EditGraph) {
-        scope.launch {
+        lutJob?.cancel()
+        lutJob = scope.launch {
             val loaded = withContext(Dispatchers.IO) { previewSession.preloadLut(graph) }
-            if (loaded && undoController.currentGraph.color.lut?.id == graph.color.lut?.id) {
+            if (!released && loaded &&
+                undoController.currentGraph.color.lut?.id == graph.color.lut?.id
+            ) {
                 redraw.request()
             }
         }
