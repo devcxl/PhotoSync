@@ -24,6 +24,7 @@ import androidx.lifecycle.LifecycleRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -411,6 +412,82 @@ class EditorDrawerNavigationTest {
         longPress(contrastChip!!)
         ShadowLooper.idleMainLooper()
         assertEquals(0, undo.currentGraph.tone.contrast)
+    }
+
+    @Test
+    fun shouldFollowCloudAvailabilityForChipPanelAndFallback() {
+        panelHost.cloudAvailable = false
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.AI)
+        layout(800f, 360f)
+        assertNull(findByText(binding.subToolChipContainer, R.string.editor_tool_ai_cloud))
+        assertEquals(View.GONE, binding.cloudPanelView.visibility)
+
+        panelHost.cloudAvailable = true
+        panel.refreshCloudAvailability()
+        layout(800f, 360f)
+        assertNotNull(findByText(binding.subToolChipContainer, R.string.editor_tool_ai_cloud))
+
+        controller.selectTool(EditorTool.AI_CLOUD)
+        layout(800f, 360f)
+        assertEquals(EditorTool.AI_CLOUD, controller.selectedTool)
+        assertEquals(View.VISIBLE, binding.cloudPanelView.visibility)
+
+        panelHost.cloudAvailable = false
+        panel.refreshCloudAvailability()
+        layout(800f, 360f)
+        assertEquals(EditorGroup.AI, controller.selectedGroup)
+        assertEquals(EditorTool.AI_SUBJECT, controller.selectedTool)
+        assertEquals(EditorTool.AI_SUBJECT, panel.currentTool)
+        assertNull(findByText(binding.subToolChipContainer, R.string.editor_tool_ai_cloud))
+        assertEquals(View.GONE, binding.cloudPanelView.visibility)
+    }
+
+    @Test
+    fun shouldClearLockedAspectWhenCropToolIsReset() {
+        panelHost.previewAspectValue = 3f / 2f
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layout(800f, 360f)
+        panel.applyAspectPreset(EditorReadoutFormatter.presets.last())
+        assertNotNull(panel.lockedAspect)
+        assertFalse(undo.currentGraph.geometry.crop.isIdentity())
+        ShadowLooper.idleMainLooper()
+
+        val cropChip = findByText(binding.subToolChipContainer, R.string.editor_tool_crop_modified)
+            ?: findByText(binding.subToolChipContainer, R.string.editor_tool_crop)
+        assertNotNull(cropChip)
+        doubleTap(cropChip!!)
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(EditorTool.CROP, controller.selectedTool)
+        assertNull(panel.lockedAspect)
+        assertTrue(undo.currentGraph.geometry.crop.isIdentity())
+    }
+
+    @Test
+    fun shouldReleaseIdempotentlyAndIgnoreLateRefresh() {
+        panelHost.cloudAvailable = true
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_RAW_DENOISE)
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.root.visibility)
+        assertFalse(binding.rawDenoisePanel.rawDenoiseSwitch.isChecked)
+
+        var refreshed = 0
+        panel.onControlsRefreshed = { refreshed++ }
+        panel.refresh()
+        assertEquals(1, refreshed)
+
+        panel.release()
+        panel.release()
+        undo.resetTo(EditGraph(rawDenoise = RawDenoiseOps(enabled = true, strength = 70)))
+        panel.refresh()
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(1, refreshed)
+        assertEquals(View.VISIBLE, binding.rawDenoisePanel.root.visibility)
+        assertFalse(binding.rawDenoisePanel.rawDenoiseSwitch.isChecked)
     }
 
     @Test

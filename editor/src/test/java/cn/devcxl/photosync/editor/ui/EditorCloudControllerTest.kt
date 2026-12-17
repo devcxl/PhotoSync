@@ -161,25 +161,27 @@ class EditorCloudControllerTest {
     }
 
     @Test
-    fun shouldHideTheCloudEntry_whenTheGlobalSwitchIsOff() {
+    fun shouldNotRenderState_whenTheGlobalSwitchIsOff() {
         source.enabled = false
         val controller = controller()
 
         controller.refresh()
 
-        assertFalse(panel.cloudPanelVisible)
+        assertFalse(controller.isEnabled())
         assertNull(panel.state)
+        assertEquals(0, panel.renderCount)
     }
 
     @Test
-    fun shouldShowTheCloudEntryAndRenderState_whenTheSwitchIsOn() {
+    fun shouldRenderState_whenTheSwitchIsOn() {
         val controller = controller()
 
         controller.refresh()
 
-        assertTrue(panel.cloudPanelVisible)
+        assertTrue(controller.isEnabled())
         assertEquals(CloudEditMode.WHOLE_IMAGE, panel.state?.mode)
         assertFalse(state().hasLayer)
+        assertEquals(1, panel.renderCount)
     }
 
     @Test
@@ -393,13 +395,15 @@ class EditorCloudControllerTest {
     }
 
     @Test
-    fun shouldHideTheChipAndPanel_whenTheP4SwitchIsOff() {
+    fun shouldNotRenderStateOrAllowInteraction_whenTheP4SwitchIsOff() {
         source.enabled = false
         val controller = controller()
 
         controller.refresh()
+        controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
 
-        assertFalse(panel.cloudPanelVisible)
+        assertNull("switch off must never render panel state", panel.state)
+        assertEquals(0, panel.renderCount)
         assertEquals(false, controller.isEnabled())
     }
 
@@ -494,18 +498,15 @@ class EditorCloudControllerTest {
     )
 
     private class FakePanel : CloudPanelPort {
-        var cloudPanelVisible: Boolean = false
-            private set
-
         var state: CloudPanelState? = null
             private set
 
-        override fun setCloudPanelVisible(visible: Boolean) {
-            this.cloudPanelVisible = visible
-        }
+        var renderCount: Int = 0
+            private set
 
         override fun renderCloudPanel(state: CloudPanelState) {
             this.state = state
+            renderCount++
         }
 
         override fun bindListener(listener: CloudPanelListener) = Unit

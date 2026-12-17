@@ -91,9 +91,6 @@ internal interface EditorCloudHost {
 /** View operations the cloud controller drives. */
 internal interface CloudPanelPort {
 
-    /** Shows or hides the whole tier-1 cloud panel. */
-    fun setCloudPanelVisible(visible: Boolean)
-
     /** Repaints the panel from [state]. */
     fun renderCloudPanel(state: CloudPanelState)
 

@@ -296,7 +296,7 @@ internal class EditorPanelController(
         }
     )
     private var dialTool: EditorTool? = null
-    private var cloudPanelVisible = false
+    private var released = false
     private var lastGeometryTrigger: View? = null
 
     /** Session store of per-(category, tool) panel sub-selections. */
@@ -329,23 +329,22 @@ internal class EditorPanelController(
 
     init {
         setupDial()
-        liquifyPanel.setVisible(false)
-        colorPanels.showFor(null)
-        detailPanels.showFor(null)
-        effectsPanels.showFor(null)
-        portraitPanels.showFor(null)
-        subjectPanels.setVisible(false)
-        skyPanels.setVisible(false)
-        rawDenoisePanels.setVisible(false)
-        binding.inpaintPanelView.visibility = View.GONE
-        cloudPanelVisible = false
+        showTierOneControl(null)
         applyCloudPanelVisibility()
-        presetPanels.setVisible(false)
         aspectRow.setVisible(false)
+    }
+
+    /** Stops late refreshes and releases the RAW denoise panel lifecycle. Idempotent. */
+    fun release() {
+        if (released) return
+        released = true
+        rawDenoisePanels.release()
+        onControlsRefreshed = null
     }
 
     /** Re-reads the graph and refreshes every chip state, panel and read-out. */
     fun refresh() {
+        if (released) return
         val graph = undoController.currentGraph
         chipRow.refresh(graph, currentTool)
         dialTool?.let { tool ->
@@ -608,18 +607,6 @@ internal class EditorPanelController(
         }
 
     /**
-     * Shows or hides the tier-1 cloud panel.
-     *
-     * Called by [cn.devcxl.photosync.editor.ui.EditorCloudController] on every refresh, where `false`
-     * means the P4 switch is off; the panel only becomes visible when the cloud tool is also the
-     * active sub-tool.
-     */
-    fun setCloudPanelVisible(visible: Boolean) {
-        cloudPanelVisible = visible
-        applyCloudPanelVisibility()
-    }
-
-    /**
      * Re-reads the P4 switch, for example after the user returns from the settings screen.
      *
      * When cloud was switched off while its tool was active, the AI group falls back to the first
@@ -631,14 +618,11 @@ internal class EditorPanelController(
         } else if (currentGroup == EditorGroup.AI) {
             chipRow.build(availableTools(EditorGroup.AI))
         }
-        cloudPanelVisible = currentTool == EditorTool.AI_CLOUD && host.isCloudToolAvailable()
         refresh()
     }
 
     private fun applyCloudPanelVisibility() {
-        val visible = cloudPanelVisible &&
-            currentTool == EditorTool.AI_CLOUD &&
-            host.isCloudToolAvailable()
+        val visible = currentTool == EditorTool.AI_CLOUD && host.isCloudToolAvailable()
         binding.cloudPanelView.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
@@ -665,19 +649,8 @@ internal class EditorPanelController(
         dialTool = null
         chipRow.build(emptyList())
         binding.dialSeekBar.visibility = View.GONE
-        liquifyPanel.setVisible(false)
-        colorPanels.showFor(null)
-        detailPanels.showFor(null)
-        effectsPanels.showFor(null)
-        portraitPanels.showFor(null)
-        subjectPanels.setVisible(false)
-        skyPanels.setVisible(false)
-        rawDenoisePanels.setVisible(false)
-        binding.inpaintPanelView.visibility = View.GONE
-        cloudPanelVisible = false
+        showTierOneControl(null)
         applyCloudPanelVisibility()
-        presetPanels.setVisible(false)
-        rotateFlipPanel.setVisible(false)
         aspectRow.setVisible(false)
         binding.activeToolLabel.setText(groupLabelRes(group))
         binding.activeValueText.setText(R.string.editor_tool_coming_soon)
@@ -719,23 +692,14 @@ internal class EditorPanelController(
             return
         }
         commit(spec.parameterKey) { spec.reset(it) }
+        if (spec.tool == EditorTool.CROP) {
+            lockedAspect = null
+        }
     }
 
     private fun configureTierOneControl(spec: EditorToolSpec) {
-        cloudPanelVisible = spec.controlStyle == EditorControlStyle.CLOUD
+        showTierOneControl(spec.controlStyle)
         applyCloudPanelVisibility()
-        liquifyPanel.setVisible(spec.controlStyle == EditorControlStyle.LIQUIFY)
-        colorPanels.showFor(spec.controlStyle)
-        detailPanels.showFor(spec.controlStyle)
-        effectsPanels.showFor(spec.controlStyle)
-        portraitPanels.showFor(spec.controlStyle)
-        subjectPanels.setVisible(spec.controlStyle == EditorControlStyle.SUBJECT)
-        skyPanels.setVisible(spec.controlStyle == EditorControlStyle.SKY)
-        rawDenoisePanels.setVisible(spec.controlStyle == EditorControlStyle.RAW_DENOISE)
-        binding.inpaintPanelView.visibility =
-            if (spec.controlStyle == EditorControlStyle.INPAINT) View.VISIBLE else View.GONE
-        presetPanels.setVisible(spec.controlStyle == EditorControlStyle.PRESET)
-        rotateFlipPanel.setVisible(spec.controlStyle == EditorControlStyle.ROTATE_FLIP)
         val dial = spec.dial
         dialTool = if (dial == null) null else spec.tool
         if (dial == null) {
@@ -748,6 +712,22 @@ internal class EditorPanelController(
         binding.dialSeekBar.stepSize = dial.step
         binding.dialSeekBar.zeroSnapThreshold = dial.zeroSnapThreshold
         binding.dialSeekBar.setValue(spec.readValue(undoController.currentGraph))
+    }
+
+    /** Shows or hides every tier-1 control panel for [style]; `null` hides all of them. */
+    private fun showTierOneControl(style: EditorControlStyle?) {
+        liquifyPanel.setVisible(style == EditorControlStyle.LIQUIFY)
+        colorPanels.showFor(style)
+        detailPanels.showFor(style)
+        effectsPanels.showFor(style)
+        portraitPanels.showFor(style)
+        subjectPanels.setVisible(style == EditorControlStyle.SUBJECT)
+        skyPanels.setVisible(style == EditorControlStyle.SKY)
+        rawDenoisePanels.setVisible(style == EditorControlStyle.RAW_DENOISE)
+        binding.inpaintPanelView.visibility =
+            if (style == EditorControlStyle.INPAINT) View.VISIBLE else View.GONE
+        presetPanels.setVisible(style == EditorControlStyle.PRESET)
+        rotateFlipPanel.setVisible(style == EditorControlStyle.ROTATE_FLIP)
     }
 
     private fun commit(parameterKey: EditParameterKey, transform: (EditGraph) -> EditGraph) {

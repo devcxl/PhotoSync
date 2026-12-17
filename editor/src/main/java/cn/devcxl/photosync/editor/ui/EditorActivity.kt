@@ -510,6 +510,7 @@ class EditorActivity : AppCompatActivity(),
         if (::renderCoordinator.isInitialized) renderCoordinator.release()
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
+        if (::panel.isInitialized) panel.release()
         if (::canvas.isInitialized) {
             canvas.detachOverlays()
             binding.cropOverlayView.cancelActiveGesture()
