@@ -50,6 +50,7 @@
     <string name="camera_error_missing_device">Camera missing · Retry</string>
     <string name="camera_error_connect_failed">Connection failed · Retry</string>
     <string name="camera_error_storage_unavailable">No camera storage · Retry</string>
+    <string name="camera_non_ptp_mode">Wrong USB mode</string>
     <string name="dialog_disconnect_title">Disconnect camera?</string>
     <string name="dialog_disconnect_message">Disconnecting returns the camera to standalone shooting; reconnect anytime to resume syncing.</string>
     <string name="dialog_disconnect_confirm">Disconnect</string>
@@ -66,6 +67,11 @@
     <string name="empty_error_desc_generic">Camera may be busy or cable unstable; check and retry</string>
     <string name="empty_error_title_storage_unavailable">No camera storage in this mode</string>
     <string name="empty_error_desc_storage_unavailable">Check that a memory card is inserted. Sony cameras do not expose the card in PC Remote mode; switch the USB connection to MTP and retry.</string>
+    <string name="empty_non_ptp_title">Incompatible camera USB mode</string>
+    <string name="empty_non_ptp_desc_sony">Sony camera detected in a non-PTP mode (such as Mass Storage or USB Streaming). Switch USB Connection to PC Remote (for tethered sync) or MTP (for card import) in the camera menu and reconnect.</string>
+    <string name="empty_non_ptp_desc_canon">Canon camera detected in a non-PTP mode (such as Video Call / Streaming). Switch \"Choose USB connection app\" to Photo Import / Remote Control in the camera menu and reconnect.</string>
+    <string name="empty_non_ptp_desc_nikon">Nikon camera detected in a non-PTP USB mode. Ensure USB webcam/streaming mode is disabled and reconnect in standard PTP/MTP mode.</string>
+    <string name="empty_non_ptp_desc_generic">Camera detected in a non-PTP mode (such as Mass Storage or USB Streaming). Switch the camera USB mode to PTP, MTP, or PC Remote and reconnect.</string>
     <string name="empty_action_connect">Connect Camera</string>
     <string name="empty_action_retry">Retry Connection</string>
     <string name="empty_action_capture">Remote Shutter</string>

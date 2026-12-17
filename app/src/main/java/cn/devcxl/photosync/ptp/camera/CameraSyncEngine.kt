@@ -175,7 +175,7 @@ internal class CameraSyncEngine(
         var objectsImported = 0
         try {
             while (currentCoroutineContext().isActive) {
-                objectsImported += drainRetries()
+                objectsImported += drainRetries(channel)
                 val pollStartNs = System.nanoTime()
                 val outcome = pollEventChannelOnce(channel, consecutiveFailures)
                 if (outcome.fallbackToPoll) {
@@ -196,7 +196,7 @@ internal class CameraSyncEngine(
                 val elapsedMs = ((System.nanoTime() - pollStartNs) / 1_000_000L).coerceAtLeast(0L)
                 recordEventPollOutcome(outcome.events, consecutiveFailures, elapsedMs)
                 eventsSeen += outcome.events.size
-                objectsImported += dispatch(outcome.events, storages)
+                objectsImported += dispatch(outcome.events, storages, channel)
                 pollDelayMs = nextEventPollDelay(
                     pollDelayMs,
                     maxOf(outcome.events.size, if (retries.hasPending()) 1 else 0),
@@ -286,7 +286,11 @@ internal class CameraSyncEngine(
      * A failed import never takes the channel down: the handle is queued for a retry, which
      * is what covers a camera that announces a file before it is readable.
      */
-    private suspend fun dispatch(events: List<CameraEvent>, storages: IntArray): Int {
+    private suspend fun dispatch(
+        events: List<CameraEvent>,
+        storages: IntArray,
+        channel: CameraEventChannel,
+    ): Int {
         var reconcileRequested = false
         var imported = 0
         for (event in events) {
@@ -302,6 +306,7 @@ internal class CameraSyncEngine(
             when (importSafely(handle)) {
                 ImportOutcome.IMPORTED -> {
                     rememberImported(handle, "event import 0x%08x".format(handle))
+                    channel.onObjectImported(handle)
                     retries.markSucceeded(handle)
                     imported++
                 }
@@ -333,7 +338,7 @@ internal class CameraSyncEngine(
         return imported
     }
 
-    private suspend fun drainRetries(): Int {
+    private suspend fun drainRetries(channel: CameraEventChannel): Int {
         var imported = 0
         for (handle in retries.pending()) {
             if (handle in camera.handledObjects.snapshot()) {
@@ -343,6 +348,7 @@ internal class CameraSyncEngine(
             when (importSafely(handle)) {
                 ImportOutcome.IMPORTED -> {
                     rememberImported(handle, "retried event import 0x%08x".format(handle))
+                    channel.onObjectImported(handle)
                     retries.markSucceeded(handle)
                     imported++
                 }

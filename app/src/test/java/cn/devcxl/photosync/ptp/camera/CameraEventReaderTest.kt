@@ -75,6 +75,28 @@ class CanonEosEventReaderTest {
     }
 
     @Test
+    fun shouldReadHandle_whenRecordIsRequestObjectTransferOrTransfer64() {
+        val bytes = record(0xc186, littleEndian(0x1001) + ByteArray(8)) +
+            record(0xc1a9, littleEndian(0x1002) + ByteArray(16)) +
+            record(0x4002, littleEndian(0x1003))
+
+        val events = CanonEosEventReader.read(bytes)
+
+        assertEquals(listOf(0x1001, 0x1002, 0x1003), events.map { it.newObjectHandle })
+    }
+
+    @Test
+    fun shouldIgnoreZeroHandleAndRequestReconcileOnVolumeAdded_whenCanonReportsStorageChange() {
+        val bytes = record(0xc1a7, littleEndian(0)) + record(0xc18c, littleEndian(0x0001_0001))
+
+        val events = CanonEosEventReader.read(bytes)
+
+        assertEquals(2, events.size)
+        assertNull(events[0].newObjectHandle)
+        assertTrue(events[1].reconcileRequested)
+    }
+
+    @Test
     fun shouldIgnoreTruncatedTrailingRecord_insteadOfFailingTheBatch() {
         val complete = objectAddedEx64(7, "A.JPG")
         val truncated = (complete + objectAddedEx64(8, "B.JPG")).copyOf(complete.size + 10)
@@ -199,6 +221,24 @@ class NikonEventReaderTest {
         val events = NikonEventReader.read(payload(1, 0x400e to 0))
 
         assertTrue(events.single().reconcileRequested)
+        assertNull(events.single().newObjectHandle)
+    }
+
+    @Test
+    fun shouldRequestReconcileAndKeepBatchHandles_whenNikonReportsStoreAddedAndNefPlusJpeg() {
+        val events = NikonEventReader.read(
+            payload(3, 0x4004 to 0x0002_0001, 0x4002 to 0x201, 0x4002 to 0x202)
+        )
+
+        assertEquals(3, events.size)
+        assertTrue(events[0].reconcileRequested)
+        assertEquals(listOf(null, 0x201, 0x202), events.map { it.newObjectHandle })
+    }
+
+    @Test
+    fun shouldIgnoreZeroHandle_whenStandardObjectAddedHasNoHandle() {
+        val events = NikonEventReader.read(payload(1, 0x4002 to 0))
+
         assertNull(events.single().newObjectHandle)
     }
 

@@ -41,13 +41,15 @@ target_include_directories(raw PRIVATE
 )
 target_compile_definitions(raw PRIVATE
     USE_LCMS2
+    USE_ZLIB
 )
 target_compile_options(raw PRIVATE -O3 -fopenmp)
 # Static OpenMP inside libraw.so, with its runtime symbols exported: libraw_wrapper.so calls
 # __kmpc_* too, and resolving them from libraw.so keeps exactly one OpenMP thread pool in the
 # process. A dynamic libomp.so would work as well, but AGP does not package the NDK's copy.
 target_link_options(raw PRIVATE -fopenmp -static-openmp)
-target_link_libraries(raw PRIVATE lcms2_static)
+find_library(z_lib z)
+target_link_libraries(raw PRIVATE lcms2_static ${z_lib})
 
 # --- libjpeg-turbo (static, ARM NEON SIMD) ------------------------------------------------
 # Upstream refuses add_subdirectory() integration (CMakeLists.txt:69-71), so the encoder is

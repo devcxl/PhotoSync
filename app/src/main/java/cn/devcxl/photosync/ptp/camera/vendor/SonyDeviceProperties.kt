@@ -32,7 +32,7 @@ internal data class SonyPropertyValue(
  */
 internal object SonyDeviceProperties {
     private const val HEADER_BYTES = 8
-    private const val MAX_PROPERTIES = 1024
+    private const val MAX_PROPERTIES = 2048
     private const val TYPE_STRING = 0xffff
     private const val TYPE_ARRAY_FIRST = 0x4001
     private const val TYPE_ARRAY_LAST = 0x400a

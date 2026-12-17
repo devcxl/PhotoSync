@@ -55,6 +55,7 @@ class UsbPtpConnectionController internal constructor(
     private val stateMutex = Mutex()
     private val _connectionState = MutableStateFlow<UsbPtpConnectionState>(UsbPtpConnectionState.Idle)
     private val _availableCameras = MutableStateFlow<List<UsbPtpDeviceId>>(emptyList())
+    private val _nonPtpCameraHint = MutableStateFlow<NonPtpCameraHint?>(null)
 
     private var currentSession: CameraSession? = null
     private var currentDeviceId: UsbPtpDeviceId? = null
@@ -115,6 +116,12 @@ class UsbPtpConnectionController internal constructor(
      */
     val availableCameras: StateFlow<List<UsbPtpDeviceId>> = _availableCameras.asStateFlow()
 
+    /**
+     * Non-null when a known-vendor camera is attached in a non-PTP USB mode (such as Sony Mass
+     * Storage or Canon UVC streaming) so the UI can guide the user to switch the camera's USB mode.
+     */
+    val nonPtpCameraHint: StateFlow<NonPtpCameraHint?> = _nonPtpCameraHint.asStateFlow()
+
     /** Forwards progress to whichever listener is set now, not the one set at connect. */
     private val transferProxy = FileTransferListener { handle, total, transferred ->
         transferListener?.onFileTransfer(handle, total, transferred)
@@ -143,7 +150,7 @@ class UsbPtpConnectionController internal constructor(
      */
     fun refreshAvailableCameras() {
         scope.launch {
-            _availableCameras.value = gateway.attachedCameras()
+            updateAttachedCameras()
         }
     }
 
@@ -151,7 +158,8 @@ class UsbPtpConnectionController internal constructor(
     fun connectToAvailableCamera() {
         scope.launch {
             gateway.recordEnumeration("connect_request")
-            val deviceId = gateway.attachedCameras().firstOrNull()
+            val cameras = updateAttachedCameras()
+            val deviceId = cameras.firstOrNull()
             if (deviceId == null) {
                 publishConnectionState(UsbPtpConnectionState.Disconnected(null, "no_device"))
                 return@launch
@@ -195,7 +203,14 @@ class UsbPtpConnectionController internal constructor(
         if (shouldDisconnect != null) {
             disconnectInternal("usb_detached", shouldDisconnect, expectedDevice = shouldDisconnect)
         }
-        _availableCameras.value = gateway.attachedCameras()
+        updateAttachedCameras()
+    }
+
+    private fun updateAttachedCameras(): List<UsbPtpDeviceId> {
+        val cameras = gateway.attachedCameras()
+        _availableCameras.value = cameras
+        _nonPtpCameraHint.value = if (cameras.isEmpty()) gateway.nonPtpCameraHint() else null
+        return cameras
     }
 
     /**

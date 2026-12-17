@@ -137,6 +137,7 @@ internal class PtpCamera private constructor(
                         .onFailure { Timber.w(it, "cancelAndResetDevice failed during broken-link teardown") }
                 } else {
                     try {
+                        profile.onSessionEnd(session)
                         session.closeSession()
                     } catch (e: PtpException) {
                         Timber.w(e, "CloseSession failed during teardown; cancelling and resetting device")

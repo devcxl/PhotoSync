@@ -5,7 +5,7 @@ PhotoSync 本身以 [MIT](LICENSE) 许可发布。本文件列出随应用分发
 
 ## LibRaw
 
-- **版本**：0.21.4
+- **版本**：0.23.0-Snapshot202611（commit `81b02b2d`）
 - **源码**：`libraw/src/main/cpp/third_party/LibRaw/`（git submodule）
 - **许可**：LGPL-2.1 / CDDL-1.0 双授权；本项目按 **LGPL-2.1** 分发
 - **产物**：独立的 `lib/<abi>/libraw.so`
@@ -25,7 +25,7 @@ LGPL-2.1 第 6 条要求：把该库组合进非 LGPL 应用分发二进制时�
 4. `libraw_wrapper.so` 只通过 LibRaw 的公开 C++ 接口动态链接 `libraw.so`。
 
 **当前限制**：JNI 桥接层中自动高光增益的上限（`raw_autobright.cpp`）仍读取 LibRaw 的
-内部直方图（`get_internal_data_pointer()`），因此替换 `libraw.so` 时请使用 **0.21.x**
+内部直方图（`get_internal_data_pointer()`），因此替换 `libraw.so` 时请使用 **0.23.x**
 兼容构建，以保证内部结构布局一致；后续会改为仅依赖公开 API。
 
 ## Little-CMS (lcms2)

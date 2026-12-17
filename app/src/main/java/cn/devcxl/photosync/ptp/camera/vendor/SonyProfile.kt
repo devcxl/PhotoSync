@@ -12,6 +12,7 @@ import cn.devcxl.photosync.ptp.protocol.PtpByteWriter
 import cn.devcxl.photosync.ptp.protocol.PtpDeviceInfo
 import cn.devcxl.photosync.ptp.protocol.PtpException
 import cn.devcxl.photosync.ptp.protocol.PtpProtocolException
+import cn.devcxl.photosync.ptp.protocol.PtpStatus
 import cn.devcxl.photosync.ptp.protocol.PtpTransportException
 
 /**
@@ -173,13 +174,46 @@ internal class SonyProfile(
             val fields = handshakeFields(opHex, paramsText, exchange)
             val version = parseVersion(exchange, fields)
             diagnosticSink.record(tag = "vendor", event = "sony_handshake", fields = fields)
-            if (exchange.response.isOk) version else SonyProtocol.V2
+            if (exchange.response.isOk) {
+                return version
+            }
+            // Older SDIO v2 bodies (e.g. early A7M3/A6400 firmware) reject 0x012c with
+            // InvalidParameter/GeneralError; retry with v2 (0x00c8) like libgphoto2 does.
+            if (exchange.response.code != PtpStatus.OPERATION_NOT_SUPPORTED) {
+                return requestExtendedDeviceInfoV2(session, opHex, diagnosticSink)
+            }
+            SonyProtocol.V2
         } catch (e: PtpTransportException) {
             recordHandshakeFailure(diagnosticSink, opHex, paramsText, "transport_error", e)
             throw e
         } catch (e: PtpException) {
             recordHandshakeFailure(diagnosticSink, opHex, paramsText, "rejected", e)
             Timber.d(e, "Sony extended device info rejected")
+            SonyProtocol.V2
+        }
+    }
+
+    private fun requestExtendedDeviceInfoV2(
+        session: PtpSession,
+        opHex: String,
+        diagnosticSink: PtpDiagnosticSink,
+    ): Int {
+        val v2ParamsText = "0x%x".format(Locale.US, SonyProtocol.V2)
+        return try {
+            val exchange = session.transactForData(
+                SonyOp.GET_EXTENDED_DEVICE_INFO,
+                SonyProtocol.V2,
+            )
+            val fields = handshakeFields(opHex, v2ParamsText, exchange)
+            val version = parseVersion(exchange, fields)
+            diagnosticSink.record(tag = "vendor", event = "sony_handshake", fields = fields)
+            if (exchange.response.isOk) version else SonyProtocol.V2
+        } catch (e: PtpTransportException) {
+            recordHandshakeFailure(diagnosticSink, opHex, v2ParamsText, "transport_error", e)
+            throw e
+        } catch (e: PtpException) {
+            recordHandshakeFailure(diagnosticSink, opHex, v2ParamsText, "rejected", e)
+            Timber.d(e, "Sony v2 extended device info rejected")
             SonyProtocol.V2
         }
     }

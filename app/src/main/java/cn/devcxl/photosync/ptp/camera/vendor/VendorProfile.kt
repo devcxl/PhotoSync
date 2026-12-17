@@ -65,6 +65,14 @@ internal interface VendorProfile {
     /** Runs after the storage ids were read and accepted. Best effort, like [onSessionStart]. */
     fun afterStorageEnumeration(session: PtpSession, storageIds: IntArray) = Unit
 
+    /**
+     * Runs once before `CloseSession` when the USB link is still healthy.
+     *
+     * Best effort: lets vendor profiles release remote/event modes cleanly (e.g., Canon EOS
+     * `SetEventMode(0)` / `SetRemoteMode(0)`) so the camera body unlocks immediately.
+     */
+    fun onSessionEnd(session: PtpSession) = Unit
+
     /** Builds the event channel when this vendor has one. */
     fun createEventChannel(session: PtpSession): CameraEventChannel? = null
 }
@@ -110,6 +118,13 @@ internal class CanonEosProfile : VendorProfile {
         // object-list poll path needs it just as much as the event channel does. A body that
         // rejects it still transfers, so this is not allowed to fail the session.
         ignoreRejection { session.transact(OP_SET_REMOTE_MODE, 1) }
+    }
+
+    override fun onSessionEnd(session: PtpSession) {
+        // Mirror libgphoto2's camera_exit teardown so EOS R bodies leave remote/event mode
+        // cleanly instead of keeping the camera LCD locked until power-cycled.
+        ignoreRejection { session.transact(OP_SET_EVENT_MODE, 0) }
+        ignoreRejection { session.transact(OP_SET_REMOTE_MODE, 0) }
     }
 
     override fun createEventChannel(session: PtpSession): CameraEventChannel =

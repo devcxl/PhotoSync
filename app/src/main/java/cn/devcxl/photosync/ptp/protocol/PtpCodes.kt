@@ -64,6 +64,9 @@ object PtpEvent {
     /** A new object exists on the card. Parameter 1 is its handle. */
     const val OBJECT_ADDED = 0x4002
 
+    /** A storage medium was inserted or became available. */
+    const val STORE_ADDED = 0x4004
+
     /** The camera may have dropped events; the host should re-read the object list. */
     const val UNREPORTED_STATUS = 0x400e
 }

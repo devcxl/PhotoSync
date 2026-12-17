@@ -62,7 +62,13 @@ internal class SonyPcTestTransport(
     var shootingFileInfo: Int = 0x8000,
     private val includeImageId: Boolean = false,
     var imageId: Long = 1L,
+    queuedObjects: List<Pair<String, ByteArray>>? = null,
 ) : PtpTransport {
+
+    private val objectQueue = ArrayDeque<Pair<String, ByteArray>>(
+        queuedObjects ?: listOf(objectFilename to objectPayload)
+    )
+    private var currentObject: Pair<String, ByteArray> = objectQueue.first()
 
     val exchanges = mutableListOf<SonyExchange>()
     var downloads: Int = 0
@@ -104,13 +110,16 @@ internal class SonyPcTestTransport(
             SonyVendor.GET_ALL_EXTENDED_DEVICE_PROP_INFO ->
                 enqueueDataAndOk(header.code, header.transactionId, propertyBlob())
 
-            PtpOp.GET_OBJECT_INFO ->
-                enqueueDataAndOk(header.code, header.transactionId, objectInfoBytes())
+            PtpOp.GET_OBJECT_INFO -> {
+                currentObject = objectQueue.firstOrNull() ?: (objectFilename to objectPayload)
+                enqueueDataAndOk(header.code, header.transactionId, objectInfoBytes(currentObject.first, currentObject.second.size))
+            }
 
             PtpOp.GET_OBJECT -> {
                 downloads++
-                shootingFileInfo = 0
-                enqueueDataAndOk(header.code, header.transactionId, objectPayload)
+                val downloaded = if (objectQueue.isNotEmpty()) objectQueue.removeFirst() else currentObject
+                shootingFileInfo = if (objectQueue.isEmpty()) 0 else (0x8000 or objectQueue.size)
+                enqueueDataAndOk(header.code, header.transactionId, downloaded.second)
             }
 
             else -> enqueueResponse(PtpStatus.OPERATION_NOT_SUPPORTED, header.transactionId)
@@ -233,7 +242,7 @@ internal class SonyPcTestTransport(
         return w.build()
     }
 
-    private fun objectInfoBytes(): ByteArray {
+    private fun objectInfoBytes(filename: String, size: Int): ByteArray {
         val w = PtpByteWriter(128)
         fun str(s: String?) {
             if (s.isNullOrEmpty()) {
@@ -245,11 +254,11 @@ internal class SonyPcTestTransport(
             w.u16(0)
         }
 
-        w.u32(0).u16(0x3801).u16(0).u32(objectPayload.size)
+        w.u32(0).u16(0x3801).u16(0).u32(size)
         w.u16(0).u32(0).u32(0).u32(0)
         w.u32(100).u32(100).u32(24)
         w.u32(0).u16(0).u32(0).u32(1)
-        str(objectFilename)
+        str(filename)
         str(null)
         str(null)
         return w.build()
