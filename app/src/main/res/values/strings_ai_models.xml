@@ -3,7 +3,6 @@
     <!-- AI model management entry and page chrome -->
     <string name="ai_models_cloud_entry_title">云端生成式增强（BYOK）</string>
     <string name="ai_models_cloud_entry_desc">默认关闭 · 使用你自己的 OpenAI 兼容、Gemini 或 ComfyUI 端点；密钥仅在本机加密保存。</string>
-    <string name="ai_models_entry">AI 模型</string>
     <string name="ai_models_title">AI 模型管理</string>
     <string name="ai_models_back">返回</string>
     <string name="ai_models_intro">按需下载，模型只在对应 AI 工具首次使用时加载；文件保存在应用私有目录。</string>

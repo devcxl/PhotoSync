@@ -438,8 +438,6 @@ internal class EditorInpaintController(
         showFeedback(R.string.editor_inpaint_no_strokes)
     }
 
-    override fun onInpaintStrokesCleared() = Unit
-
     private suspend fun runInpaint(
         runId: Long,
         strokes: List<InpaintStroke>,

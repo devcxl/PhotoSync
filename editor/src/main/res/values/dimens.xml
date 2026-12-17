@@ -4,5 +4,4 @@
     <dimen name="editor_top_btn_slot_size">44dp</dimen>
     <dimen name="editor_top_bar_height">44dp</dimen>
     <dimen name="editor_rail_min_item_height">40dp</dimen>
-    <dimen name="editor_liquify_reset_button_height">28dp</dimen>
 </resources>

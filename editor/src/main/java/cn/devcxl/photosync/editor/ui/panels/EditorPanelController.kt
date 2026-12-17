@@ -278,8 +278,6 @@ internal class EditorPanelController(
                 if (cleared) refresh()
                 return cleared
             }
-
-            override fun onLiveTetherPresetChanged(presetId: String?) = Unit
         },
         modalRequester = modalRequester,
         isEditLocked = { editLock.isLocked },

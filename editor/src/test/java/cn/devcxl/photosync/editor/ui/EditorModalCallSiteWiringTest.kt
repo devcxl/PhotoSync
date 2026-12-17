@@ -86,7 +86,6 @@ class EditorModalCallSiteWiringTest {
                 host = object : PresetPanelBinder.Host {
                     override fun onPresetApplied(graph: EditGraph) = Unit
                     override fun onPresetCleared(): Boolean = false
-                    override fun onLiveTetherPresetChanged(presetId: String?) = Unit
                 },
                 modalRequester = { request ->
                     requests += request

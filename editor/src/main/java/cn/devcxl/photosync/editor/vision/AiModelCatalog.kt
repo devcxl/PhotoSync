@@ -206,19 +206,6 @@ object AiModelCatalog {
         variantHint = InpaintVariant.GENERATOR_FIXED_512
     )
 
-    /**
-     * Deprecated alias for callers written before the pipeline switch.
-     *
-     * The download entry is now [MI_GAN_PIPELINE]; code that needs the old generator bytes must
-     * reference [MI_GAN_GENERATOR_LEGACY] explicitly.
-     */
-    @Deprecated(
-        message = "MI-GAN now ships the pipeline export; use MI_GAN_PIPELINE",
-        replaceWith = ReplaceWith("AiModelCatalog.MI_GAN_PIPELINE")
-    )
-    val MI_GAN_GENERATOR: AiModelSpec
-        get() = MI_GAN_PIPELINE
-
     /** Every model the AI settings page lists, in display order. */
     val onDemandModels: List<AiModelSpec> = listOf(
         MODNET_PORTRAIT,

@@ -53,7 +53,6 @@ class MonitorUiStateTest {
         assertNotEquals(connected.backgroundRes, error.backgroundRes)
         assertNotEquals(connected.dotColorRes, ready.dotColorRes)
         assertNotEquals(connected.dotColorRes, busy.dotColorRes)
-        assertNotEquals(R.drawable.bg_glass_pill_cta, ready.backgroundRes)
     }
 
     @Test

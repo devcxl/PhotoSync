@@ -2,10 +2,9 @@ package cn.devcxl.photosync.wrapper
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Log
+import timber.log.Timber
 
 object RawWrapper {
-    private const val TAG = "RawWrapper"
     init {
         // libraw.so is the independently replaceable LGPL-2.1 component; c++_shared and libomp are
         // its runtime dependencies. Load them explicitly in dependency order: some vendor system
@@ -55,15 +54,15 @@ object RawWrapper {
     fun decodeThumbnailBitmap(path: String, targetLongEdge: Int = 0): Bitmap? {
         val data = decodeThumbnail(path)
         if (data == null) {
-            Log.w(TAG, "decodeThumbnail returned null for $path")
+            Timber.w("decodeThumbnail returned null for %s", path)
             return null
         }
         if (data.size < 8) {
-            Log.w(TAG, "decodeThumbnail returned too-small data (${data.size} bytes) for $path")
+            Timber.w("decodeThumbnail returned too-small data (%d bytes) for %s", data.size, path)
             return null
         }
         val isJpeg = data[0].toInt() and 0xFF == 0xFF && data[1].toInt() and 0xFF == 0xD8
-        Log.d(TAG, "decodeThumbnail returned ${data.size}B, isJpeg=$isJpeg, path=$path")
+        Timber.d("decodeThumbnail returned %dB, isJpeg=%s, path=%s", data.size, isJpeg, path)
         if (isJpeg) {
             val options = BitmapFactory.Options()
             if (targetLongEdge > 0) {
@@ -75,7 +74,7 @@ object RawWrapper {
                 options.inJustDecodeBounds = false
             }
             val bmp = BitmapFactory.decodeByteArray(data, 0, data.size, options)
-            if (bmp == null) Log.w(TAG, "BitmapFactory failed to decode JPEG thumbnail for $path")
+            if (bmp == null) Timber.w("BitmapFactory failed to decode JPEG thumbnail for %s", path)
             return bmp
         }
         return rgbResultToBitmap(data, null)
