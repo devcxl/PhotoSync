@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
+import android.view.View.MeasureSpec
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -27,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -392,6 +394,284 @@ class EditorLandscapeShellTest {
     }
 
     @Test
+    fun shouldMatchFullAcceptanceMatrixAcrossNormalDegradedAndSingleWindow() {
+        controller.bind()
+        val matrix = listOf(
+            MatrixScene(
+                "640x320 compact", 640f, 320f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.NORMAL, EditorSizeTier.COMPACT,
+                48f, 244f, 280f, 244f, 348f, 592f, 276f
+            ),
+            MatrixScene(
+                "800x360 compact", 800f, 360f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.NORMAL, EditorSizeTier.COMPACT,
+                48f, 244f, 280f, 244f, 508f, 752f, 316f
+            ),
+            MatrixScene(
+                "915x412 compact", 915f, 412f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.NORMAL, EditorSizeTier.COMPACT,
+                48f, 244f, 280f, 244f, 623f, 867f, 368f
+            ),
+            MatrixScene(
+                "853x533 medium", 853f, 533f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.NORMAL, EditorSizeTier.MEDIUM,
+                52f, 272f, 320f, 272f, 529f, 801f, 489f
+            ),
+            MatrixScene(
+                "1024x640 expanded", 1024f, 640f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.NORMAL, EditorSizeTier.EXPANDED,
+                56f, 300f, 360f, 300f, 668f, 968f, 596f
+            ),
+            MatrixScene(
+                "1280x800 expanded", 1280f, 800f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.NORMAL, EditorSizeTier.EXPANDED,
+                56f, 300f, 360f, 300f, 924f, 1224f, 756f
+            ),
+            MatrixScene(
+                "600x300 degraded", 600f, 300f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.DEGRADED, EditorSizeTier.COMPACT,
+                48f, 244f, 240f, 244f, 308f, 552f, 256f
+            ),
+            MatrixScene(
+                "560x280 degraded threshold", 560f, 280f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.DEGRADED, EditorSizeTier.COMPACT,
+                48f, 244f, 240f, 244f, 268f, 512f, 236f
+            ),
+            MatrixScene(
+                "500x260 single window", 500f, 260f, EditorWorkspaceInsets.None,
+                EditorLayoutMode.SINGLE_WINDOW, EditorSizeTier.COMPACT,
+                48f, 0f, 0f, 500f, 0f, 452f, 216f
+            ),
+            MatrixScene(
+                "800x360 inset safe rect",
+                800f,
+                360f,
+                EditorWorkspaceInsets(left = 32f, top = 24f, bottom = 16f),
+                EditorLayoutMode.NORMAL,
+                EditorSizeTier.COMPACT,
+                48f,
+                244f,
+                280f,
+                244f,
+                476f,
+                720f,
+                276f
+            )
+        )
+
+        matrix.forEach { scene ->
+            controller.updateWindowMetrics(scene.windowWidthDp, scene.windowHeightDp, scene.insets)
+            controller.setDrawerExpanded(true)
+            shadowIdle()
+            val expanded = checkNotNull(controller.currentLayout)
+            assertEquals(scene.name, scene.mode, expanded.mode)
+            assertEquals(scene.name, scene.tier, expanded.tier)
+            assertEquals(scene.name, scene.safeWidth, expanded.safeWidth, TOLERANCE)
+            assertEquals(scene.name, scene.safeHeight, expanded.safeHeight, TOLERANCE)
+            val singleWindow = scene.mode == EditorLayoutMode.SINGLE_WINDOW
+            val expandedRail = if (singleWindow) 0f else scene.railWidthDp
+            assertEquals(scene.name, expandedRail, expanded.railWidth, TOLERANCE)
+            assertEquals(scene.name, scene.drawerBaseWidthDp, expanded.drawerBaseWidth, TOLERANCE)
+            assertEquals(scene.name, scene.minimumCanvasWidthDp, expanded.minimumCanvasWidth, TOLERANCE)
+            assertEquals(scene.name, scene.expandedDrawerWidthDp, expanded.drawerWidth, TOLERANCE)
+            assertEquals(scene.name, scene.expandedCanvasWidthDp, expanded.canvasWidth, TOLERANCE)
+            assertEquals(scene.name, scene.workspaceHeightDp, expanded.canvasHeight, TOLERANCE)
+
+            val left = scene.insets.left
+            val top = scene.insets.top
+            assertBounds(binding.editorTopBar, left, top, scene.safeWidth, 44f)
+            assertBounds(
+                binding.editorTopBarBackground,
+                0f,
+                0f,
+                scene.windowWidthDp,
+                top + 44f
+            )
+            assertEquals(44f, expanded.topBarHeight, TOLERANCE)
+            assertEquals(scene.workspaceHeightDp, expanded.workspaceHeight, TOLERANCE)
+            assertBounds(
+                binding.canvasContainer,
+                left,
+                top + 44f,
+                scene.expandedCanvasWidthDp,
+                scene.workspaceHeightDp
+            )
+            assertBounds(
+                binding.bottomPanel,
+                left + scene.expandedCanvasWidthDp,
+                top + 44f,
+                scene.expandedDrawerWidthDp,
+                scene.workspaceHeightDp
+            )
+            assertBounds(
+                binding.categoryRail,
+                left + scene.safeWidth - expandedRail,
+                top + 44f,
+                expandedRail,
+                scene.workspaceHeightDp
+            )
+            if (singleWindow) {
+                assertEquals(View.GONE, binding.canvasContainer.visibility)
+                assertEquals(View.GONE, binding.categoryRail.visibility)
+                assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
+            } else {
+                assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
+                assertEquals(View.VISIBLE, binding.categoryRail.visibility)
+                assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
+                assertRectanglesMeetWithoutOverlap(scene)
+            }
+            assertTopBarContracts()
+            assertRailReachable(expanded)
+
+            controller.setDrawerExpanded(false)
+            shadowIdle()
+            val collapsed = checkNotNull(controller.currentLayout)
+            val collapsedRail = scene.railWidthDp
+            assertEquals(scene.name, collapsedRail, collapsed.railWidth, TOLERANCE)
+            assertEquals(scene.name, 0f, collapsed.drawerWidth, TOLERANCE)
+            assertEquals(scene.name, scene.collapsedCanvasWidthDp, collapsed.canvasWidth, TOLERANCE)
+            assertEquals(scene.name, scene.workspaceHeightDp, collapsed.canvasHeight, TOLERANCE)
+            assertBounds(
+                binding.canvasContainer,
+                left,
+                top + 44f,
+                scene.collapsedCanvasWidthDp,
+                scene.workspaceHeightDp
+            )
+            assertBounds(
+                binding.categoryRail,
+                left + scene.safeWidth - collapsedRail,
+                top + 44f,
+                collapsedRail,
+                scene.workspaceHeightDp
+            )
+            assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
+            assertEquals(View.VISIBLE, binding.categoryRail.visibility)
+            assertEquals(View.GONE, binding.bottomPanel.visibility)
+            assertTopBarContracts()
+            assertRailReachable(collapsed)
+        }
+    }
+
+    @Test
+    @Config(fontScale = 1.3f)
+    fun shouldKeepTopBarRailAndLargeTextReachableAtRequiredLargeFontSizes() {
+        controller.bind()
+        listOf(
+            640f to 320f,
+            800f to 360f,
+            1024f to 640f
+        ).forEach { (widthDp, heightDp) ->
+            controller.updateWindowMetrics(widthDp, heightDp)
+            controller.setDrawerExpanded(true)
+            val layout = checkNotNull(controller.currentLayout)
+            assertEquals(44f, layout.topBarHeight, TOLERANCE)
+            assertEquals(heightDp - 44f, layout.canvasHeight, TOLERANCE)
+            assertBounds(binding.editorTopBar, 0f, 0f, widthDp, 44f)
+            assertTopBarContracts()
+            assertNoUnexpectedTextClipping(binding.editorTopBar)
+            assertRailReachable(layout)
+        }
+    }
+
+    private fun assertRailReachable(layout: EditorWorkspaceLayout) {
+        val rail = binding.categoryRail
+        if (!layout.railVisible || layout.railWidth <= 0f) {
+            assertEquals(View.GONE, rail.visibility)
+            return
+        }
+        assertEquals(View.VISIBLE, rail.visibility)
+        val railWidthPx = dpToPx(layout.railWidth)
+        val railHeightPx = dpToPx(layout.workspaceRect.height)
+        rail.measure(
+            MeasureSpec.makeMeasureSpec(railWidthPx, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(railHeightPx, MeasureSpec.EXACTLY)
+        )
+        rail.layout(0, 0, railWidthPx, railHeightPx)
+        shadowIdle()
+
+        val items = listOf(
+            binding.railPreset,
+            binding.railGeometry,
+            binding.railTone,
+            binding.railColor,
+            binding.railDetail,
+            binding.railPortrait,
+            binding.railAi
+        )
+        items.forEach { item ->
+            assertEquals(railWidthPx, item.width)
+            assertTrue(item.height >= dpToPx(36f))
+            assertEquals(View.VISIBLE, item.visibility)
+            assertNoUnexpectedTextClipping(item, allowedEllipsisIds = emptySet())
+        }
+        rail.scrollTo(0, 0)
+        shadowIdle()
+        assertEquals(0, rail.scrollY)
+        assertTrue(binding.railPreset.top >= 0)
+        rail.scrollTo(0, binding.categoryRailItems.height)
+        shadowIdle()
+        assertTrue(binding.railAi.bottom <= rail.scrollY + railHeightPx + 1)
+        rail.scrollTo(0, 0)
+        shadowIdle()
+    }
+
+    private fun assertTopBarContracts() {
+        assertEquals(44f, boundsOf(binding.editorTopBar).height, TOLERANCE)
+        assertEquals(
+            listOf(
+                R.id.btnDoneSlot,
+                R.id.baseLookToggleSlot,
+                R.id.editorStatusSlot,
+                R.id.btnUndoSlot,
+                R.id.btnRedoSlot,
+                R.id.btnExportSlot,
+                R.id.btnCompareSlot
+            ),
+            topBarChildIds()
+        )
+        listOf(
+            binding.btnDone to R.id.btnDoneSlot,
+            binding.btnUndo to R.id.btnUndoSlot,
+            binding.btnRedo to R.id.btnRedoSlot,
+            binding.btnExport to R.id.btnExportSlot,
+            binding.btnCompare to R.id.btnCompareSlot
+        ).forEach { (button, slotId) ->
+            assertDpSize(button, 36f, 36f)
+            val slot = binding.editorTopBar.findViewById<View>(slotId)
+            assertDpSize(slot, 44f, 44f)
+            assertNotNull("$slotId must expose a >=44dp touch target", slot.touchDelegate)
+        }
+        assertDpHeight(binding.baseLookToggleSlot, 44f)
+        assertDpHeight(binding.baseLookToggle, 44f)
+    }
+
+    private fun assertRectanglesMeetWithoutOverlap(scene: MatrixScene) {
+        val left = scene.insets.left
+        val top = scene.insets.top
+        val canvasRight = left + scene.expandedCanvasWidthDp
+        assertBounds(binding.canvasContainer, left, top + 44f, scene.expandedCanvasWidthDp, scene.workspaceHeightDp)
+        assertBounds(binding.bottomPanel, canvasRight, top + 44f, scene.expandedDrawerWidthDp, scene.workspaceHeightDp)
+        assertBounds(
+            binding.categoryRail,
+            canvasRight + scene.expandedDrawerWidthDp,
+            top + 44f,
+            scene.railWidthDp,
+            scene.workspaceHeightDp
+        )
+        assertTrue(
+            "${scene.name}: canvas, drawer and rail must not overlap",
+            scene.expandedCanvasWidthDp >= 0f &&
+                scene.expandedDrawerWidthDp >= 0f &&
+                scene.railWidthDp >= 0f
+        )
+    }
+
+    private fun shadowIdle() {
+        ShadowLooper.idleMainLooper()
+    }
+
+    @Test
     fun shouldDeclareSensorLandscapeRequiredConfigChangesAndAdjustResize() {
         val context = RuntimeEnvironment.getApplication()
         val info = context.packageManager.getActivityInfo(
@@ -405,6 +685,12 @@ class EditorLandscapeShellTest {
             ActivityInfo.CONFIG_KEYBOARD_HIDDEN or
             ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
         assertEquals(required, info.configChanges and required)
+        val allowed = required or ActivityInfo.CONFIG_MCC or ActivityInfo.CONFIG_MNC
+        assertEquals(
+            "Only required window/layout configChanges may be declared; got ${info.configChanges}",
+            0,
+            info.configChanges and allowed.inv()
+        )
         assertEquals(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
             info.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
@@ -414,20 +700,36 @@ class EditorLandscapeShellTest {
 
     @Test
     fun shouldKeepOnlyOneActivityEditorLayoutResourceAndItIsHardLandscape() {
-        val candidates = listOf(
-            File("src/main/res/layout/activity_editor.xml"),
-            File("editor/src/main/res/layout/activity_editor.xml")
-        )
-        val defaultLayout = candidates.firstOrNull { it.isFile }
-        assertNotNull("activity_editor.xml must exist under res/layout", defaultLayout)
+        val resDir = editorResDir()
+        val defaultLayout = File(resDir, "layout/activity_editor.xml")
+        assertTrue("activity_editor.xml must exist under res/layout: $defaultLayout", defaultLayout.isFile)
 
-        val landscapeCopies = listOf(
-            File("src/main/res/layout-land/activity_editor.xml"),
-            File("editor/src/main/res/layout-land/activity_editor.xml")
-        ).filter { it.isFile }
+        val duplicates = resDir.walkTopDown()
+            .filter { it.isFile && it.name.startsWith("activity_editor") && it != defaultLayout }
+            .toList()
+        assertTrue("Only one activity_editor layout/variant may exist; found $duplicates", duplicates.isEmpty())
+        val layoutVariantDirs = resDir.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("layout-") }
+            .orEmpty()
         assertTrue(
-            "layout-land duplicate must be removed; found $landscapeCopies",
-            landscapeCopies.isEmpty()
+            "Orientation/alternate layout resource directories must be removed; found $layoutVariantDirs",
+            layoutVariantDirs.isEmpty()
+        )
+
+        val uiDir = File(resDir.parentFile, "java/cn/devcxl/photosync/editor/ui")
+        val orientationBranches = uiDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { source ->
+                val text = source.readText()
+                text.contains("Configuration.ORIENTATION_") ||
+                    text.contains("layout-land") ||
+                    text.contains("layout-port")
+            }
+            .map { it.relativeTo(uiDir).path }
+            .toList()
+        assertTrue(
+            "No orientation layout branch may remain in editor UI sources: $orientationBranches",
+            orientationBranches.isEmpty()
         )
 
         val context = ContextThemeWrapper(
@@ -444,6 +746,15 @@ class EditorLandscapeShellTest {
         assertNotNull(portraitBinding.editorTopBar)
         assertNotNull(portraitBinding.categoryRail)
         assertNotNull(portraitBinding.canvasContainer)
+    }
+
+    private fun editorResDir(): File {
+        val candidates = listOf(
+            File("src/main/res"),
+            File("editor/src/main/res")
+        )
+        return candidates.firstOrNull { it.isDirectory }
+            ?: error("Cannot locate editor res from ${File(".").absolutePath}")
     }
 
     private fun topBarChildIds(): List<Int> {
@@ -489,6 +800,25 @@ class EditorLandscapeShellTest {
     }
 
     private fun dpToPx(dp: Float): Int = Math.round(dp * density)
+
+    private data class MatrixScene(
+        val name: String,
+        val windowWidthDp: Float,
+        val windowHeightDp: Float,
+        val insets: EditorWorkspaceInsets,
+        val mode: EditorLayoutMode,
+        val tier: EditorSizeTier,
+        val railWidthDp: Float,
+        val drawerBaseWidthDp: Float,
+        val minimumCanvasWidthDp: Float,
+        val expandedDrawerWidthDp: Float,
+        val expandedCanvasWidthDp: Float,
+        val collapsedCanvasWidthDp: Float,
+        val workspaceHeightDp: Float
+    ) {
+        val safeWidth: Float get() = windowWidthDp - insets.left - insets.right
+        val safeHeight: Float get() = windowHeightDp - insets.top - insets.bottom
+    }
 
     private data class NormalScene(
         val widthDp: Float,

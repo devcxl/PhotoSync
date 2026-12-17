@@ -324,6 +324,28 @@ class EditorAiInferenceBarTest {
     }
 
     @Test
+    @Config(fontScale = 1.3f)
+    fun shouldWrapAiLabelWithoutClippingAtCompactLargeFont() {
+        controller.selectCategory(EditorGroup.AI)
+        controller.setDrawerExpanded(true)
+        layoutAt(640f, 320f)
+
+        val label = "正在分析人像发丝（MODNet 高精度）…"
+        bar.show(label, initialProgress = 35)
+        relayoutDrawer()
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(View.VISIBLE, binding.aiInferenceBar.visibility)
+        assertEquals(label, binding.aiInferenceLabel.text.toString())
+        assertDrawerTextViewsAllowWrap(binding.bottomPanel)
+        assertNoUnexpectedTextClipping(binding.bottomPanel)
+        assertTextViewNotTruncated(binding.aiInferenceLabel)
+        assertTrue(binding.drawerHeader.bottom <= binding.drawerScroll.top + 1)
+        assertTrue(binding.drawerScroll.height > 0)
+        assertTrue(binding.aiInferenceLabel.height > 0)
+    }
+
+    @Test
     fun shouldSupportAiRailIndicatorInDegradedAndSingleWindowModes() {
         layoutAt(600f, 300f)
         assertEquals(EditorLayoutMode.DEGRADED, checkNotNull(controller.currentLayout).mode)

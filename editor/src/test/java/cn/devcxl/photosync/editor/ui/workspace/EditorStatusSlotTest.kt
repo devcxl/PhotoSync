@@ -22,6 +22,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -201,6 +202,21 @@ class EditorStatusSlotTest {
         second.action()
         assertEquals(EditorStatusSlotContent.NONE, statusSlot.content)
         assertEquals(View.GONE, binding.editorStatusSlotText.visibility)
+    }
+
+    @Test
+    fun shouldShowFeedbackOnlyInStatusSlotWithoutSystemToast() {
+        ShadowToast.reset()
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+
+        controller.showFeedback(R.string.editor_export_done)
+
+        assertEquals(
+            binding.root.context.getString(R.string.editor_export_done),
+            statusSlot.displayedText.toString()
+        )
+        assertEquals(0, ShadowToast.shownToastCount())
     }
 
     @Test

@@ -97,8 +97,6 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:maxLines="1"
                         android:text="@string/editor_ai_inference_running"
                         android:textColor="@color/editor_text_secondary"
                         android:textSize="11sp"
@@ -147,8 +145,6 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:maxLines="1"
                         android:text="@string/editor_tab_tone"
                         android:textColor="@color/editor_text_primary"
                         android:textSize="13sp"
@@ -450,7 +446,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_preset"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
@@ -489,7 +484,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_geometry"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
@@ -528,7 +522,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_tone"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
@@ -567,7 +560,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_color"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
@@ -606,7 +598,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_detail"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
@@ -645,7 +636,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_portrait"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />
@@ -684,7 +674,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:gravity="center"
-                    android:maxLines="2"
                     android:text="@string/editor_tab_ai"
                     android:textColor="@color/editor_text_muted"
                     android:textSize="9sp" />

@@ -40,6 +40,7 @@ import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.InpaintTileEta
 import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
 import cn.devcxl.photosync.editor.domain.RawDenoiseOps
@@ -59,6 +60,7 @@ import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
+import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
 
 /**
  * Seam under test: [EditorWorkspaceController] plus the real drawer-bound [EditorPanelController]
@@ -417,26 +419,96 @@ class EditorDrawerNavigationTest {
     }
 
     @Test
+    fun shouldShowAllCategoryToolsWithoutClippingAcrossFullSizeMatrix() {
+        val scenarios = listOf(
+            MatrixScene("640x320 compact", 640f, 320f),
+            MatrixScene("800x360 compact", 800f, 360f),
+            MatrixScene("915x412 compact", 915f, 412f),
+            MatrixScene("853x533 medium", 853f, 533f),
+            MatrixScene("1024x640 expanded", 1024f, 640f),
+            MatrixScene("1280x800 expanded", 1280f, 800f),
+            MatrixScene("600x300 degraded", 600f, 300f),
+            MatrixScene("560x280 degraded threshold", 560f, 280f),
+            MatrixScene("500x260 single-window drawer", 500f, 260f),
+            MatrixScene(
+                "800x360 inset safe rect",
+                800f,
+                360f,
+                EditorWorkspaceInsets(left = 32f, top = 24f, bottom = 16f)
+            )
+        )
+        scenarios.forEach { scene ->
+            assertAllToolsLayoutWithoutClipping(scene.widthDp, scene.heightDp, scene.insets)
+        }
+    }
+
+    @Test
     @Config(fontScale = 1.3f)
     fun shouldShowAllSevenCategoryToolsWithoutClippingAt640x320WithLargeFont() {
         assertAllToolsLayoutWithoutClipping(640f, 320f)
     }
 
-    private fun assertAllToolsLayoutWithoutClipping(widthDp: Float, heightDp: Float) {
+    @Test
+    @Config(fontScale = 1.3f)
+    fun shouldShowAllCategoryToolsWithoutClippingAtRequiredLargeFontSizes() {
+        listOf(
+            MatrixScene("640x320", 640f, 320f),
+            MatrixScene("800x360", 800f, 360f),
+            MatrixScene("1024x640", 1024f, 640f)
+        ).forEach { scene ->
+            assertAllToolsLayoutWithoutClipping(scene.widthDp, scene.heightDp)
+        }
+    }
+
+    @Test
+    @Config(fontScale = 1.3f)
+    fun shouldWrapDrawerHintsAndWorkloadWithoutClippingAtCompactLargeFont() {
         panelHost.cloudAvailable = true
         controller.setDrawerExpanded(true)
-        layout(widthDp, heightDp)
+        controller.selectCategory(EditorGroup.AI)
+        controller.selectTool(EditorTool.AI_ERASE)
+        layout(640f, 320f)
+        ShadowLooper.idleMainLooper()
+
+        binding.inpaintPanelView.setEmptyHintVisible(true)
+        layout(640f, 320f)
+        ShadowLooper.idleMainLooper()
+        val emptyHint = binding.inpaintPanelView.findViewById<TextView>(R.id.inpaintEmptyHint)
+        assertEquals(View.VISIBLE, emptyHint.visibility)
+        assertNoUnexpectedTextClipping(binding.bottomPanel)
+        assertTextViewNotTruncated(emptyHint)
+
+        binding.inpaintPanelView.setWorkload(
+            InpaintTileEta.of(12, DeviceMemoryTier.STANDARD, null)
+        )
+        layout(640f, 320f)
+        ShadowLooper.idleMainLooper()
+        val workloadHint = binding.inpaintPanelView.findViewById<TextView>(R.id.inpaintWorkloadHint)
+        assertEquals(View.VISIBLE, workloadHint.visibility)
+        assertNoUnexpectedTextClipping(binding.bottomPanel)
+        assertTextViewNotTruncated(workloadHint)
+    }
+
+    private fun assertAllToolsLayoutWithoutClipping(
+        widthDp: Float,
+        heightDp: Float,
+        insets: EditorWorkspaceInsets = EditorWorkspaceInsets.None
+    ) {
+        panelHost.cloudAvailable = true
+        assertDrawerTextViewsAllowWrap(binding.bottomPanel)
+        controller.setDrawerExpanded(true)
+        layout(widthDp, heightDp, insets)
         val context = binding.root.context
         EditorGroup.entries.forEach { group ->
             controller.selectCategory(group)
-            layout(widthDp, heightDp)
+            layout(widthDp, heightDp, insets)
             val tools = EditorToolCatalog.toolsFor(group)
             assertTrue("$group must expose tools", tools.isNotEmpty())
             tools.forEach { spec ->
                 controller.selectTool(spec.tool)
-                layout(widthDp, heightDp)
+                layout(widthDp, heightDp, insets)
                 ShadowLooper.idleMainLooper()
-                layout(widthDp, heightDp)
+                layout(widthDp, heightDp, insets)
 
                 assertEquals(spec.tool, controller.selectedTool)
                 assertEquals(group, controller.selectedGroup)
@@ -447,12 +519,34 @@ class EditorDrawerNavigationTest {
                 assertExpectedControlsVisible(group, spec.tool)
                 assertNoHorizontalOrVerticalOverflow(binding.bottomPanel)
                 assertVerticalLinearChildrenDoNotOverlap(binding.bottomPanel)
+                assertNoUnexpectedTextClipping(binding.bottomPanel)
+                assertHorizontalChipsReachableAndSelectedVisible()
                 assertScrollTopAndBottomReachable()
                 assertTrue(binding.drawerContent.paddingBottom >= (12f * density).toInt())
                 assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
             }
         }
     }
+
+    private fun assertHorizontalChipsReachableAndSelectedVisible() {
+        assertChipRowSelectedAndReachable(
+            binding.subToolChipScroll,
+            binding.subToolChipContainer
+        )
+        if (binding.aspectChipScroll.visibility == View.VISIBLE) {
+            assertChipRowSelectedAndReachable(
+                binding.aspectChipScroll,
+                binding.aspectChipContainer
+            )
+        }
+    }
+
+    private data class MatrixScene(
+        val name: String,
+        val widthDp: Float,
+        val heightDp: Float,
+        val insets: EditorWorkspaceInsets = EditorWorkspaceInsets.None
+    )
 
     @Test
     fun shouldRememberScrollAndSubSelectionsPerCategoryAndTool() {
@@ -936,6 +1030,10 @@ class EditorDrawerNavigationTest {
 
     private fun assertScrollTopAndBottomReachable() {
         val scroll = binding.drawerScroll
+        val header = binding.drawerHeader
+        val headerTop = header.top
+        val headerBottom = header.bottom
+        assertTrue("fixed header must stay outside scroll", header.bottom <= scroll.top + 1)
         scroll.scrollTo(0, 0)
         ShadowLooper.idleMainLooper()
         assertEquals(0, scroll.scrollY)
@@ -950,7 +1048,16 @@ class EditorDrawerNavigationTest {
                 "last control ${lastVisible.id} must be fully visible at the bottom",
                 screenBottom <= scroll.height + 1
             )
+            val bottomGap = scroll.height - screenBottom
+            assertTrue(
+                "drawer bottom gap $bottomGap must stay >= 12dp",
+                bottomGap >= (12f * density).toInt() - 1
+            )
         }
+        assertEquals("fixed header top moved while scrolling", headerTop, header.top)
+        assertEquals("fixed header bottom moved while scrolling", headerBottom, header.bottom)
+        scroll.scrollTo(0, 0)
+        ShadowLooper.idleMainLooper()
     }
 
     private fun assertScrollableEnoughFor(tool: EditorTool) {
@@ -971,6 +1078,7 @@ class EditorDrawerNavigationTest {
     private fun assertSelectedChip(chip: TextView) {
         val drawable = chip.background as? ColorDrawable
         assertNotNull("chip '${chip.text}' must have a colour background", drawable)
+        assertTrue("chip '${chip.text}' must be marked selected", chip.isSelected)
         assertEquals(
             "chip '${chip.text}' should use the selected accent background",
             ContextCompat.getColor(binding.root.context, R.color.editor_accent_blue),
@@ -1098,8 +1206,12 @@ class EditorDrawerNavigationTest {
         undo.onParameterRelease()
     }
 
-    private fun layout(windowWidthDp: Float, windowHeightDp: Float) {
-        controller.updateWindowMetrics(windowWidthDp, windowHeightDp)
+    private fun layout(
+        windowWidthDp: Float,
+        windowHeightDp: Float,
+        insets: EditorWorkspaceInsets = EditorWorkspaceInsets.None
+    ) {
+        controller.updateWindowMetrics(windowWidthDp, windowHeightDp, insets)
         // Run posted work before the manual layout pass to mirror a post arriving before the next
         // Choreographer frame; layout listeners must still apply pending work afterwards.
         ShadowLooper.idleMainLooper()
