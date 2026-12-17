@@ -38,8 +38,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.domain.AiAssetRef
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetRef
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode

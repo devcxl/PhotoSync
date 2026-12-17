@@ -118,10 +118,6 @@ internal class CloudPanelView @JvmOverloads constructor(
         bindActions()
     }
 
-    override fun setCloudPanelVisible(visible: Boolean) {
-        visibility = if (visible) View.VISIBLE else View.GONE
-    }
-
     override fun bindListener(listener: CloudPanelListener) {
         this.listener = listener
     }

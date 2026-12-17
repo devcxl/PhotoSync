@@ -3,7 +3,7 @@ package cn.devcxl.photosync.editor.ui.panels
 import android.view.View
 
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.ui.widgets.SkyPanelView
 

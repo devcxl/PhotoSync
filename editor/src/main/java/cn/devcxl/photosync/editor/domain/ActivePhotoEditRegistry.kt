@@ -3,7 +3,7 @@ package cn.devcxl.photosync.editor.domain
 /**
  * Process-wide registry of photos that currently have a live editor session or a running bake.
  *
- * The offline [AiAssetStore.collectOrphanAssets] sweep must never delete payloads that a live
+ * The offline [cn.devcxl.photosync.editor.storage.AiAssetStore.collectOrphanAssets] sweep must never delete payloads that a live
  * editor or export is still streaming, even when the persisted edit row does not mention them yet.
  * The registry answers exactly that question with a snapshot the sweep reads once at its start.
  *

@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 import android.graphics.Bitmap
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.InpaintPatchRef
 import cn.devcxl.photosync.wrapper.LinearRawBuffer

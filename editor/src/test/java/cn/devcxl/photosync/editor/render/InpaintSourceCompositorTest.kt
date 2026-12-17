@@ -11,8 +11,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.ExposureShaderMath
 import cn.devcxl.photosync.editor.domain.HalfFloatBits
 import cn.devcxl.photosync.editor.domain.InpaintBBox

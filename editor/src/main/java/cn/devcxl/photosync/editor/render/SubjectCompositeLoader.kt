@@ -5,7 +5,7 @@ import java.io.File
 import android.graphics.Bitmap
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.LinearRawPreviewRenderer
 import cn.devcxl.photosync.editor.vision.SubjectImage

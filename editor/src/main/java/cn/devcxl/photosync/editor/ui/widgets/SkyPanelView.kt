@@ -9,7 +9,7 @@ import android.widget.TextView
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.domain.ProceduralSkyPreset
 import cn.devcxl.photosync.editor.domain.SkyAssetType
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 import cn.devcxl.photosync.editor.ui.workspace.EditorModalFocusAnchors

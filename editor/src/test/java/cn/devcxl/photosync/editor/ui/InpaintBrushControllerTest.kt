@@ -480,7 +480,6 @@ class InpaintBrushControllerTest {
         var failures = 0
         var lastFailure: Throwable? = null
         var noStrokes = 0
-        var cleared = 0
         @Volatile
         var runCurrent = true
         val withCurrentCompleted = LinkedBlockingQueue<Unit>()
@@ -522,10 +521,6 @@ class InpaintBrushControllerTest {
 
         override fun onInpaintNoStrokes() {
             noStrokes++
-        }
-
-        override fun onInpaintStrokesCleared() {
-            cleared++
         }
     }
 

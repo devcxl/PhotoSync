@@ -12,7 +12,7 @@ import org.junit.Test
 
 import kotlinx.coroutines.runBlocking
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 
 /**
  * Seam under test: [ModnetSubjectSegmenter] — the MODNet NCHW preprocessing contract, the

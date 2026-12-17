@@ -64,9 +64,6 @@ internal class PresetPanelBinder(
          * @return False when the photo is already untouched.
          */
         fun onPresetCleared(): Boolean
-
-        /** The active `LiveTetherPreset` changed. */
-        fun onLiveTetherPresetChanged(presetId: String?)
     }
 
     private val store: EditStore?
@@ -239,7 +236,6 @@ internal class PresetPanelBinder(
         val isLive = currentStore.getLiveTetherPresetId() == preset.id
         val next = if (isLive) null else preset.id
         currentStore.setLiveTetherPresetId(next)
-        host.onLiveTetherPresetChanged(next)
         val messageRes = if (next == null) {
             R.string.editor_preset_live_off
         } else {

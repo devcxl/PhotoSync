@@ -29,7 +29,7 @@ import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
-import cn.devcxl.photosync.editor.domain.LiquifyMeshStore
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.LiquifySession
 import cn.devcxl.photosync.editor.render.CanvasLetterbox
 import cn.devcxl.photosync.editor.render.CanvasRect
@@ -293,7 +293,6 @@ class CanvasResizeGestureCancelTest {
         assertEquals(1000, overlay.sourceWidth)
         assertEquals(1000, overlay.sourceHeight)
         assertEquals(0, host.inferenceStarted)
-        assertEquals(0, host.strokesCleared)
         assertFalse(overlay.dispatchTouchEvent(event(MotionEvent.ACTION_MOVE, localX + 80f, localY)))
         assertFalse(overlay.dispatchTouchEvent(event(MotionEvent.ACTION_UP, localX + 80f, localY)))
         assertEquals(1, overlay.strokeLayer.strokeCount)
@@ -494,7 +493,6 @@ class CanvasResizeGestureCancelTest {
     private class FakeInpaintHost : InpaintBrushController.Host {
         var inferenceStarted = 0
         var inferenceFinished = 0
-        var strokesCleared = 0
 
         override fun onInpaintCanvasTransformChanged(transform: CanvasTransform) = Unit
         override fun onInpaintInferenceStarted(): Long {
@@ -511,9 +509,6 @@ class CanvasResizeGestureCancelTest {
         override fun <T> withCurrentInferenceRun(runId: Long, block: () -> T): T? = block()
         override fun onInpaintFailed(runId: Long?, cause: Throwable) = Unit
         override fun onInpaintNoStrokes() = Unit
-        override fun onInpaintStrokesCleared() {
-            strokesCleared++
-        }
     }
 
     private companion object {

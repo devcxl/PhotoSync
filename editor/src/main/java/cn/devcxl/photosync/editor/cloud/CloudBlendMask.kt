@@ -87,7 +87,7 @@ internal object CloudBlendMask {
 
     /**
      * Encodes [coverage] as the 8-bit grayscale PNG persisted under
-     * [cn.devcxl.photosync.editor.domain.AiAssetKind.CLOUD_MASK].
+     * [cn.devcxl.photosync.editor.storage.AiAssetKind.CLOUD_MASK].
      *
      * @return The PNG bytes, or `null` when the coverage cannot be encoded.
      */

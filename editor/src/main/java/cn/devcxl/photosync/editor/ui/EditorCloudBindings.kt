@@ -26,20 +26,15 @@ import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequester
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
- * Routes the cloud panel's visibility through [EditorPanelController].
+ * Binds the cloud controller to the concrete [CloudPanelView] of the editor layout.
  *
- * The panel view itself can only show or hide itself; the controller also has to know whether the
- * `AI -> 云端` tool is the active sub-tool and whether the P4 switch is on. Keeping that decision in
- * one place is what makes "switch off ⇒ no cloud entry anywhere" hold.
+ * Visibility is not routed through this adapter: [EditorPanelController] derives it from the
+ * active `AI -> 云端` sub-tool and the P4 switch, which is what makes
+ * "switch off ⇒ no cloud entry anywhere" hold.
  */
 internal class CloudPanelAdapter(
-    private val view: CloudPanelView,
-    private val panelProvider: () -> EditorPanelController
+    private val view: CloudPanelView
 ) : CloudPanelPort {
-
-    override fun setCloudPanelVisible(visible: Boolean) {
-        panelProvider().setCloudPanelVisible(visible)
-    }
 
     override fun renderCloudPanel(state: CloudPanelState) {
         view.renderCloudPanel(state)
@@ -68,7 +63,8 @@ internal class EditorCloudHostBridge(
     private val feedback: EditorFeedback = NoOpEditorFeedback,
     private val modalRequester: EditorModalRequester? = null,
     private val modalTrigger: () -> View? = { null },
-    private val geometryTrigger: () -> View? = { null }
+    private val geometryTrigger: () -> View? = { null },
+    private val onGeometryChangeDiscarded: () -> Unit = {}
 ) : EditorCloudHost {
 
     override fun currentPostPassABitmap(): Bitmap? = postPassAProvider()
@@ -153,7 +149,10 @@ internal class EditorCloudHostBridge(
 
     override fun onGraphCommitted(graph: EditGraph) = onGraphChanged(graph)
 
-    override fun onGeometryChangeDiscarded(graph: EditGraph) = onGraphChanged(graph)
+    override fun onGeometryChangeDiscarded(graph: EditGraph) {
+        onGeometryChangeDiscarded()
+        onGraphChanged(graph)
+    }
 
     override fun onCloudLayerPreviewChanged(layer: CloudEditLayerRef?) = onCloudLayerPreview(layer)
 }
@@ -181,7 +180,8 @@ internal object EditorCloudBindings {
         onGraphCommitted: (EditGraph) -> Unit,
         onCloudLayerPreview: (CloudEditLayerRef?) -> Unit,
         feedback: EditorFeedback = NoOpEditorFeedback,
-        modalRequester: EditorModalRequester? = null
+        modalRequester: EditorModalRequester? = null,
+        onGeometryChangeDiscarded: () -> Unit = {}
     ): EditorCloudController {
         val providers = ConfigStoreCloudProviderSource(CloudProviderConfigStore(context))
         val consent = CloudConsentStore(context)
@@ -206,9 +206,10 @@ internal object EditorCloudBindings {
                 geometryTrigger = {
                     EditorModalFocusAnchors.firstUsable(panelProvider().geometryModalAnchor())
                         ?: EditorModalFocusAnchors.preferred(binding)
-                }
+                },
+                onGeometryChangeDiscarded = onGeometryChangeDiscarded
             ),
-            panel = CloudPanelAdapter(binding.cloudPanelView, panelProvider),
+            panel = CloudPanelAdapter(binding.cloudPanelView),
             undoController = undoController,
             providers = providers,
             executor = CloudEditService(context, photoId, providers),

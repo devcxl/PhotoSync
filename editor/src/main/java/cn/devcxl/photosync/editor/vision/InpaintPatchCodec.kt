@@ -41,7 +41,7 @@ class InpaintDecodedPatch(
 }
 
 /**
- * Decodes the patch/mask PNG pair stored by [cn.devcxl.photosync.editor.domain.AiAssetStore].
+ * Decodes the patch/mask PNG pair stored by [cn.devcxl.photosync.editor.storage.AiAssetStore].
  *
  * A decoder returns `null` for a corrupt payload instead of throwing, so the Pre-Pass A compositor
  * can skip one damaged patch and keep the rest of the edit renderable.

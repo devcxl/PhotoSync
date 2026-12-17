@@ -14,7 +14,7 @@ import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
@@ -278,8 +278,6 @@ internal class EditorPanelController(
                 if (cleared) refresh()
                 return cleared
             }
-
-            override fun onLiveTetherPresetChanged(presetId: String?) = Unit
         },
         modalRequester = modalRequester,
         isEditLocked = { editLock.isLocked },
@@ -297,8 +295,11 @@ internal class EditorPanelController(
             selectTool(spec.tool, applyInstantAction = false)
         }
     )
+    private data class PendingCropReset(val before: CropRect, val target: CropRect)
+
     private var dialTool: EditorTool? = null
-    private var cloudPanelVisible = false
+    private var released = false
+    private var pendingCropReset: PendingCropReset? = null
     private var lastGeometryTrigger: View? = null
 
     /** Session store of per-(category, tool) panel sub-selections. */
@@ -331,24 +332,36 @@ internal class EditorPanelController(
 
     init {
         setupDial()
-        liquifyPanel.setVisible(false)
-        colorPanels.showFor(null)
-        detailPanels.showFor(null)
-        effectsPanels.showFor(null)
-        portraitPanels.showFor(null)
-        subjectPanels.setVisible(false)
-        skyPanels.setVisible(false)
-        rawDenoisePanels.setVisible(false)
-        binding.inpaintPanelView.visibility = View.GONE
-        cloudPanelVisible = false
+        showTierOneControl(null)
         applyCloudPanelVisibility()
-        presetPanels.setVisible(false)
         aspectRow.setVisible(false)
+    }
+
+    /** Stops late refreshes and releases the RAW denoise panel lifecycle. Idempotent. */
+    fun release() {
+        if (released) return
+        released = true
+        pendingCropReset = null
+        rawDenoisePanels.release()
+        onControlsRefreshed = null
+    }
+
+    /**
+     * Drops a deferred crop reset target that will never commit.
+     *
+     * Called when the cloud geometry conflict is cancelled or rejected so a later graph reaching
+     * the abandoned target (for example through undo or redo) cannot clear the aspect lock by
+     * mistake.
+     */
+    fun discardPendingCropReset() {
+        pendingCropReset = null
     }
 
     /** Re-reads the graph and refreshes every chip state, panel and read-out. */
     fun refresh() {
+        if (released) return
         val graph = undoController.currentGraph
+        reconcilePendingCropReset(graph)
         chipRow.refresh(graph, currentTool)
         dialTool?.let { tool ->
             EditorToolCatalog.specFor(tool)?.let { binding.dialSeekBar.setValue(it.readValue(graph)) }
@@ -583,6 +596,7 @@ internal class EditorPanelController(
     /** Releases or installs the crop aspect lock and re-fits the crop rectangle. */
     fun applyAspectPreset(preset: CropAspectPreset, anchor: View? = null) {
         if (editLock.isLocked) return
+        pendingCropReset = null
         if (anchor != null) lastGeometryTrigger = anchor
         val frameAspect = host.previewAspect().takeIf { it.isFinite() && it > 0.0f } ?: 1.0f
         val aspect = preset.aspectOf(frameAspect)
@@ -610,18 +624,6 @@ internal class EditorPanelController(
         }
 
     /**
-     * Shows or hides the tier-1 cloud panel.
-     *
-     * Called by [cn.devcxl.photosync.editor.ui.EditorCloudController] on every refresh, where `false`
-     * means the P4 switch is off; the panel only becomes visible when the cloud tool is also the
-     * active sub-tool.
-     */
-    fun setCloudPanelVisible(visible: Boolean) {
-        cloudPanelVisible = visible
-        applyCloudPanelVisibility()
-    }
-
-    /**
      * Re-reads the P4 switch, for example after the user returns from the settings screen.
      *
      * When cloud was switched off while its tool was active, the AI group falls back to the first
@@ -633,14 +635,11 @@ internal class EditorPanelController(
         } else if (currentGroup == EditorGroup.AI) {
             chipRow.build(availableTools(EditorGroup.AI))
         }
-        cloudPanelVisible = currentTool == EditorTool.AI_CLOUD && host.isCloudToolAvailable()
         refresh()
     }
 
     private fun applyCloudPanelVisibility() {
-        val visible = cloudPanelVisible &&
-            currentTool == EditorTool.AI_CLOUD &&
-            host.isCloudToolAvailable()
+        val visible = currentTool == EditorTool.AI_CLOUD && host.isCloudToolAvailable()
         binding.cloudPanelView.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
@@ -667,19 +666,8 @@ internal class EditorPanelController(
         dialTool = null
         chipRow.build(emptyList())
         binding.dialSeekBar.visibility = View.GONE
-        liquifyPanel.setVisible(false)
-        colorPanels.showFor(null)
-        detailPanels.showFor(null)
-        effectsPanels.showFor(null)
-        portraitPanels.showFor(null)
-        subjectPanels.setVisible(false)
-        skyPanels.setVisible(false)
-        rawDenoisePanels.setVisible(false)
-        binding.inpaintPanelView.visibility = View.GONE
-        cloudPanelVisible = false
+        showTierOneControl(null)
         applyCloudPanelVisibility()
-        presetPanels.setVisible(false)
-        rotateFlipPanel.setVisible(false)
         aspectRow.setVisible(false)
         binding.activeToolLabel.setText(groupLabelRes(group))
         binding.activeValueText.setText(R.string.editor_tool_coming_soon)
@@ -720,24 +708,47 @@ internal class EditorPanelController(
             host.onResetAllRequested()
             return
         }
+        if (spec.tool == EditorTool.CROP) {
+            val beforeCrop = undoController.currentGraph.geometry.crop
+            val targetCrop = spec.reset(undoController.currentGraph).geometry.crop
+            pendingCropReset = if (targetCrop != beforeCrop) {
+                PendingCropReset(beforeCrop, targetCrop)
+            } else {
+                null
+            }
+            commit(spec.parameterKey) { spec.reset(it) }
+            if (undoController.currentGraph.geometry.crop == targetCrop) {
+                lockedAspect = null
+                pendingCropReset = null
+            }
+            return
+        }
         commit(spec.parameterKey) { spec.reset(it) }
     }
 
+    /**
+     * Resolves a crop reset that was deferred by the cloud geometry guard.
+     *
+     * A target crop means the deferred commit finally landed; a different crop means another edit
+     * superseded it; the original crop keeps the pending state alive while the conflict sheet may
+     * still be open or was just cancelled.
+     */
+    private fun reconcilePendingCropReset(graph: EditGraph) {
+        val pending = pendingCropReset ?: return
+        val crop = graph.geometry.crop
+        when {
+            crop == pending.target -> {
+                lockedAspect = null
+                pendingCropReset = null
+            }
+            crop == pending.before -> Unit
+            else -> pendingCropReset = null
+        }
+    }
+
     private fun configureTierOneControl(spec: EditorToolSpec) {
-        cloudPanelVisible = spec.controlStyle == EditorControlStyle.CLOUD
+        showTierOneControl(spec.controlStyle)
         applyCloudPanelVisibility()
-        liquifyPanel.setVisible(spec.controlStyle == EditorControlStyle.LIQUIFY)
-        colorPanels.showFor(spec.controlStyle)
-        detailPanels.showFor(spec.controlStyle)
-        effectsPanels.showFor(spec.controlStyle)
-        portraitPanels.showFor(spec.controlStyle)
-        subjectPanels.setVisible(spec.controlStyle == EditorControlStyle.SUBJECT)
-        skyPanels.setVisible(spec.controlStyle == EditorControlStyle.SKY)
-        rawDenoisePanels.setVisible(spec.controlStyle == EditorControlStyle.RAW_DENOISE)
-        binding.inpaintPanelView.visibility =
-            if (spec.controlStyle == EditorControlStyle.INPAINT) View.VISIBLE else View.GONE
-        presetPanels.setVisible(spec.controlStyle == EditorControlStyle.PRESET)
-        rotateFlipPanel.setVisible(spec.controlStyle == EditorControlStyle.ROTATE_FLIP)
         val dial = spec.dial
         dialTool = if (dial == null) null else spec.tool
         if (dial == null) {
@@ -750,6 +761,22 @@ internal class EditorPanelController(
         binding.dialSeekBar.stepSize = dial.step
         binding.dialSeekBar.zeroSnapThreshold = dial.zeroSnapThreshold
         binding.dialSeekBar.setValue(spec.readValue(undoController.currentGraph))
+    }
+
+    /** Shows or hides every tier-1 control panel for [style]; `null` hides all of them. */
+    private fun showTierOneControl(style: EditorControlStyle?) {
+        liquifyPanel.setVisible(style == EditorControlStyle.LIQUIFY)
+        colorPanels.showFor(style)
+        detailPanels.showFor(style)
+        effectsPanels.showFor(style)
+        portraitPanels.showFor(style)
+        subjectPanels.setVisible(style == EditorControlStyle.SUBJECT)
+        skyPanels.setVisible(style == EditorControlStyle.SKY)
+        rawDenoisePanels.setVisible(style == EditorControlStyle.RAW_DENOISE)
+        binding.inpaintPanelView.visibility =
+            if (style == EditorControlStyle.INPAINT) View.VISIBLE else View.GONE
+        presetPanels.setVisible(style == EditorControlStyle.PRESET)
+        rotateFlipPanel.setVisible(style == EditorControlStyle.ROTATE_FLIP)
     }
 
     private fun commit(parameterKey: EditParameterKey, transform: (EditGraph) -> EditGraph) {

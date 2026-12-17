@@ -36,9 +36,9 @@ import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
-import cn.devcxl.photosync.editor.domain.LiquifyMeshStore
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.LiquifySession
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
@@ -510,6 +510,7 @@ class EditorActivity : AppCompatActivity(),
         if (::renderCoordinator.isInitialized) renderCoordinator.release()
         if (::rawDenoiseCoordinator.isInitialized) rawDenoiseCoordinator.release()
         if (::aiTools.isInitialized) aiTools.release()
+        if (::panel.isInitialized) panel.release()
         if (::canvas.isInitialized) {
             canvas.detachOverlays()
             binding.cropOverlayView.cancelActiveGesture()

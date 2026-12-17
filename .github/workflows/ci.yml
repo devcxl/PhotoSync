@@ -87,7 +87,10 @@ jobs:
                 uses: actions/upload-artifact@v7
                 with:
                     name: test-results
-                    path: app/build/reports/tests/
+                    path: |
+                        app/build/reports/tests/
+                        editor/build/reports/tests/
+                        libraw/build/reports/tests/
                     if-no-files-found: ignore
 
             -   name: Upload lint report
@@ -95,5 +98,6 @@ jobs:
                 uses: actions/upload-artifact@v7
                 with:
                     name: lint-results
-                    path: app/build/reports/lint-results-debug.*
+                    path: |
+                        */build/reports/lint-results-debug.*
                     if-no-files-found: ignore

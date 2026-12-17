@@ -23,7 +23,6 @@ import timber.log.Timber
 import cn.devcxl.photosync.activity.MainLooperTransferStatusScheduler
 import cn.devcxl.photosync.activity.TransferStatusController
 import cn.devcxl.photosync.activity.TransferStatusUiState
-import cn.devcxl.photosync.activity.clearPhotoEditCacheDir
 import cn.devcxl.photosync.data.AppDatabase
 import cn.devcxl.photosync.data.RoomEditStore
 import cn.devcxl.photosync.data.ImportSuccessMarker
@@ -33,10 +32,11 @@ import cn.devcxl.photosync.data.sync.ptpHandle
 import cn.devcxl.photosync.data.TetheredIngestResult
 import cn.devcxl.photosync.data.TetheredPhotoIngestor
 import cn.devcxl.photosync.data.settings.AppSettings
+import cn.devcxl.photosync.gallery.clearPhotoEditCacheDir
 import cn.devcxl.photosync.editor.R as EditorR
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.domain.ActivePhotoEditRegistry
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.BuiltinPresets
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec

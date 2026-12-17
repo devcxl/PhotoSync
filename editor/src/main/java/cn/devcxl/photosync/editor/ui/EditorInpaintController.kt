@@ -19,7 +19,7 @@ import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
@@ -437,8 +437,6 @@ internal class EditorInpaintController(
     override fun onInpaintNoStrokes() {
         showFeedback(R.string.editor_inpaint_no_strokes)
     }
-
-    override fun onInpaintStrokesCleared() = Unit
 
     private suspend fun runInpaint(
         runId: Long,

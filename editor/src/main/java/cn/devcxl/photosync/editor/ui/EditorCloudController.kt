@@ -33,7 +33,7 @@ import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
  * Owns the `AI -> 云端` workflow from the panel tap to the committed `EditGraph`.
  *
  * ## Flow
- * 1. [refresh] hides the whole panel while the P4 switch is off.
+ * 1. [refresh] skips rendering and cancels running work while the P4 switch is off.
  * 2. The first send asks for the one-time privacy/cost disclosure; only the explicit accept retries
  *    the same generation.
  * 3. The Post-Pass A frame plus the selected mask source become one [CloudEditCommand]; the
@@ -92,10 +92,8 @@ internal class EditorCloudController(
         if (released) return
         if (!enabled) {
             cancel()
-            panel.setCloudPanelVisible(false)
             return
         }
-        panel.setCloudPanelVisible(true)
         panel.renderCloudPanel(currentState())
     }
 

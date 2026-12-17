@@ -3,7 +3,7 @@ package cn.devcxl.photosync.editor.render
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.LinearCloudLayer
 

@@ -8,8 +8,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
-import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAssetStore
 
 /**
  * Re-encodes a user-selected SAF sky image into the content-addressed custom store.

@@ -21,8 +21,8 @@ import org.robolectric.annotation.GraphicsMode
 
 import cn.devcxl.photosync.editor.cloud.CloudBlendMask
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.GeometryOps

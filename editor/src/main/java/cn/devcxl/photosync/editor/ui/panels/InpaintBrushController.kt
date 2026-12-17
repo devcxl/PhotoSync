@@ -92,9 +92,6 @@ internal class InpaintBrushController(
 
         /** Confirm was tapped with no committed stroke. */
         fun onInpaintNoStrokes()
-
-        /** The user cleared the strokes. */
-        fun onInpaintStrokesCleared()
     }
 
     /**
@@ -233,7 +230,6 @@ internal class InpaintBrushController(
         lastVisibleStrokes = emptyList()
         clearPaintedBounds()
         refreshWorkload()
-        host.onInpaintStrokesCleared()
     }
 
     /** Handles a two-finger gesture that preempted a single-finger stroke. */

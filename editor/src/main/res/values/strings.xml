@@ -34,8 +34,6 @@
     <string name="editor_tool_crop_modified">裁切 •</string>
     <string name="editor_tool_straighten">拉直</string>
     <string name="editor_tool_straighten_modified">拉直 •</string>
-    <string name="editor_tool_rotate90">旋转 90°</string>
-    <string name="editor_tool_rotate90_modified">旋转 90° •</string>
     <string name="editor_tool_rotate_flip">旋转</string>
     <string name="editor_tool_rotate_flip_modified">旋转 •</string>
     <string name="editor_rotate_ccw">逆时针旋转 90°</string>
@@ -44,9 +42,7 @@
     <string name="editor_orientation_flip_h_tag">水平翻转</string>
     <string name="editor_orientation_flip_v_tag">垂直翻转</string>
     <string name="editor_tool_flip_horizontal">水平翻转</string>
-    <string name="editor_tool_flip_horizontal_modified">水平翻转 •</string>
     <string name="editor_tool_flip_vertical">垂直翻转</string>
-    <string name="editor_tool_flip_vertical_modified">垂直翻转 •</string>
     <string name="editor_tool_perspective">透视</string>
     <string name="editor_tool_perspective_modified">透视 •</string>
 

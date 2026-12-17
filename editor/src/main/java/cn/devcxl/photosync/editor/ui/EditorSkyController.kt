@@ -16,19 +16,19 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
 import cn.devcxl.photosync.editor.domain.LiquifyMeshCodec
 import cn.devcxl.photosync.editor.domain.PresetSubjectGate
 import cn.devcxl.photosync.editor.domain.SkyAssetType
-import cn.devcxl.photosync.editor.domain.SkyCustomAsset
-import cn.devcxl.photosync.editor.domain.SkyCustomAssetStore
-import cn.devcxl.photosync.editor.domain.SkyImportLease
+import cn.devcxl.photosync.editor.storage.SkyCustomAsset
+import cn.devcxl.photosync.editor.storage.SkyCustomAssetStore
+import cn.devcxl.photosync.editor.storage.SkyImportLease
 import cn.devcxl.photosync.editor.domain.SkyOps
-import cn.devcxl.photosync.editor.domain.StagedSkyJpegImport
+import cn.devcxl.photosync.editor.storage.StagedSkyJpegImport
 import cn.devcxl.photosync.editor.render.EditorPreviewSession
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.render.SkySourceProxy

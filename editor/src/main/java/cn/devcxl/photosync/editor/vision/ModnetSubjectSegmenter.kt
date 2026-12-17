@@ -17,9 +17,9 @@ import timber.log.Timber
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
-import cn.devcxl.photosync.editor.domain.AiAssetKind
-import cn.devcxl.photosync.editor.domain.AiAssetRef
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetKind
+import cn.devcxl.photosync.editor.storage.AiAssetRef
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 
 /** Native MODNet inference seam; replaceable so preprocessing and caching stay JVM-testable. */
 fun interface ModnetInference {

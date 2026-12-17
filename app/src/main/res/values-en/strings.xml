@@ -5,11 +5,9 @@
     <string name="toast_no_usb_device">No camera detected</string>
     <string name="toast_device_connected">Camera connected; ready to sync photos</string>
     <string name="toast_no_exportable_photos">No photos to export</string>
-    <string name="toast_exporting">Exporting %1$s</string>
     <string name="toast_export_failed_invalid_path">Export failed: invalid path</string>
     <string name="toast_saved_to_gallery">Saved to gallery: %1$s</string>
     <string name="toast_save_failed">Export failed</string>
-    <string name="toast_baking_export">Baking export %1$s</string>
     <string name="toast_baked_saved">Exported edited photo: %1$s</string>
     <string name="toast_bake_failed">Bake export failed; check available storage</string>
     <string name="export_menu_edited">Export Edited Photo</string>

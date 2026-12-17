@@ -17,7 +17,7 @@ import org.junit.runner.RunWith
 
 import kotlinx.coroutines.runBlocking
 
-import cn.devcxl.photosync.editor.domain.AiAssetStore
+import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.InpaintMaskBuffer
 
 /**
@@ -72,7 +72,9 @@ class AiLowTierSessionInstrumentedTest {
             0xFF shl 24 or (column * 2 shl 16) or (120 shl 8) or 90
         })
 
-        val mask = segmenter.segment(image, modelFile).getOrElse {
+        val mask = runBlocking {
+            segmenter.segment(image, modelFile)
+        }.getOrElse {
             throw AssertionError("MODNet inference failed on the LOW tier", it)
         }
 

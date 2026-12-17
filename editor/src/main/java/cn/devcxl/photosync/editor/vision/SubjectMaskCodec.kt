@@ -9,7 +9,7 @@ import java.util.zip.Inflater
  *
  * The `SubjectMask` is stored as a plain grayscale PNG so it stays inspectable with any image tool
  * and the content-addressed store can keep the `.png` extension of
- * [cn.devcxl.photosync.editor.domain.AiAssetKind.SUBJECT_MASK].
+ * [cn.devcxl.photosync.editor.storage.AiAssetKind.SUBJECT_MASK].
  * Only the subset written by [encode] is supported: 8-bit grayscale, no interlacing, filter type 0.
  * Decoding accepts the full PNG filter set so an externally produced mask can still be imported.
  */

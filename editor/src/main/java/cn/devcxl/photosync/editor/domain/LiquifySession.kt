@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.domain
 
+import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
+
 /**
  * Session state of the liquify tool: the live displacement mesh, its brush settings and its
  * 50-step undo history.

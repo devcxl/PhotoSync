@@ -34,8 +34,6 @@
     <string name="editor_tool_crop_modified">Crop •</string>
     <string name="editor_tool_straighten">Straighten</string>
     <string name="editor_tool_straighten_modified">Straighten •</string>
-    <string name="editor_tool_rotate90">Rotate 90°</string>
-    <string name="editor_tool_rotate90_modified">Rotate 90° •</string>
     <string name="editor_tool_rotate_flip">Rotate</string>
     <string name="editor_tool_rotate_flip_modified">Rotate •</string>
     <string name="editor_rotate_ccw">Rotate 90° CCW</string>
@@ -44,9 +42,7 @@
     <string name="editor_orientation_flip_h_tag">Flip H</string>
     <string name="editor_orientation_flip_v_tag">Flip V</string>
     <string name="editor_tool_flip_horizontal">Flip H</string>
-    <string name="editor_tool_flip_horizontal_modified">Flip H •</string>
     <string name="editor_tool_flip_vertical">Flip V</string>
-    <string name="editor_tool_flip_vertical_modified">Flip V •</string>
     <string name="editor_tool_perspective">Perspective</string>
     <string name="editor_tool_perspective_modified">Perspective •</string>
 
