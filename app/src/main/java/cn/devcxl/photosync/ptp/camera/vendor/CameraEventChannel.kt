@@ -62,7 +62,10 @@ internal object CanonEosEventReader {
     private const val RECORD_HEADER_BYTES = 8
     private const val NOTHING_HAPPENED = 0x0000
     private const val OBJECT_ADDED_EX = 0xc181
+    private const val REQUEST_OBJECT_TRANSFER = 0xc186
+    private const val VOLUME_ADDED = 0xc18c
     private const val OBJECT_ADDED_EX64 = 0xc1a7
+    private const val REQUEST_OBJECT_TRANSFER64 = 0xc1a9
     private const val MAX_RECORD_BYTES = 1024 * 1024
 
     fun read(payload: ByteArray): List<CameraEvent> {
@@ -88,20 +91,28 @@ internal object CanonEosEventReader {
     }
 
     private fun decode(code: Int, payload: ByteArray, offset: Int, length: Int): CameraEvent {
-        if (code == PtpEvent.UNREPORTED_STATUS) {
+        if (code == PtpEvent.UNREPORTED_STATUS || code == PtpEvent.STORE_ADDED || code == VOLUME_ADDED) {
             return CameraEvent(
                 code = code,
                 newObjectHandle = null,
-                description = "UnreportedStatus",
+                description = when (code) {
+                    PtpEvent.UNREPORTED_STATUS -> "UnreportedStatus"
+                    PtpEvent.STORE_ADDED -> "StoreAdded"
+                    else -> "VolumeAdded"
+                },
                 reconcileRequested = true,
             )
         }
-        val handle = if (length >= 4) readU32(payload, offset) else null
+        val handle = if (length >= 4) readU32(payload, offset).takeIf { it != 0 } else null
         return when (code) {
-            OBJECT_ADDED_EX, OBJECT_ADDED_EX64 -> CameraEvent(
+            OBJECT_ADDED_EX,
+            OBJECT_ADDED_EX64,
+            REQUEST_OBJECT_TRANSFER,
+            REQUEST_OBJECT_TRANSFER64,
+            PtpEvent.OBJECT_ADDED -> CameraEvent(
                 code = code,
                 newObjectHandle = handle,
-                description = "ObjectAddedEx(handle=0x%08x)".format(handle),
+                description = "CanonObjectEvent(0x%04x, handle=0x%08x)".format(code, handle ?: 0),
             )
             else -> CameraEvent(
                 code = code,
@@ -154,7 +165,7 @@ internal object NikonEventReader {
             events += when (code) {
                 NikonProfile.OBJECT_ADDED_STANDARD -> CameraEvent(
                     code = code,
-                    newObjectHandle = parameter,
+                    newObjectHandle = parameter.takeIf { it != 0 },
                     description = "ObjectAdded(handle=0x%08x)".format(parameter),
                 )
                 OBJECT_ADDED_IN_SDRAM -> CameraEvent(
@@ -162,10 +173,10 @@ internal object NikonEventReader {
                     newObjectHandle = if (parameter == 0) SDRAM_PLACEHOLDER_HANDLE else parameter,
                     description = "ObjectAddedInSDRAM(handle=0x%08x)".format(parameter),
                 )
-                PtpEvent.UNREPORTED_STATUS -> CameraEvent(
+                PtpEvent.UNREPORTED_STATUS, PtpEvent.STORE_ADDED -> CameraEvent(
                     code = code,
                     newObjectHandle = null,
-                    description = "UnreportedStatus",
+                    description = if (code == PtpEvent.STORE_ADDED) "StoreAdded" else "UnreportedStatus",
                     reconcileRequested = true,
                 )
                 else -> CameraEvent(

@@ -7,6 +7,8 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 
 import cn.devcxl.photosync.R
+import cn.devcxl.photosync.ptp.detect.CameraDetector
+import cn.devcxl.photosync.ptp.manager.NonPtpCameraHint
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
 import cn.devcxl.photosync.utils.ExtensionUtils
 
@@ -110,26 +112,27 @@ internal enum class PhotoFormatBadge {
  */
 internal fun resolveConnectPillUi(
     state: UsbPtpConnectionState,
-    cameraPresent: Boolean
+    cameraPresent: Boolean,
+    nonPtpHint: NonPtpCameraHint? = null,
 ): ConnectPillUi {
     return when (state) {
         UsbPtpConnectionState.Idle,
         is UsbPtpConnectionState.Disconnected -> {
-            if (cameraPresent) {
-                ConnectPillUi(R.string.camera_ready_to_connect, true, ConnectPillVisualState.READY)
-            } else {
-                ConnectPillUi(R.string.camera_not_detected, false, ConnectPillVisualState.IDLE)
+            when {
+                cameraPresent -> ConnectPillUi(R.string.camera_ready_to_connect, true, ConnectPillVisualState.READY)
+                nonPtpHint != null -> ConnectPillUi(R.string.camera_non_ptp_mode, false, ConnectPillVisualState.ERROR)
+                else -> ConnectPillUi(R.string.camera_not_detected, false, ConnectPillVisualState.IDLE)
             }
         }
         is UsbPtpConnectionState.Error -> {
-            if (cameraPresent) {
-                ConnectPillUi(
+            when {
+                cameraPresent -> ConnectPillUi(
                     resolveConnectionErrorLabel(state.reason),
                     true,
                     ConnectPillVisualState.ERROR
                 )
-            } else {
-                ConnectPillUi(R.string.camera_not_detected, false, ConnectPillVisualState.IDLE)
+                nonPtpHint != null -> ConnectPillUi(R.string.camera_non_ptp_mode, false, ConnectPillVisualState.ERROR)
+                else -> ConnectPillUi(R.string.camera_not_detected, false, ConnectPillVisualState.IDLE)
             }
         }
         is UsbPtpConnectionState.PermissionRequested ->
@@ -185,7 +188,8 @@ internal fun resolveConnectPillAction(
 internal fun resolveEmptyStateUi(
     state: UsbPtpConnectionState,
     cameraPresent: Boolean,
-    remoteCaptureAvailable: Boolean = false
+    remoteCaptureAvailable: Boolean = false,
+    nonPtpHint: NonPtpCameraHint? = null,
 ): EmptyStateUi {
     return when (state) {
         is UsbPtpConnectionState.Connected -> EmptyStateUi(
@@ -204,12 +208,7 @@ internal fun resolveEmptyStateUi(
         )
         is UsbPtpConnectionState.Error -> {
             if (!cameraPresent) {
-                EmptyStateUi(
-                    title = R.string.empty_no_camera_title,
-                    description = R.string.empty_no_camera_desc,
-                    actionLabel = null,
-                    actionEnabled = false
-                )
+                nonPtpEmptyState(nonPtpHint)
             } else {
                 val title = if (state.reason == "camera_storage_unavailable") {
                     R.string.empty_error_title_storage_unavailable
@@ -239,15 +238,35 @@ internal fun resolveEmptyStateUi(
                     actionEnabled = true
                 )
             } else {
-                EmptyStateUi(
-                    title = R.string.empty_no_camera_title,
-                    description = R.string.empty_no_camera_desc,
-                    actionLabel = null,
-                    actionEnabled = false
-                )
+                nonPtpEmptyState(nonPtpHint)
             }
         }
     }
+}
+
+private fun nonPtpEmptyState(nonPtpHint: NonPtpCameraHint?): EmptyStateUi {
+    if (nonPtpHint == null) {
+        return EmptyStateUi(
+            title = R.string.empty_no_camera_title,
+            description = R.string.empty_no_camera_desc,
+            actionLabel = null,
+            actionEnabled = false
+        )
+    }
+    return EmptyStateUi(
+        title = R.string.empty_non_ptp_title,
+        description = resolveNonPtpGuidanceDesc(nonPtpHint.vendorId),
+        actionLabel = null,
+        actionEnabled = false
+    )
+}
+
+@StringRes
+internal fun resolveNonPtpGuidanceDesc(vendorId: Int): Int = when (vendorId) {
+    CameraDetector.VENDOR_ID_SONY -> R.string.empty_non_ptp_desc_sony
+    CameraDetector.VENDOR_ID_CANON -> R.string.empty_non_ptp_desc_canon
+    CameraDetector.VENDOR_ID_NIKON -> R.string.empty_non_ptp_desc_nikon
+    else -> R.string.empty_non_ptp_desc_generic
 }
 
 /**

@@ -1,6 +1,8 @@
 package cn.devcxl.photosync.gallery
 
 import cn.devcxl.photosync.R
+import cn.devcxl.photosync.ptp.detect.CameraDetector
+import cn.devcxl.photosync.ptp.manager.NonPtpCameraHint
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
 import cn.devcxl.photosync.ptp.manager.UsbPtpDeviceId
 import org.junit.Assert.assertEquals
@@ -181,6 +183,26 @@ class MonitorUiStateTest {
         assertEquals(R.string.empty_connected_title, empty.title)
         assertEquals(R.string.empty_action_capture, empty.actionLabel)
         assertTrue(empty.actionEnabled)
+    }
+
+    @Test
+    fun shouldShowBrandSpecificUsbModeGuidance_whenNonPtpCameraIsAttached() {
+        val sonyHint = NonPtpCameraHint(CameraDetector.VENDOR_ID_SONY, "non_ptp_mass_storage")
+        val canonHint = NonPtpCameraHint(CameraDetector.VENDOR_ID_CANON, "non_ptp_usb_streaming")
+        val nikonHint = NonPtpCameraHint(CameraDetector.VENDOR_ID_NIKON, "non_ptp_usb_mode")
+
+        val sonyPill = resolveConnectPillUi(UsbPtpConnectionState.Idle, cameraPresent = false, nonPtpHint = sonyHint)
+        val sonyEmpty = resolveEmptyStateUi(UsbPtpConnectionState.Idle, cameraPresent = false, nonPtpHint = sonyHint)
+        val canonEmpty = resolveEmptyStateUi(UsbPtpConnectionState.Idle, cameraPresent = false, nonPtpHint = canonHint)
+        val nikonEmpty = resolveEmptyStateUi(UsbPtpConnectionState.Idle, cameraPresent = false, nonPtpHint = nikonHint)
+
+        assertEquals(R.string.camera_non_ptp_mode, sonyPill.label)
+        assertEquals(ConnectPillVisualState.ERROR, sonyPill.visualState)
+        assertFalse(sonyPill.enabled)
+        assertEquals(R.string.empty_non_ptp_title, sonyEmpty.title)
+        assertEquals(R.string.empty_non_ptp_desc_sony, sonyEmpty.description)
+        assertEquals(R.string.empty_non_ptp_desc_canon, canonEmpty.description)
+        assertEquals(R.string.empty_non_ptp_desc_nikon, nikonEmpty.description)
     }
 
     @Test

@@ -51,6 +51,7 @@
     <string name="camera_error_missing_device">未找到相机 · 点击重试</string>
     <string name="camera_error_connect_failed">连接失败 · 点击重试</string>
     <string name="camera_error_storage_unavailable">无可用存储 · 点击重试</string>
+    <string name="camera_non_ptp_mode">USB 模式不兼容</string>
     <string name="dialog_disconnect_title">断开相机连接？</string>
     <string name="dialog_disconnect_message">断开当前 PTP 会话后，相机将恢复独立拍照；需要继续同步时可随时重连。</string>
     <string name="dialog_disconnect_confirm">断开连接</string>
@@ -67,6 +68,11 @@
     <string name="empty_error_desc_generic">相机可能正忙或线缆连接不稳定，请检查后重试连接</string>
     <string name="empty_error_title_storage_unavailable">相机当前模式无可用存储</string>
     <string name="empty_error_desc_storage_unavailable">请确认已插入存储卡；Sony 相机在 PC Remote 模式下不提供存储卡，请将 USB 连接改为 MTP 后重试。</string>
+    <string name="empty_non_ptp_title">相机 USB 模式不兼容</string>
+    <string name="empty_non_ptp_desc_sony">检测到 Sony 相机处于非 PTP 模式（如大容量存储或 USB 流式传输）。请在相机菜单中将 USB 连接模式设为「PC 遥控」（边拍边传）或「MTP」（导图）后重新连接。</string>
+    <string name="empty_non_ptp_desc_canon">检测到 Canon 相机处于非 PTP 模式（如视频通话/流式传输）。请在相机菜单「选择 USB 连接的应用」中切换为「照片导入/遥控」后重新连接。</string>
+    <string name="empty_non_ptp_desc_nikon">检测到 Nikon 相机处于非 PTP 模式。请确认相机未处于摄像头流式传输模式，并使用标准 USB PTP/MTP 模式后重试。</string>
+    <string name="empty_non_ptp_desc_generic">检测到相机处于非 PTP 模式（如 U 盘或视频流模式）。请在相机设置中切换为 PTP / MTP / PC 遥控模式后重新连接。</string>
     <string name="empty_action_connect">立即连接相机</string>
     <string name="empty_action_retry">重试连接</string>
     <string name="empty_action_capture">立即遥控拍摄</string>

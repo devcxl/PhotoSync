@@ -99,6 +99,7 @@ import cn.devcxl.photosync.gallery.restoreIndexForPhoto
 import cn.devcxl.photosync.gallery.shouldAutoAdvanceOnNewPhoto
 import cn.devcxl.photosync.gallery.shouldShowFilmstrip
 import cn.devcxl.photosync.gallery.shouldShowOverlays
+import cn.devcxl.photosync.ptp.manager.NonPtpCameraHint
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
 import cn.devcxl.photosync.settings.SettingsActivity
 import cn.devcxl.photosync.tethered.TetheredDarkroomCoordinator
@@ -143,6 +144,7 @@ class MainActivity : AppCompatActivity() {
     private var connectionState: UsbPtpConnectionState = UsbPtpConnectionState.Idle
     private var remoteCaptureInFlight = false
     private var cameraPresent: Boolean = false
+    private var nonPtpCameraHint: NonPtpCameraHint? = null
     private var userImmersive: Boolean = false
     private var currentPageZoomed: Boolean = false
     private var infoDrawerOpen: Boolean = false
@@ -772,6 +774,13 @@ class MainActivity : AppCompatActivity() {
                         renderEmptyState()
                     }
                 }
+                launch {
+                    connectionController.nonPtpCameraHint.collect { hint ->
+                        nonPtpCameraHint = hint
+                        renderConnectButton()
+                        renderEmptyState()
+                    }
+                }
             }
         }
     }
@@ -810,7 +819,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderConnectButton() {
-        val ui = resolveConnectPillUi(connectionState, cameraPresent)
+        val ui = resolveConnectPillUi(connectionState, cameraPresent, nonPtpCameraHint)
         val style = resolveConnectPillStyle(ui.visualState)
         binding.connectButtonLabel.setText(ui.label)
         binding.connectButtonLabel.setTextColor(ContextCompat.getColor(this, style.textColorRes))
@@ -832,7 +841,7 @@ class MainActivity : AppCompatActivity() {
 
         val remoteCaptureAvailable = connectionState is UsbPtpConnectionState.Connected &&
             connectionController.canRemoteCapture()
-        val ui = resolveEmptyStateUi(connectionState, cameraPresent, remoteCaptureAvailable)
+        val ui = resolveEmptyStateUi(connectionState, cameraPresent, remoteCaptureAvailable, nonPtpCameraHint)
         binding.emptyTitleText.setText(ui.title)
         binding.emptyDescText.setText(ui.description)
         if (ui.actionLabel != null) {

@@ -24,6 +24,12 @@ internal enum class UsbPermission {
     Granted,
 }
 
+/** A known-vendor camera attached in a non-PTP USB mode (e.g. Mass Storage or UVC). */
+data class NonPtpCameraHint(
+    val vendorId: Int,
+    val reason: String,
+)
+
 /** The object fields the delete path reads, kept free of the PTP dataset type. */
 internal data class CameraObjectSnapshot(
     val storageId: Int,
@@ -82,6 +88,9 @@ internal interface CameraSession {
 internal interface UsbCameraGateway {
     /** Attached devices that look like PTP cameras, in the order the USB layer reports them. */
     fun attachedCameras(): List<UsbPtpDeviceId>
+
+    /** Returns the first attached known-vendor device stuck in a non-PTP USB mode, if any. */
+    fun nonPtpCameraHint(): NonPtpCameraHint? = null
 
     /** Current OS permission for [deviceId]. */
     fun permissionFor(deviceId: UsbPtpDeviceId): UsbPermission

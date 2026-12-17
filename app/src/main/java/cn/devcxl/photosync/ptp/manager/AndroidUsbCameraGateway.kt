@@ -18,6 +18,7 @@ import cn.devcxl.photosync.ptp.camera.CameraSyncEngine
 import cn.devcxl.photosync.ptp.camera.ImportedHandleStore
 import cn.devcxl.photosync.ptp.camera.PtpCamera
 import cn.devcxl.photosync.ptp.detect.isSupportedCamera
+import cn.devcxl.photosync.ptp.detect.nonPtpRejectionReason
 import cn.devcxl.photosync.ptp.detect.toUsbDeviceTraits
 import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
@@ -41,6 +42,16 @@ internal class AndroidUsbCameraGateway(
         usbManager.deviceList.values
             .filter { isSupportedCamera(it.toUsbDeviceTraits()) }
             .map { it.toUsbPtpDeviceId() }
+
+    override fun nonPtpCameraHint(): NonPtpCameraHint? {
+        for (device in usbManager.deviceList.values) {
+            val reason = nonPtpRejectionReason(device.toUsbDeviceTraits())
+            if (reason != null) {
+                return NonPtpCameraHint(vendorId = device.vendorId, reason = reason)
+            }
+        }
+        return null
+    }
 
     override fun permissionFor(deviceId: UsbPtpDeviceId): UsbPermission {
         val device = deviceFor(deviceId) ?: return UsbPermission.Missing
