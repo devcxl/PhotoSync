@@ -22,7 +22,6 @@ import cn.devcxl.photosync.data.entity.PhotoEntity
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.ActivityMainBinding
 import cn.devcxl.photosync.editor.storage.AiAssetStore
-import cn.devcxl.photosync.ptp.manager.CameraDeleteRequest
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
 import cn.devcxl.photosync.ptp.manager.cameraDeleteBlockedBy
@@ -142,15 +141,7 @@ internal class PhotoDeleteController(
                         showFeedback(activity.getString(R.string.camera_delete_failed_not_found))
                         return@launch
                     }
-                    val localFile = java.io.File(entity.path)
-                    val request = CameraDeleteRequest(
-                        photoId = entity.id,
-                        objectHandle = objectHandle,
-                        localPath = entity.path,
-                        localName = entity.name,
-                        localSizeBytes = if (localFile.isFile) localFile.length() else null,
-                    )
-                    val result = connectionController.deleteOnCamera(request)
+                    val result = connectionController.deleteOnCamera(objectHandle)
                     val failureMessage = cameraDeleteFailureMessage(result)
                     if (failureMessage != null) {
                         Timber.w("deleteOnCamera refused: %s", result)

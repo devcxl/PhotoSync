@@ -20,20 +20,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
-import cn.devcxl.photosync.data.AppDatabase
-import cn.devcxl.photosync.data.entity.PhotoEntity
-import cn.devcxl.photosync.ptp.camera.CameraFilePublisher
-import cn.devcxl.photosync.ptp.camera.CameraImportJournal
-import cn.devcxl.photosync.ptp.camera.CameraImportStoppedException
-import cn.devcxl.photosync.ptp.camera.CameraLinkLostException
-import cn.devcxl.photosync.ptp.camera.CameraManualMode
-import cn.devcxl.photosync.ptp.camera.CameraPhotoIngest
-import cn.devcxl.photosync.ptp.camera.SessionSyncRecords
-import cn.devcxl.photosync.ptp.camera.SyncImportMode
-import cn.devcxl.photosync.ptp.camera.SyncReconcilePlan
 import cn.devcxl.photosync.ptp.diagnostics.PtpDiagnosticSink
 import cn.devcxl.photosync.ptp.interfaces.FileDownloadedListener
-import cn.devcxl.photosync.ptp.interfaces.FileTransferFinishedListener
 import cn.devcxl.photosync.ptp.interfaces.FileTransferListener
 import cn.devcxl.photosync.ptp.protocol.PtpException
 import cn.devcxl.photosync.ptp.protocol.PtpStorageUnavailableException
@@ -62,11 +50,6 @@ class UsbPtpConnectionController internal constructor(
     private val gateway: UsbCameraGateway,
     private val ioDispatcher: CoroutineDispatcher,
     private val diagnosticSink: PtpDiagnosticSink,
-    private val deviceSyncRecords: DeviceSyncRecords? = null,
-    /** Single-photo acceptance build; a test can pin the behaviour independently of BuildConfig. */
-    private val manualMode: Boolean = CameraManualMode.enabled,
-    /** Resolves the selected local photo row; production uses the Room DAO. */
-    private val photoLookup: (suspend (Long) -> PhotoEntity?)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val stateMutex = Mutex()
@@ -89,22 +72,7 @@ class UsbPtpConnectionController internal constructor(
     private var downloadedListener: FileDownloadedListener? = null
 
     @Volatile
-    private var transferFinishedListener: FileTransferFinishedListener? = null
-
-    @Volatile
     private var fileDownloadPath: String? = null
-
-    /** Commits incremental imports; wired by the app, null on the old stack. */
-    @Volatile
-    private var photoIngest: CameraPhotoIngest? = null
-
-    /** Durable import journal used by the polling loop and its recovery pass. */
-    @Volatile
-    private var photoJournal: CameraImportJournal? = null
-
-    /** Publisher that also checks the photo table before reusing a path. */
-    @Volatile
-    private var photoPublisher: CameraFilePublisher? = null
 
     /**
      * Whether the connected camera advertises `DeleteObject`.
@@ -123,29 +91,17 @@ class UsbPtpConnectionController internal constructor(
     @Volatile
     private var connectedCameraSupportsRemoteCapture = false
 
-    /** Model/storage cached from the current session; null for the legacy stack. */
-    @Volatile
-    private var connectedCameraInfo: CameraSessionInfo? = null
-
-    /** Records resolved for the current session; used to verify and clear camera deletes. */
-    @Volatile
-    private var connectedSyncRecords: SessionSyncRecords? = null
-
     /**
-     * Production entry point: binds the controller to Android USB and the current PTP stack.
+     * Production entry point: binds the controller to Android USB and the PTP stack.
      */
     constructor(
         context: Context,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         diagnosticSink: PtpDiagnosticSink = PtpDiagnosticSink.NoOp,
     ) : this(
-        gateway = CameraStackGatewayFactory.create(context.applicationContext, ioDispatcher, diagnosticSink),
+        gateway = AndroidUsbCameraGateway(context.applicationContext, ioDispatcher, diagnosticSink),
         ioDispatcher = ioDispatcher,
         diagnosticSink = diagnosticSink,
-        deviceSyncRecords = AndroidDeviceSyncRecords(context.applicationContext, ioDispatcher),
-        photoLookup = { photoId ->
-            AppDatabase.getInstance(context.applicationContext).photoDao().getById(photoId)
-        },
     )
 
     /** Current connection state, rendered by the UI without polling. */
@@ -159,25 +115,6 @@ class UsbPtpConnectionController internal constructor(
      */
     val availableCameras: StateFlow<List<UsbPtpDeviceId>> = _availableCameras.asStateFlow()
 
-    /**
-     * Suspected photos waiting for the user's decision, empty when there are none.
-     *
-     * Filled from the records after the connected session's first reconciliation and cleared
-     * on disconnect. Each id is only valid for the session snapshot that published it; a new
-     * publish regenerates ids, so a stale screen cannot act on a different object.
-     */
-    val pendingPhotos: StateFlow<List<PendingPhoto>>
-        get() = pendingPhotoChannel.pendingPhotos
-
-    /** Serializes import/mark, re-reads the latest snapshot and keeps the flow in step. */
-    private val pendingPhotoChannel = PendingPhotoChannel(
-        ioDispatcher = ioDispatcher,
-        isCurrentOwner = ::isCurrentOwner,
-        downloadDirectory = { fileDownloadPath?.let(::File) },
-        diagnosticSink = diagnosticSink,
-        manualSingleJpeg = manualMode,
-    )
-
     /** Forwards progress to whichever listener is set now, not the one set at connect. */
     private val transferProxy = FileTransferListener { handle, total, transferred ->
         transferListener?.onFileTransfer(handle, total, transferred)
@@ -185,11 +122,6 @@ class UsbPtpConnectionController internal constructor(
 
     private val downloadedProxy = FileDownloadedListener { handle, file, duration ->
         downloadedListener?.onFileDownloaded(handle, file, duration)
-    }
-
-    /** Ends UI transfer state for the new stack without re-running the old ingest listener. */
-    private val transferFinishedProxy = FileTransferFinishedListener { success ->
-        transferFinishedListener?.onFileTransferFinished(success)
     }
 
     /** Shutter and delete actions on whichever session is current at call time. */
@@ -321,216 +253,30 @@ class UsbPtpConnectionController internal constructor(
     /** Whether the connected camera can be triggered from the host. */
     fun canRemoteCapture(): Boolean = connectedCameraSupportsRemoteCapture
 
-    /** Model and storage read from the current session, or null for the legacy stack. */
-    internal fun cameraInfo(): CameraSessionInfo? = connectedCameraInfo
-
     /** Triggers one host-side still capture; see [CameraSessionActions.remoteCapture]. */
     suspend fun remoteCapture(): Boolean = actions.remoteCapture()
 
-    /**
-     * Deletes one photo from the camera without local photo binding.
-     *
-     * Kept for the old stack. The new handle stack refuses this overload because deletion
-     * must be tied to a selected local photo id/file and its imported metadata.
-     */
+    /** Deletes one photo from the connected camera by its PTP [objectHandle]. */
     suspend fun deleteOnCamera(objectHandle: Int): CameraDeleteResult {
         val start = stateMutex.withLock {
             val session = currentSession ?: return@withLock null
-            DeleteStart(
-                session = session,
-                epoch = epoch,
-                deviceId = currentDeviceId,
-                serialNumber = connectedCameraInfo?.serialNumber,
-                records = connectedSyncRecords,
-            )
+            session to epoch
         } ?: return CameraDeleteResult.NotConnected
-        if (start.session.supportsHandleLedgerDeletion) {
-            return CameraDeleteResult.Failed("photo_binding_required")
-        }
+        val (session, claimedEpoch) = start
         return stateMutex.withLock {
-            if (currentSession !== start.session || epoch != start.epoch) {
+            if (currentSession !== session || epoch != claimedEpoch) {
                 return@withLock CameraDeleteResult.Failed("session_changed")
             }
             actions.deleteOnCamera(
-                session = start.session,
+                session = session,
                 objectHandle = objectHandle,
             )
         }
     }
 
-    /**
-     * Deletes one user-selected local photo's camera original.
-     *
-     * The request is bound to photoId, the fixed current session/epoch, the selected local
-     * row/file (name and size), and the persisted import metadata for that session's device
-     * key and storage+handle. Verification and native delete run while holding the session
-     * ownership lock so a disconnect/reconnect cannot swap the session between checks; the
-     * immutable verified snapshot is passed straight to native delete.
-     */
-    suspend fun deleteOnCamera(request: CameraDeleteRequest): CameraDeleteResult {
-        val start = stateMutex.withLock {
-            val session = currentSession ?: return@withLock null
-            DeleteStart(
-                session = session,
-                epoch = epoch,
-                deviceId = currentDeviceId,
-                serialNumber = connectedCameraInfo?.serialNumber,
-                records = connectedSyncRecords,
-            )
-        } ?: return CameraDeleteResult.NotConnected
-        if (!start.session.supportsHandleLedgerDeletion) {
-            return stateMutex.withLock {
-                if (currentSession !== start.session || epoch != start.epoch) {
-                    return@withLock CameraDeleteResult.Failed("session_changed")
-                }
-                actions.deleteOnCamera(
-                    session = start.session,
-                    objectHandle = request.objectHandle,
-                )
-            }
-        }
-        val binding = bindLocalPhotoForDelete(request)
-        if (binding.problem != null) {
-            return CameraDeleteResult.Failed(binding.problem)
-        }
-        val local = requireNotNull(binding.binding)
-        val records = start.records ?: resolveRecordsForDelete(start)
-        return stateMutex.withLock {
-            if (currentSession !== start.session || epoch != start.epoch) {
-                return@withLock CameraDeleteResult.Failed("session_changed")
-            }
-            actions.deleteOnCamera(
-                session = start.session,
-                objectHandle = request.objectHandle,
-                expectedProvider = {
-                    records?.expectedObjectForPhoto(request.photoId)
-                },
-                requireMetadataMatch = true,
-                localFileName = local.fileName,
-                localSizeBytes = local.fileSizeBytes,
-                onDeleted = { expected ->
-                    val storageKey = expected.storageKey?.takeIf { it.isNotBlank() }
-                        ?: return@deleteOnCamera false
-                    records?.recordDeletedHandle(request.objectHandle, storageKey) == true
-                },
-            )
-        }
-    }
-
-    private data class DeleteStart(
-        val session: CameraSession,
-        val epoch: Long,
-        val deviceId: UsbPtpDeviceId?,
-        val serialNumber: String?,
-        val records: SessionSyncRecords?,
-    )
-
-    private data class LocalDeleteBinding(
-        val fileName: String,
-        val fileSizeBytes: Long,
-    )
-
-    private data class DeleteBindingResult(
-        val binding: LocalDeleteBinding? = null,
-        val problem: String? = null,
-    )
-
-    private suspend fun bindLocalPhotoForDelete(request: CameraDeleteRequest): DeleteBindingResult {
-        if (request.photoId <= 0L) return DeleteBindingResult(problem = "photo_id_invalid")
-        val file = File(request.localPath)
-        if (!file.isAbsolute || !file.isFile) {
-            return DeleteBindingResult(problem = "local_file_missing")
-        }
-        val actualName = file.name
-        val actualSize = file.length()
-        if (actualName.isBlank() || actualSize <= 0L) {
-            return DeleteBindingResult(problem = "local_file_invalid")
-        }
-        if (!request.localName.isNullOrBlank() && request.localName != actualName) {
-            return DeleteBindingResult(problem = "local_name_mismatch")
-        }
-        if (request.localSizeBytes != null && request.localSizeBytes != actualSize) {
-            return DeleteBindingResult(problem = "local_size_mismatch")
-        }
-        val lookup = photoLookup ?: return DeleteBindingResult(problem = "photo_row_unavailable")
-        val row = lookup(request.photoId) ?: return DeleteBindingResult(problem = "photo_row_missing")
-        if (row.objectHandle != request.objectHandle) {
-            return DeleteBindingResult(problem = "photo_handle_mismatch")
-        }
-        if (row.path != request.localPath) {
-            return DeleteBindingResult(problem = "photo_path_mismatch")
-        }
-        if (row.name != actualName) {
-            return DeleteBindingResult(problem = "photo_row_name_mismatch")
-        }
-        val declaredName = request.localName?.takeIf { it.isNotBlank() } ?: actualName
-        if (declaredName != actualName) {
-            return DeleteBindingResult(problem = "local_name_mismatch")
-        }
-        return DeleteBindingResult(
-            binding = LocalDeleteBinding(fileName = actualName, fileSizeBytes = actualSize),
-        )
-    }
-
-    /** Resolves records for the captured session snapshot without taking the state lock. */
-    private suspend fun resolveRecordsForDelete(start: DeleteStart): SessionSyncRecords? {
-        val provider = deviceSyncRecords ?: return null
-        val deviceId = start.deviceId ?: start.session.deviceId
-        val resolved = try {
-            provider.forDevice(deviceId, start.serialNumber)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e, "Unable to resolve records for camera delete")
-            null
-        } ?: return null
-        return resolved.withMode(SyncImportMode.HANDLE_AUTOMATIC)
-    }
-
-    /**
-     * Imports the selected suspected photos and removes only the ones that succeeded.
-     *
-     * Serialized with [markPendingPhotosHandled]: concurrent taps cannot download the same
-     * instance twice. Only instances the current enumeration shows are acted on; anything
-     * else stays queued. A stale id returns false without touching the camera.
-     *
-     * @return true only when every requested id was imported and recorded
-     */
-    suspend fun importPendingPhotos(ids: Set<String>): Boolean = pendingPhotoChannel.importSelected(ids)
-
-    /**
-     * Marks the selected suspected photos as handled in the current snapshot.
-     *
-     * Nothing is downloaded and no camera original is touched. Instances the snapshot no
-     * longer shows stay queued and make this return false.
-     *
-     * @return true only when every requested id was visible and resolved
-     */
-    suspend fun markPendingPhotosHandled(ids: Set<String>): Boolean = pendingPhotoChannel.markHandled(ids)
-
     /** Sets where imported photos are written; resolved per import, so it may change mid-session. */
     fun setFileDownloadPath(path: String?) {
         fileDownloadPath = path
-    }
-
-    /**
-     * Wires the adapter that commits an incremental download as a library photo.
-     *
-     * Internal because the narrow ingest port is a manager-layer seam; the app installs the
-     * adapter once and every later connection sees it through the sync environment.
-     */
-    internal fun setPhotoIngest(ingest: CameraPhotoIngest?) {
-        photoIngest = ingest
-    }
-
-    /** Wires the durable import journal used by the incremental loop and recovery. */
-    internal fun setCameraImportJournal(journal: CameraImportJournal?) {
-        photoJournal = journal
-    }
-
-    /** Wires the publisher that excludes paths already registered in the photo table. */
-    internal fun setCameraImportPublisher(publisher: CameraFilePublisher?) {
-        photoPublisher = publisher
     }
 
     /** Replaces the progress listener; null stops delivery. */
@@ -541,11 +287,6 @@ class UsbPtpConnectionController internal constructor(
     /** Replaces the completion listener; null stops delivery. */
     fun setFileDownloadedListener(listener: FileDownloadedListener?) {
         downloadedListener = listener
-    }
-
-    /** Replaces the transfer-finished listener used by the new stack; null stops delivery. */
-    fun setFileTransferFinishedListener(listener: FileTransferFinishedListener?) {
-        transferFinishedListener = listener
     }
 
     private suspend fun tryStartConnection(deviceId: UsbPtpDeviceId) {
@@ -592,43 +333,37 @@ class UsbPtpConnectionController internal constructor(
     private suspend fun claimConnection(
         deviceId: UsbPtpDeviceId,
         requirePending: PendingPermission?,
-    ): ConnectionClaim? {
-        val claim = stateMutex.withLock {
-            if (requirePending != null) {
-                if (pendingPermissionDeviceId != requirePending.deviceId ||
-                    pendingPermissionAttempt != requirePending.attempt
-                ) {
-                    return@withLock null
-                }
-            } else {
-                val trackedDevice = currentDeviceId ?: pendingPermissionDeviceId
-                if (shouldSkipConnect(_connectionState.value, trackedDevice, deviceId)) {
-                    return@withLock null
-                }
+    ): ConnectionClaim? = stateMutex.withLock {
+        if (requirePending != null) {
+            if (pendingPermissionDeviceId != requirePending.deviceId ||
+                pendingPermissionAttempt != requirePending.attempt
+            ) {
+                return@withLock null
             }
-            val previousSession = currentSession
-            val previousJob = syncJob
-            // Stop the old loop while still holding the lock: it is not suspending work and
-            // prevents a stale failure handler from racing the new claim.
-            previousJob?.cancel()
-            currentSession = null
-            syncJob = null
-            currentDeviceId = deviceId
-            pendingPermissionDeviceId = null
-            connectedCameraSupportsDeletion = false
-            connectedCameraSupportsRemoteCapture = false
-            connectedCameraInfo = null
-            connectedSyncRecords = null
-            epoch += 1
-            publishConnectionState(UsbPtpConnectionState.Connecting(deviceId))
-            ConnectionClaim(
-                deviceId = deviceId,
-                epoch = epoch,
-                previousSession = previousSession,
-            )
+        } else {
+            val trackedDevice = currentDeviceId ?: pendingPermissionDeviceId
+            if (shouldSkipConnect(_connectionState.value, trackedDevice, deviceId)) {
+                return@withLock null
+            }
         }
-        claim?.previousSession?.let { previous -> pendingPhotoChannel.clear(previous) }
-        return claim
+        val previousSession = currentSession
+        val previousJob = syncJob
+        // Stop the old loop while still holding the lock: it is not suspending work and
+        // prevents a stale failure handler from racing the new claim.
+        previousJob?.cancel()
+        currentSession = null
+        syncJob = null
+        currentDeviceId = deviceId
+        pendingPermissionDeviceId = null
+        connectedCameraSupportsDeletion = false
+        connectedCameraSupportsRemoteCapture = false
+        epoch += 1
+        publishConnectionState(UsbPtpConnectionState.Connecting(deviceId))
+        ConnectionClaim(
+            deviceId = deviceId,
+            epoch = epoch,
+            previousSession = previousSession,
+        )
     }
 
     /** Closes the session a claim displaced, outside the state lock. */
@@ -655,12 +390,10 @@ class UsbPtpConnectionController internal constructor(
         diagnosticSink.nextSessionTag()
         gateway.recordEnumeration("connect_start")
         var produced: CameraSession? = null
-        var sessionInfo: CameraSessionInfo? = null
         val session = try {
             val created = gateway.openSession(claim.deviceId)
             produced = created
             created.open()
-            sessionInfo = created.describeCamera()
             created
         } catch (e: CancellationException) {
             runCatching { produced?.close() }
@@ -675,8 +408,6 @@ class UsbPtpConnectionController internal constructor(
                     currentDeviceId = null
                     connectedCameraSupportsDeletion = false
                     connectedCameraSupportsRemoteCapture = false
-                    connectedCameraInfo = null
-                    connectedSyncRecords = null
                     // Commit the failure state under the same lock as the ownership check:
                     // otherwise a detach/reconnect can land between them and be overwritten.
                     publishConnectionState(
@@ -706,11 +437,10 @@ class UsbPtpConnectionController internal constructor(
                 currentSession = session
                 connectedCameraSupportsDeletion = session.supportsObjectDeletion
                 connectedCameraSupportsRemoteCapture = session.supportsRemoteCapture
-                connectedCameraInfo = sessionInfo
                 // Publish Connected and register the loop in the same commit as the install,
                 // so a detach cannot slip in between and then be overwritten by Connected.
                 publishConnectionState(UsbPtpConnectionState.Connected(claim.deviceId))
-                val job = startSync(session, claim.deviceId, claim.epoch, sessionInfo, CoroutineStart.LAZY)
+                val job = startSync(session, claim.epoch, CoroutineStart.LAZY)
                 syncJob = job
                 job
             }
@@ -720,9 +450,6 @@ class UsbPtpConnectionController internal constructor(
                 .onFailure { closeErr -> Timber.w(closeErr, "Failed to close superseded camera") }
             return
         }
-        // Start outside the lock. Preparation (catalogue, records, reconciliation) runs
-        // inside this job, so a detach cancels it too. If a detach already cancelled the lazy
-        // job, start() is a no-op and the loop never touches the released session.
         jobToStart.start()
     }
 
@@ -735,135 +462,25 @@ class UsbPtpConnectionController internal constructor(
      */
     private fun startSync(
         session: CameraSession,
-        deviceId: UsbPtpDeviceId,
         claimedEpoch: Long,
-        sessionInfo: CameraSessionInfo?,
         start: CoroutineStart,
     ): Job = syncLoop.launch(
         scope = scope,
         session = session,
         claimedEpoch = claimedEpoch,
-        environment = { prepareEnvironment(session, deviceId, claimedEpoch, sessionInfo) },
-        start = start,
-    )
-
-    /**
-     * Prepares one sync loop, inside the job that owns it.
-     *
-     * The catalogue is checked first: the old stack returns null and the provider is never
-     * consulted, so its connect path gains no database read. A session that can enumerate
-     * needs its records — a missing or failing provider throws [SyncRecordsUnavailableException]
-     * and the loop fails closed before anything is downloaded. Reconciliation happens here,
-     * so an unplug cancels it along with the loop.
-     *
-     * @return null when the session stopped being the current owner; the job then exits
-     *   without touching state, because the teardown that released it already published.
-     */
-    private suspend fun prepareEnvironment(
-        session: CameraSession,
-        deviceId: UsbPtpDeviceId,
-        claimedEpoch: Long,
-        sessionInfo: CameraSessionInfo?,
-    ): CameraSyncEnvironment? {
-        // A stack that can prove real handles selects the automatic path by returning a
-        // handle catalogue. Only that path bypasses the confirmation queue; a stack without
-        // handles keeps its existing behaviour until it is wired deliberately.
-        val handleCatalogue = if (session.newStackImportAllowed) {
-            session.handleObjectCatalogue()
-        } else {
-            null
-        }
-        val automatic = handleCatalogue != null
-        val catalogue = handleCatalogue ?: session.objectCatalogue()
-        var records: SessionSyncRecords? = null
-        var plan: SyncReconcilePlan? = null
-        if (catalogue != null) {
-            val resolved = resolveRecordsOrFail(deviceId, sessionInfo?.serialNumber).withMode(
-                if (automatic) SyncImportMode.HANDLE_AUTOMATIC else SyncImportMode.CONFIRMATION,
-            )
-            try {
-                resolved.prepare()
-                if (!isCurrentOwner(session, claimedEpoch)) return null
-                var reconciled = resolved.reconcile(catalogue)
-                if (!isCurrentOwner(session, claimedEpoch)) return null
-                if (!automatic && manualMode && !reconciled.ledgerUnreadable) {
-                    // First connect normally baselines the card. The acceptance build is
-                    // user-driven, so it must show the visible JPEGs even with no history.
-                    val manualPending = resolved.queueVisibleForManualDecision(catalogue)
-                    if (manualPending.isNotEmpty()) {
-                        reconciled = reconciled.copy(pending = manualPending)
-                    }
-                    diagnosticSink.record(
-                        tag = "conn",
-                        event = "manual_pending_published",
-                        fields = mapOf("count" to manualPending.size),
-                    )
-                }
-                plan = reconciled
-                pendingPhotoChannel.publish(session, claimedEpoch, resolved, catalogue, reconciled)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SyncRecordsUnavailableException) {
-                throw e
-            } catch (e: Exception) {
-                // A records write that did not land leaves us unable to know the card; fail
-                // closed exactly like a missing provider.
-                throw SyncRecordsUnavailableException(e)
-            }
-            if (!isCurrentOwner(session, claimedEpoch)) return null
-            records = resolved
-            stateMutex.withLock {
-                if (currentSession === session && epoch == claimedEpoch) {
-                    connectedSyncRecords = resolved
-                }
-            }
-        }
-        if (!isCurrentOwner(session, claimedEpoch)) return null
-        return CameraSyncEnvironment(
-            downloadDirectory = { fileDownloadPath?.let(::File) },
-            transferListener = transferProxy,
-            downloadedListener = downloadedProxy,
-            transferFinishedListener = transferFinishedProxy,
-            syncRecords = records,
-            initialPlan = plan,
-            initialEnumeration = catalogue,
-            photoIngest = photoIngest,
-            photoJournal = photoJournal,
-            photoPublisher = photoPublisher,
-            diagnosticSink = diagnosticSink,
-            handleAutoSync = automatic,
-            newStackImportAllowed = session.newStackImportAllowed,
-            // An automatic handle session must not publish event candidates into a queue it
-            // never reads; the event path either imports by handle or leaves the object alone.
-            pendingCandidateSink = if (automatic) {
+        environment = {
+            if (!isCurrentOwner(session, claimedEpoch)) {
                 null
             } else {
-                { entry -> pendingPhotoChannel.publishAdditional(session, claimedEpoch, entry) }
-            },
-        )
-    }
-
-    /**
-     * Resolves the new stack's records for [deviceId], or fails the session.
-     *
-     * A provider that is absent, returns null or throws means "we cannot know what is on the
-     * card"; continuing would import blindly, so this throws instead of degrading.
-     */
-    private suspend fun resolveRecordsOrFail(
-        deviceId: UsbPtpDeviceId,
-        ptpSerial: String?,
-    ): SessionSyncRecords {
-        val provider = deviceSyncRecords ?: throw SyncRecordsUnavailableException()
-        return try {
-            provider.forDevice(deviceId, ptpSerial) ?: throw SyncRecordsUnavailableException()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SyncRecordsUnavailableException) {
-            throw e
-        } catch (e: Exception) {
-            throw SyncRecordsUnavailableException(e)
-        }
-    }
+                CameraSyncEnvironment(
+                    downloadDirectory = { fileDownloadPath?.let(::File) },
+                    transferListener = transferProxy,
+                    downloadedListener = downloadedProxy,
+                )
+            }
+        },
+        start = start,
+    )
 
     private suspend fun isCurrentOwner(session: CameraSession, claimedEpoch: Long): Boolean =
         stateMutex.withLock { currentSession === session && epoch == claimedEpoch }
@@ -886,21 +503,8 @@ class UsbPtpConnectionController internal constructor(
         failure: Exception,
     ) {
         val storageUnavailable = failure as? PtpStorageUnavailableException
-        val recordsUnavailable = failure as? SyncRecordsUnavailableException
-        val ingestUnavailable = failure as? CameraIngestUnavailableException
-        val handleUnavailable = failure as? CameraHandleSyncUnavailableException
-        val linkLost = failure as? CameraLinkLostException
-        val importStopped = failure as? CameraImportStoppedException
         disconnectInternal(
-            reason = when {
-                linkLost != null -> "camera_link_lost"
-                importStopped != null -> "sync_import_failed"
-                ingestUnavailable != null -> "sync_ingest_unavailable"
-                handleUnavailable != null -> "sync_handle_unavailable"
-                recordsUnavailable != null -> "sync_records_failed"
-                storageUnavailable != null -> "camera_storage_unavailable"
-                else -> "sync_failed"
-            },
+            reason = if (storageUnavailable != null) "camera_storage_unavailable" else "sync_failed",
             targetDeviceId = session.deviceId,
             cancelSync = false,
             errorDetail = storageUnavailable?.message,
@@ -941,8 +545,6 @@ class UsbPtpConnectionController internal constructor(
             if (currentSession == null && currentDeviceId == null && pendingPermissionDeviceId == null) {
                 connectedCameraSupportsDeletion = false
                 connectedCameraSupportsRemoteCapture = false
-                connectedCameraInfo = null
-                connectedSyncRecords = null
                 if (resetStateAfterDisconnect && _connectionState.value !is UsbPtpConnectionState.Idle) {
                     publishConnectionState(terminalState(targetDeviceId, reason, errorDetail))
                 }
@@ -960,8 +562,6 @@ class UsbPtpConnectionController internal constructor(
             syncJob = null
             connectedCameraSupportsDeletion = false
             connectedCameraSupportsRemoteCapture = false
-            connectedCameraInfo = null
-            connectedSyncRecords = null
             epoch += 1
             Teardown(
                 device = deviceToDisconnect,
@@ -971,7 +571,6 @@ class UsbPtpConnectionController internal constructor(
             )
         }
 
-        teardown.session?.let { released -> pendingPhotoChannel.clear(released) }
         if (cancelSync) {
             teardown.job?.cancel()
         }

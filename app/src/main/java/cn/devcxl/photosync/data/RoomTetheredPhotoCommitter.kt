@@ -45,14 +45,14 @@ class RoomTetheredPhotoCommitter(
 ) : TetheredPhotoCommitter {
 
     override suspend fun commit(photo: PhotoEntity, stagedPreview: File?, graphJson: String?): Long =
-        commitWithAiTagged(photo, stagedPreview, graphJson, null, null, null)
+        commitWithAi(photo, stagedPreview, graphJson, null, null)
 
     override suspend fun commitWithSubject(
         photo: PhotoEntity,
         stagedPreview: File?,
         graphJson: String?,
         subjectMaskPayload: ByteArray?
-    ): Long = commitWithAiTagged(photo, stagedPreview, graphJson, subjectMaskPayload, null, null)
+    ): Long = commitWithAi(photo, stagedPreview, graphJson, subjectMaskPayload, null)
 
     override suspend fun commitWithAi(
         photo: PhotoEntity,
@@ -60,40 +60,12 @@ class RoomTetheredPhotoCommitter(
         graphJson: String?,
         subjectMaskPayload: ByteArray?,
         skyMaskPayload: ByteArray?
-    ): Long = commitWithAiTagged(photo, stagedPreview, graphJson, subjectMaskPayload, skyMaskPayload, null)
-
-    override suspend fun commitTagged(
-        photo: PhotoEntity,
-        stagedPreview: File?,
-        graphJson: String?,
-        marker: ImportSuccessMarker?,
-    ): Long = commitWithAiTagged(photo, stagedPreview, graphJson, null, null, marker)
-
-    /**
-     * The one transaction: photo row, preset/edit row, and the success marker.
-     *
-     * [marker] runs inside [database.withTransaction], so its journal update commits with the
-     * photo row. A marker failure rolls the whole transaction back and [TetheredPhotoIngestor]
-     * keeps the complete file for a later retry instead of publishing a photo without a marker.
-     * A duplicate path (row already present) is deliberately NOT marked: that row belongs to a
-     * different photo, so the new-stack task must stay FILE_READY for a later look instead of
-     * being completed by path alone.
-     */
-    override suspend fun commitWithAiTagged(
-        photo: PhotoEntity,
-        stagedPreview: File?,
-        graphJson: String?,
-        subjectMaskPayload: ByteArray?,
-        skyMaskPayload: ByteArray?,
-        marker: ImportSuccessMarker?,
     ): Long {
         var publishedFile: File? = null
         return try {
             database.withTransaction {
                 val photoId = database.photoDao().insert(photo)
                 if (photoId <= 0L) {
-                    // A duplicate path is not this import. Never mark it as committed: the
-                    // caller sees Duplicate and the journal task stays FILE_READY.
                     photoId
                 } else {
                     val boundGraphJson = if (stagedPreview != null && stagedPreview.isFile) {
@@ -108,7 +80,6 @@ class RoomTetheredPhotoCommitter(
                             insertEditRow(photoId, target.absolutePath, boundGraphJson)
                         }
                     }
-                    marker?.markCommitted(photoId)
                     photoId
                 }
             }

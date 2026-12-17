@@ -73,34 +73,6 @@ interface TetheredPhotoCommitter {
         subjectMaskPayload: ByteArray?,
         skyMaskPayload: ByteArray?
     ): Long = commitWithSubject(photo, stagedPreview, graphJson, subjectMaskPayload)
-
-    /**
-     * Same transaction as [commit], plus a success marker that must commit with the row.
-     *
-     * The default ignores the marker and delegates to [commit], which is correct for the old
-     * stack and for hosts that do not keep an import journal. The production committer writes
-     * the marker inside the transaction.
-     */
-    suspend fun commitTagged(
-        photo: PhotoEntity,
-        stagedPreview: File?,
-        graphJson: String?,
-        marker: ImportSuccessMarker?,
-    ): Long = commit(photo, stagedPreview, graphJson)
-
-    /**
-     * Same transaction as [commitWithAi], plus the success marker.
-     *
-     * The default ignores the marker and delegates to [commitWithAi].
-     */
-    suspend fun commitWithAiTagged(
-        photo: PhotoEntity,
-        stagedPreview: File?,
-        graphJson: String?,
-        subjectMaskPayload: ByteArray?,
-        skyMaskPayload: ByteArray?,
-        marker: ImportSuccessMarker?,
-    ): Long = commitWithAi(photo, stagedPreview, graphJson, subjectMaskPayload, skyMaskPayload)
 }
 
 /**
@@ -172,17 +144,15 @@ class TetheredPhotoIngestor(
         objectHandle: Int?,
         isRaw: Boolean,
         isJpeg: Boolean,
-        marker: ImportSuccessMarker? = null,
     ): TetheredIngestResult {
         if (!isRaw && !isJpeg) return TetheredIngestResult.Ignored
-        return ingestMutex.withLock { ingest(file, objectHandle, isRaw, marker) }
+        return ingestMutex.withLock { ingest(file, objectHandle, isRaw) }
     }
 
     private suspend fun ingest(
         file: File,
         objectHandle: Int?,
         isRaw: Boolean,
-        marker: ImportSuccessMarker?,
     ): TetheredIngestResult {
         val preset = resolveActivePreset()
         val prepared = preparePreset(file, isRaw, preset)
@@ -195,7 +165,7 @@ class TetheredPhotoIngestor(
                 uriString = null,
                 objectHandle = objectHandle
             )
-            val photoId = commitStaged(photo, staged, file, isRaw, prepared, jobDir, marker)
+            val photoId = commitStaged(photo, staged, file, isRaw, prepared, jobDir)
             finishIngest(photoId, staged, preset)
         } finally {
             jobDir.deleteRecursively()
@@ -241,42 +211,39 @@ class TetheredPhotoIngestor(
         isRaw: Boolean,
         prepared: PreparedPreset?,
         jobDir: File,
-        marker: ImportSuccessMarker?,
     ): Long? {
-        val current = staged ?: return commitSafely(photo, null, marker)
+        val current = staged ?: return commitSafely(photo, null)
         if (current.subjectMaskPayload == null && current.skyMaskPayload == null) {
-            return commitSafely(photo, current, marker)
+            return commitSafely(photo, current)
         }
         return try {
-            commitSafely(photo, current, marker)
+            commitSafely(photo, current)
         } catch (maskUnavailable: SubjectMaskUnavailableException) {
             Timber.w(maskUnavailable, "LiveTetherPreset mask could not be stored; using the traditional grade")
             current.preview?.delete()
-            commitSafely(photo, stageFallbackPreview(file, isRaw, prepared, jobDir), marker)
+            commitSafely(photo, stageFallbackPreview(file, isRaw, prepared, jobDir))
         } catch (maskUnavailable: SkyMaskUnavailableException) {
             Timber.w(maskUnavailable, "LiveTetherPreset sky mask could not be stored; using the traditional grade")
             current.preview?.delete()
-            commitSafely(photo, stageFallbackPreview(file, isRaw, prepared, jobDir), marker)
+            commitSafely(photo, stageFallbackPreview(file, isRaw, prepared, jobDir))
         }
     }
 
     private suspend fun commitSafely(
         photo: PhotoEntity,
         staged: StagedPreview?,
-        marker: ImportSuccessMarker?,
     ): Long? = try {
         val subjectPayload = staged?.subjectMaskPayload
         val skyPayload = staged?.skyMaskPayload
         when {
-            subjectPayload != null || skyPayload != null -> committer.commitWithAiTagged(
+            subjectPayload != null || skyPayload != null -> committer.commitWithAi(
                 photo,
                 staged?.preview,
                 staged?.graphJson,
                 subjectPayload,
                 skyPayload,
-                marker
             )
-            else -> committer.commitTagged(photo, staged?.preview, staged?.graphJson, marker)
+            else -> committer.commit(photo, staged?.preview, staged?.graphJson)
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
