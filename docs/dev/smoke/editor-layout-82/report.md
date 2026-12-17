@@ -13,6 +13,8 @@
 | 设备 | Redmi K20 Pro Premium Edition |
 | 系统 | Android 11（API 30） |
 | 屏幕 | 1080×2340 @ 440dpi |
+| 前摄与挖孔 | 升降式前置摄像头，无物理挖孔；挖孔适配通过系统 overlay `com.android.internal.display.cutout.emulation.tall` 模拟验证，测后恢复 |
+| 系统导航模式 | 手势导航（`navigation_mode=2`） |
 | 连接方式 | 无线 ADB |
 | 应用 | `cn.devcxl.photosync` |
 | 版本 | 0.4.0（versionCode 8） |
@@ -43,9 +45,9 @@ at EditorActivity.onCompareChanged(EditorActivity.kt:705)
 | 检查项 | 结果 | 实测摘要 |
 | --- | --- | --- |
 | 真机主界面/真实照片加载 | 通过 | 3 张测试图，1/3 可见；主界面与编辑器正常；截图 01/02。 |
-| 挖孔/手势 insets 与正常横屏 | 通过 | topbar 避让状态栏（y=96..217，1080×2340@440dpi 横屏），内容无裁切/重叠；截图 02/03。 |
+| 挖孔模拟/手势 insets 与正常横屏 | 通过 | 系统 overlay `com.android.internal.display.cutout.emulation.tall` 模拟挖孔生效时，`dumpsys window displays` 报 `insets=Rect(132, 0 - 0, 0)`、`mFrameSize=2340x1080`；`action_bar_root/editorRoot at=132,0 size=2208x1080`，顶栏/画布/Rail 均在安全区无裁切重叠，无崩溃/ANR；手势导航 insets 按系统栏避让；正常横屏 topbar 避让状态栏（y=96..217，1080×2340@440dpi 横屏），内容无裁切/重叠；截图 02/03/19。 |
 | 正反横屏 | 通过 | 强制 `rotation=3` 验证反向横屏，仍为 2340×1080 横屏布局、无崩溃，随后恢复自动旋转；截图 14。 |
-| 七类全部入口 | 通过 | 预设/几何/影调/色彩/细节/人像/AI 均可从 Rail 打开抽屉；逐类检查子工具 chips 横向滚动首尾可达；实际交互抽样：影调曝光滑杆 +5EV、Undo/Redo 正常；几何裁切/液化等面板可开；色彩色温/HSL、细节清晰度、人像美肤、AI 主体/天空/RAW 降噪面板可达；AM 矩阵 #81 覆盖全部子工具/尺寸。抽屉无裁切越界；截图 03/15/16/17。 |
+| 七类全部入口 | 通过 | 预设/几何/影调/色彩/细节/人像/AI 均可从 Rail 打开抽屉；逐类检查子工具 chips 横向滚动首尾可达；实际交互抽样：影调曝光滑杆 +5EV、Undo/Redo 正常；几何裁切/液化等面板可开；色彩色温/HSL、细节清晰度、人像美肤、AI 主体/天空/RAW 降噪面板可达；自动矩阵 #81 覆盖全部子工具/尺寸。抽屉无裁切越界；截图 03/15/16/17。 |
 | 抽屉滚动/固定头/横向 chips | 通过 | Rail 与 chip 行可滚动到首尾（预设末项银盐黑白/用户预设，天空末项导入自拍天空；小窗 Rail 可滚动到 AI）；抽屉滚动正常；截图 03/16/17。 |
 | 预设保存与重命名（横屏软键盘） | 通过 | 编辑后点保存为预设，横屏输入对话框弹出输入框/取消/确定；输入 `SmokeTest` 保存成功；长按预设出现行内操作行（设为联机预设/重命名/删除），重命名 `SmokeRenamed` 成功；无 Toast，无 AlertDialog 样式 PopupMenu/旧模态；截图 04/05。 |
 | 预设行内删除确认 | 通过 | 点删除出现行内确认「删除预设「SmokeRenamed」？」取消/删除，确认后预设移除并回落无预设；截图 06。 |
@@ -67,7 +69,7 @@ at EditorActivity.onCompareChanged(EditorActivity.kt:705)
 
 ## 脱敏截图清单
 
-所有截图均已缩放到最大宽度 1280 并剥离元数据，另存为 JPEG（质量 85），仅包含合成/开源测试素材与编辑器界面。
+所有截图（共 17 张）均已缩放到最大宽度 1280 并剥离元数据，另存为 JPEG（质量 85），仅包含合成/开源测试素材与编辑器界面。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -87,6 +89,7 @@ at EditorActivity.onCompareChanged(EditorActivity.kt:705)
 | [16-small-640x320.jpg](16-small-640x320.jpg) | 640×320dp 单窗降级抽屉 |
 | [17-small-canvas.jpg](17-small-canvas.jpg) | 640×320dp 单窗降级画布与 Rail |
 | [18-sky-delete-confirm.jpg](18-sky-delete-confirm.jpg) | 自定义天空行内删除确认 |
+| [19-cutout-insets.jpg](19-cutout-insets.jpg) | 模拟挖孔 cutout insets 避让（editorRoot 从 x=132 起） |
 
 ## 结论
 
