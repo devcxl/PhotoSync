@@ -709,21 +709,17 @@ internal class EditorPanelController(
             return
         }
         if (spec.tool == EditorTool.CROP) {
-            val before = undoController.currentGraph
-            val target = spec.reset(before)
+            val beforeCrop = undoController.currentGraph.geometry.crop
+            val targetCrop = spec.reset(undoController.currentGraph).geometry.crop
+            pendingCropReset = if (targetCrop != beforeCrop) {
+                PendingCropReset(beforeCrop, targetCrop)
+            } else {
+                null
+            }
             commit(spec.parameterKey) { spec.reset(it) }
-            val after = undoController.currentGraph
-            when {
-                after.geometry.crop == target.geometry.crop -> {
-                    lockedAspect = null
-                    pendingCropReset = null
-                }
-                target.geometry.crop != before.geometry.crop -> {
-                    pendingCropReset = PendingCropReset(
-                        before = before.geometry.crop,
-                        target = target.geometry.crop
-                    )
-                }
+            if (undoController.currentGraph.geometry.crop == targetCrop) {
+                lockedAspect = null
+                pendingCropReset = null
             }
             return
         }

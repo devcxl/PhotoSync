@@ -504,6 +504,29 @@ class EditorDrawerNavigationTest {
     }
 
     @Test
+    fun shouldNotClearLockedAspectLater_whenCropResetConflictIsBlockedByAnotherModal() {
+        val cloudHost = installCloudGeometryGuard()
+        seedCroppedCloudGeometry()
+        val cropBefore = undo.currentGraph.geometry.crop
+        cloudHost.modalAvailable = false
+
+        doubleTap(cropChip())
+        ShadowLooper.idleMainLooper()
+
+        assertNull("blocked conflict must not store a dialog callback", cloudHost.conflictRemove)
+        assertNull(cloudHost.conflictCancel)
+        assertEquals(cropBefore, undo.currentGraph.geometry.crop)
+        assertFalse(undo.currentGraph.geometry.crop.isIdentity())
+        assertNotNull(panel.lockedAspect)
+
+        // The rejected reset target must not remain pending: reaching the identity crop later
+        // (for example via undo/redo) must not clear the lock by mistake.
+        undo.resetTo(EditGraph(geometry = GeometryOps()))
+        panel.refresh()
+        assertNotNull(panel.lockedAspect)
+    }
+
+    @Test
     fun shouldClearLockedAspectAndCloudLayer_whenCropResetConflictIsConfirmed() {
         val renderedLocks = mutableListOf<Float?>()
         val cloudHost = installCloudGeometryGuard {
@@ -1485,6 +1508,7 @@ class EditorDrawerNavigationTest {
         private val panel: EditorPanelController,
         private val onRender: () -> Unit = {}
     ) : EditorCloudHost {
+        var modalAvailable = true
         var conflictRemove: (() -> Unit)? = null
         var conflictCancel: (() -> Unit)? = null
 
@@ -1516,6 +1540,15 @@ class EditorDrawerNavigationTest {
         ) {
             conflictRemove = onRemoveLayer
             conflictCancel = onCancel
+        }
+
+        override fun requestGeometryConflictDialog(
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ): Boolean {
+            if (!modalAvailable) return false
+            showGeometryConflictDialog(onRemoveLayer, onCancel)
+            return true
         }
 
         override fun onGraphCommitted(graph: EditGraph) {
