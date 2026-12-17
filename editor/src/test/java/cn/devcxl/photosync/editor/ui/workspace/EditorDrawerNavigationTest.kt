@@ -529,50 +529,16 @@ class EditorDrawerNavigationTest {
     }
 
     private fun assertHorizontalChipsReachableAndSelectedVisible() {
-        assertChipRowReachable(binding.subToolChipScroll, binding.subToolChipContainer)
+        assertChipRowSelectedAndReachable(
+            binding.subToolChipScroll,
+            binding.subToolChipContainer
+        )
         if (binding.aspectChipScroll.visibility == View.VISIBLE) {
-            assertChipRowReachable(binding.aspectChipScroll, binding.aspectChipContainer)
-        }
-    }
-
-    private fun assertChipRowReachable(
-        scroll: HorizontalScrollView,
-        container: LinearLayout
-    ) {
-        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
-        assertTrue("${scroll.id} viewport must be positive", viewport > 0)
-        assertTrue("${container.id} must expose chips", container.childCount > 0)
-        val chips = (0 until container.childCount)
-            .map { container.getChildAt(it) }
-            .filterIsInstance<TextView>()
-        val selected = chips.firstOrNull { it.isSelected }
-        if (selected != null) {
-            assertTrue(
-                "selected chip '${selected.text}' left ${selected.left} < scrollX ${scroll.scrollX}",
-                selected.left >= scroll.scrollX
-            )
-            assertTrue(
-                "selected chip '${selected.text}' right ${selected.right} > " +
-                    "scrollX+viewport ${scroll.scrollX + viewport}",
-                selected.right <= scroll.scrollX + viewport + 1
+            assertChipRowSelectedAndReachable(
+                binding.aspectChipScroll,
+                binding.aspectChipContainer
             )
         }
-        scroll.scrollTo(0, 0)
-        ShadowLooper.idleMainLooper()
-        assertEquals(0, scroll.scrollX)
-        val first = container.getChildAt(0)
-        assertTrue("first chip must stay inside the start viewport", first.left >= 0)
-        if (container.width > viewport) {
-            scroll.scrollTo(container.width, 0)
-            ShadowLooper.idleMainLooper()
-            val lastChip = container.getChildAt(container.childCount - 1)
-            assertTrue(
-                "last chip ${lastChip.id} must be reachable at the end of the horizontal row",
-                lastChip.right <= scroll.scrollX + viewport + 1
-            )
-        }
-        scroll.scrollTo(0, 0)
-        ShadowLooper.idleMainLooper()
     }
 
     private data class MatrixScene(
@@ -1112,6 +1078,7 @@ class EditorDrawerNavigationTest {
     private fun assertSelectedChip(chip: TextView) {
         val drawable = chip.background as? ColorDrawable
         assertNotNull("chip '${chip.text}' must have a colour background", drawable)
+        assertTrue("chip '${chip.text}' must be marked selected", chip.isSelected)
         assertEquals(
             "chip '${chip.text}' should use the selected accent background",
             ContextCompat.getColor(binding.root.context, R.color.editor_accent_blue),

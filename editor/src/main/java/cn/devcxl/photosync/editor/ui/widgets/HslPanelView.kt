@@ -115,9 +115,13 @@ class HslPanelView @JvmOverloads constructor(
                 gravity = Gravity.CENTER
                 val padH = (CHIP_PAD_H_DP * density).toInt()
                 setPadding(padH, 0, padH, 0)
-                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, (CHIP_HEIGHT_DP * density).toInt()).apply {
+                layoutParams = LayoutParams(
+                    LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT
+                ).apply {
                     marginEnd = (CHIP_MARGIN_END_DP * density).toInt()
                 }
+                minimumHeight = (CHIP_HEIGHT_DP * density).toInt()
                 setTextColor(ContextCompat.getColor(context, R.color.editor_text_primary))
                 background = drawable
                 setOnClickListener {
@@ -143,6 +147,7 @@ class HslPanelView @JvmOverloads constructor(
             val drawable = bandDrawables.getValue(band)
             drawable.setColor(if (selected) selectedBgColor else idleBgColor)
             drawable.setStroke(((if (selected) 2.0f else 1.0f) * density).toInt(), swatch)
+            chip.isSelected = selected
             chip.alpha = if (selected || !shiftFor(currentHsl, band).isIdentity()) 1.0f else 0.72f
         }
         val shift = shiftFor(currentHsl, activeBand)

@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -76,24 +77,40 @@ class EditorFeedbackMigrationTest {
     }
 
     @Test
-    fun shouldResolveNoLegacyOverlayPillsOrSpinnerIdsFromResources() {
+    fun shouldResolveNoLegacyOverlayPillsStringsOrSpinnerIdsFromResources() {
         val application = RuntimeEnvironment.getApplication()
-        val pkg = application.packageName
         val removed = listOf(
             "exportProgressOverlay" to "id",
             "compareStatusPill" to "id",
             "newSyncedPhotoPill" to "id",
             "rawDenoiseIsoSpinner" to "id",
-            "editor_exporting_detail" to "id",
-            "bg_editor_progress_card" to "drawable"
+            "bg_editor_progress_card" to "drawable",
+            "editor_exporting_detail" to "string"
         )
         removed.forEach { (name, type) ->
-            assertEquals(
-                "Legacy resource $type/$name must stay removed",
-                0,
-                application.resources.getIdentifier(name, type, pkg)
-            )
+            assertResourceAbsent(application, name, type)
         }
+
+        // Guard self-check: a real existing string must be detected, and the guard must fail for it.
+        assertEquals(
+            R.string.editor_exporting,
+            application.resources.getIdentifier(
+                "editor_exporting",
+                "string",
+                application.packageName
+            )
+        )
+        assertThrows(AssertionError::class.java) {
+            assertResourceAbsent(application, "editor_exporting", "string")
+        }
+    }
+
+    private fun assertResourceAbsent(application: Application, name: String, type: String) {
+        assertEquals(
+            "Legacy resource $type/$name must stay removed",
+            0,
+            application.resources.getIdentifier(name, type, application.packageName)
+        )
     }
 
     @Test

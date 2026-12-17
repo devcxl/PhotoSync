@@ -13,7 +13,8 @@
         <TextView
             android:id="@+id/inpaintModePaintChip"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
+            android:layout_height="wrap_content"
+            android:minHeight="30dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
             android:focusable="true"
@@ -27,7 +28,8 @@
         <TextView
             android:id="@+id/inpaintModeEraseChip"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
+            android:layout_height="wrap_content"
+            android:minHeight="30dp"
             android:layout_marginStart="6dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
@@ -65,7 +67,8 @@
         <TextView
             android:id="@+id/inpaintClearButton"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
+            android:layout_height="wrap_content"
+            android:minHeight="30dp"
             android:layout_marginEnd="6dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
@@ -80,7 +83,8 @@
         <TextView
             android:id="@+id/inpaintConfirmButton"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
+            android:layout_height="wrap_content"
+            android:minHeight="30dp"
             android:background="@color/editor_accent_blue"
             android:clickable="true"
             android:focusable="true"
@@ -102,7 +106,8 @@
         <TextView
             android:id="@+id/inpaintQualityFineChip"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="wrap_content"
+            android:minHeight="26dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
             android:focusable="true"
@@ -116,7 +121,8 @@
         <TextView
             android:id="@+id/inpaintQualityFastChip"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="wrap_content"
+            android:minHeight="26dp"
             android:layout_marginStart="6dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
@@ -202,7 +208,8 @@
         <TextView
             android:id="@+id/inpaintBrushSmallChip"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="wrap_content"
+            android:minHeight="26dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
             android:focusable="true"
@@ -216,7 +223,8 @@
         <TextView
             android:id="@+id/inpaintBrushMediumChip"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="wrap_content"
+            android:minHeight="26dp"
             android:layout_marginStart="6dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"
@@ -231,7 +239,8 @@
         <TextView
             android:id="@+id/inpaintBrushLargeChip"
             android:layout_width="wrap_content"
-            android:layout_height="26dp"
+            android:layout_height="wrap_content"
+            android:minHeight="26dp"
             android:layout_marginStart="6dp"
             android:background="@color/editor_surface_elevated"
             android:clickable="true"

@@ -44,8 +44,9 @@ internal object PanelChipFactory {
             setPadding(paddingPx, 0, paddingPx, 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                heightPx
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginEnd = paddingPx / 3 }
+            minimumHeight = heightPx
             setTextColor(ContextCompat.getColor(context, R.color.editor_text_primary))
             isClickable = true
             isFocusable = true
@@ -56,6 +57,7 @@ internal object PanelChipFactory {
 
     /** Repaints [view] as selected (accent) or unselected (elevated surface). */
     fun applySelection(context: Context, view: TextView, selected: Boolean) {
+        view.isSelected = selected
         view.setBackgroundColor(
             ContextCompat.getColor(
                 context,

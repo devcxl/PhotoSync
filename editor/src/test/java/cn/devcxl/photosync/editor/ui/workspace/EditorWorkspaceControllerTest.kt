@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.View
+import android.view.View.MeasureSpec
 
 import androidx.appcompat.view.ContextThemeWrapper
 
@@ -21,11 +23,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.BaseLook
+import cn.devcxl.photosync.editor.ui.EditorTestWindow
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 
@@ -243,6 +247,165 @@ class EditorWorkspaceControllerTest {
         assertEquals(listOf(BaseLook.LINEAR_NEUTRAL), host.baseLooks)
         assertEquals(listOf(true, false), host.compareEvents)
     }
+
+    @Test
+    fun shouldHit44dpTopBarTargetsAtCornersEdgesAndCenter_viaRealTouchDispatch() {
+        val testWindow = EditorTestWindow()
+        testWindow.attach(binding.root)
+        try {
+            controller.bind()
+            assertTopBarTouchTargetsThroughRealDispatch()
+        } finally {
+            testWindow.close()
+        }
+    }
+
+    private fun assertTopBarTouchTargetsThroughRealDispatch() {
+        val scenarios = listOf(
+            "default" to EditorWorkspaceInsets.None,
+            "insets" to EditorWorkspaceInsets(left = 32f, top = 24f, bottom = 16f)
+        )
+        scenarios.forEach { (label, insets) ->
+            layoutRootForTouch(800f, 360f, insets)
+            val topBarRect = rectInRoot(binding.editorTopBar)
+
+            val actions = listOf(
+                TopBarAction(binding.btnDoneSlot, "done $label") { host.saveRequests },
+                TopBarAction(binding.btnUndoSlot, "undo $label") { host.undoRequests },
+                TopBarAction(binding.btnRedoSlot, "redo $label") { host.redoRequests },
+                TopBarAction(binding.btnExportSlot, "export $label") { host.exportRequests }
+            )
+            actions.forEach { action ->
+                val slotRect = rectInRoot(action.slot)
+                pointsWithin44dp(slotRect).forEach { (x, y) ->
+                    host.clear()
+                    tapAt(slotRect.left + x, slotRect.top + y)
+                    assertEquals(
+                        "${action.name} tap at ($x,$y) should trigger once",
+                        1,
+                        action.requests()
+                    )
+                    assertOtherTopBarActionsStayIdle(action.name, action.slot)
+                }
+            }
+
+            val compareSlotRect = rectInRoot(binding.btnCompareSlot)
+            pointsWithin44dp(compareSlotRect).forEach { (x, y) ->
+                host.clear()
+                val xRoot = compareSlotRect.left + x
+                val yRoot = compareSlotRect.top + y
+                dispatchAt(MotionEvent.ACTION_DOWN, xRoot, yRoot)
+                assertEquals("compare $label down at ($x,$y)", listOf(true), host.compareEvents)
+                dispatchAt(MotionEvent.ACTION_UP, xRoot, yRoot)
+                ShadowLooper.idleMainLooper()
+                assertEquals(
+                    "compare $label up at ($x,$y)",
+                    listOf(true, false),
+                    host.compareEvents
+                )
+                assertOtherTopBarActionsStayIdle("compare $label", binding.btnCompareSlot)
+            }
+
+            // Outside the 44dp slots: top bar padding and the canvas area below must not trigger.
+            host.clear()
+            tapAt(topBarRect.left + dp(2f), topBarRect.top + topBarRect.height() / 2f)
+            assertNoTopBarActionTriggered("top bar padding $label")
+            val doneRect = rectInRoot(binding.btnDoneSlot)
+            tapAt(doneRect.exactCenterX(), topBarRect.bottom + dp(2f))
+            assertNoTopBarActionTriggered("canvas below top bar $label")
+        }
+    }
+
+    private fun pointsWithin44dp(rect: android.graphics.Rect): List<Pair<Float, Float>> {
+        val width = rect.width().toFloat()
+        val height = rect.height().toFloat()
+        assertEquals("slot width must be 44dp", dp(44f), width, 0.5f)
+        assertEquals("slot height must be 44dp", dp(44f), height, 0.5f)
+        return listOf(
+            dp(1f) to dp(1f),
+            width - dp(1f) to dp(1f),
+            dp(1f) to height - dp(1f),
+            width - dp(1f) to height - dp(1f),
+            dp(2f) to height / 2f,
+            width / 2f to dp(2f),
+            width / 2f to height / 2f,
+            width - dp(2f) to height / 2f,
+            width / 2f to height - dp(2f)
+        )
+    }
+
+    private fun assertNoTopBarActionTriggered(label: String) {
+        assertEquals("$label triggered Done", 0, host.saveRequests)
+        assertEquals("$label triggered Undo", 0, host.undoRequests)
+        assertEquals("$label triggered Redo", 0, host.redoRequests)
+        assertEquals("$label triggered Export", 0, host.exportRequests)
+        assertTrue("$label triggered Compare", host.compareEvents.isEmpty())
+    }
+
+    private fun assertOtherTopBarActionsStayIdle(name: String, activeSlot: View) {
+        if (activeSlot !== binding.btnDoneSlot) assertEquals("$name touched Done", 0, host.saveRequests)
+        if (activeSlot !== binding.btnUndoSlot) assertEquals("$name touched Undo", 0, host.undoRequests)
+        if (activeSlot !== binding.btnRedoSlot) assertEquals("$name touched Redo", 0, host.redoRequests)
+        if (activeSlot !== binding.btnExportSlot) assertEquals("$name touched Export", 0, host.exportRequests)
+        if (activeSlot !== binding.btnCompareSlot) {
+            assertTrue("$name touched Compare", host.compareEvents.isEmpty())
+        }
+    }
+
+    private data class TopBarAction(
+        val slot: View,
+        val name: String,
+        val requests: () -> Int
+    )
+
+    private fun layoutRootForTouch(
+        widthDp: Float,
+        heightDp: Float,
+        insets: EditorWorkspaceInsets = EditorWorkspaceInsets.None
+    ) {
+        controller.updateWindowMetrics(widthDp, heightDp, insets)
+        val widthPx = Math.round(widthDp * density)
+        val heightPx = Math.round(heightDp * density)
+        binding.root.measure(
+            MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(heightPx, MeasureSpec.EXACTLY)
+        )
+        binding.root.layout(0, 0, widthPx, heightPx)
+        ShadowLooper.idleMainLooper()
+    }
+
+    private fun tapAt(x: Float, y: Float) {
+        dispatchAt(MotionEvent.ACTION_DOWN, x, y)
+        dispatchAt(MotionEvent.ACTION_UP, x, y)
+        ShadowLooper.idleMainLooper()
+    }
+
+    private fun dispatchAt(action: Int, x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(now, now, action, x, y, 0)
+        try {
+            binding.root.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun rectInRoot(view: View): android.graphics.Rect {
+        var left = 0
+        var top = 0
+        var current: View? = view
+        while (current != null && current !== binding.root) {
+            left += current.left
+            top += current.top
+            current = current.parent as? View
+        }
+        return android.graphics.Rect(left, top, left + view.width, top + view.height)
+    }
+
+    private fun dp(value: Float): Float = value * density
+
+    private val density: Float
+        get() = binding.root.resources.displayMetrics.density
 
     @Test
     fun shouldKeepProductionWorkspaceHostDefaultUnset_andAllowTestOverride() {

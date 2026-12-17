@@ -37,7 +37,7 @@
             <TextView
                 android:id="@+id/editorPresetNameCancel"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
                 android:background="@drawable/bg_editor_icon_btn"
                 android:clickable="true"
                 android:focusable="true"
@@ -52,7 +52,7 @@
             <TextView
                 android:id="@+id/editorPresetNameConfirm"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:background="@drawable/bg_editor_primary_icon_btn"
                 android:clickable="true"
