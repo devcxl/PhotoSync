@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui.workspace
 import java.io.File
 import java.io.InputStream
 
+import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
 import android.os.SystemClock
 import android.view.LayoutInflater
@@ -37,10 +38,13 @@ import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
+import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
+import cn.devcxl.photosync.editor.domain.GeometryOps
 import cn.devcxl.photosync.editor.domain.InpaintTileEta
 import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
 import cn.devcxl.photosync.editor.domain.LiquifyBrushSettings
@@ -50,8 +54,11 @@ import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
+import cn.devcxl.photosync.editor.ui.CloudGeometryGuard
+import cn.devcxl.photosync.editor.ui.EditorCloudHost
 import cn.devcxl.photosync.editor.ui.EditorTestWindow
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
+import cn.devcxl.photosync.editor.ui.gesture.CropHandleMath
 import cn.devcxl.photosync.editor.ui.gesture.EditorGroup
 import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.panels.EditorPanelController
@@ -62,6 +69,7 @@ import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
 import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
  * Seam under test: [EditorWorkspaceController] plus the real drawer-bound [EditorPanelController]
@@ -463,6 +471,51 @@ class EditorDrawerNavigationTest {
         assertEquals(EditorTool.CROP, controller.selectedTool)
         assertNull(panel.lockedAspect)
         assertTrue(undo.currentGraph.geometry.crop.isIdentity())
+    }
+
+    @Test
+    fun shouldKeepLockedAspectAndCloudCrop_whenCropResetConflictIsCancelled() {
+        val cloudHost = installCloudGeometryGuard()
+        seedCroppedCloudGeometry()
+        val cropBefore = undo.currentGraph.geometry.crop
+        val layerBefore = undo.currentGraph.cloudLayer
+
+        doubleTap(cropChip())
+        ShadowLooper.idleMainLooper()
+
+        assertNotNull("conflict sheet must ask before dropping cloud framing", cloudHost.conflictRemove)
+        assertNotNull(cloudHost.conflictCancel)
+        assertNotNull(panel.lockedAspect)
+        assertEquals(cropBefore, undo.currentGraph.geometry.crop)
+        assertFalse(undo.currentGraph.geometry.crop.isIdentity())
+
+        cloudHost.conflictCancel!!.invoke()
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(cropBefore, undo.currentGraph.geometry.crop)
+        assertEquals(layerBefore, undo.currentGraph.cloudLayer)
+        assertNotNull(panel.lockedAspect)
+    }
+
+    @Test
+    fun shouldClearLockedAspectAndCloudLayer_whenCropResetConflictIsConfirmed() {
+        val cloudHost = installCloudGeometryGuard()
+        seedCroppedCloudGeometry()
+
+        doubleTap(cropChip())
+        ShadowLooper.idleMainLooper()
+
+        assertNotNull("conflict sheet must ask before dropping cloud framing", cloudHost.conflictRemove)
+        assertNotNull(panel.lockedAspect)
+        assertNotNull(undo.currentGraph.cloudLayer)
+        assertFalse(undo.currentGraph.geometry.crop.isIdentity())
+
+        cloudHost.conflictRemove!!.invoke()
+        ShadowLooper.idleMainLooper()
+
+        assertNull(undo.currentGraph.cloudLayer)
+        assertTrue(undo.currentGraph.geometry.crop.isIdentity())
+        assertNull(panel.lockedAspect)
     }
 
     @Test
@@ -1278,6 +1331,44 @@ class EditorDrawerNavigationTest {
         }
     }
 
+    private fun installCloudGeometryGuard(): FakeCloudHost {
+        val cloudHost = FakeCloudHost(panel)
+        CloudGeometryGuard(
+            undoController = undo,
+            host = { cloudHost },
+            commit = { graph, parameterKey ->
+                undo.onParameterDrag(graph, parameterKey)
+                undo.onParameterRelease()
+                panel.refresh()
+            }
+        ).install(undo)
+        return cloudHost
+    }
+
+    private fun seedCroppedCloudGeometry() {
+        panelHost.previewAspectValue = 1.5f
+        val geometry = GeometryOps(crop = CropHandleMath.centredWithAspect(16f / 9f, 1.5f))
+        val layer = CloudEditLayerRef(
+            imageRelPath = "edits/1/cloud_layer_${"a".repeat(64)}.png",
+            sha256 = "a".repeat(64),
+            opacity = 100,
+            geometryDigest = CloudGeometryDigest.digest(geometry)
+        )
+        undo.resetTo(EditGraph(geometry = geometry, cloudLayer = layer))
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.GEOMETRY)
+        layout(800f, 360f)
+        panel.applyAspectPreset(EditorReadoutFormatter.presets.last())
+        assertNotNull(panel.lockedAspect)
+        ShadowLooper.idleMainLooper()
+    }
+
+    private fun cropChip(): TextView {
+        val chip = findByText(binding.subToolChipContainer, R.string.editor_tool_crop_modified)
+            ?: findByText(binding.subToolChipContainer, R.string.editor_tool_crop)
+        return checkNotNull(chip) { "crop chip must be present in the geometry chip row" }
+    }
+
     private fun modifyGraph(transform: (EditGraph) -> EditGraph) {
         undo.onParameterDrag(transform(undo.currentGraph), EditParameterKey.TONE_EXPOSURE)
         undo.onParameterRelease()
@@ -1373,6 +1464,53 @@ class EditorDrawerNavigationTest {
         override fun onExportRequested() = Unit
 
         override fun launchModelImport(importer: (InputStream) -> Unit) = Unit
+    }
+
+    private class FakeCloudHost(
+        private val panel: EditorPanelController
+    ) : EditorCloudHost {
+        var conflictRemove: (() -> Unit)? = null
+        var conflictCancel: (() -> Unit)? = null
+
+        override fun currentPostPassABitmap(): Bitmap? = null
+
+        override fun paintedMaskBitmap(): Bitmap? = null
+
+        override fun subjectMask(): SubjectMask? = null
+
+        override fun showProgress(labelRes: Int, initialPercent: Int): Long = 1L
+
+        override fun updateProgress(runId: Long, labelRes: Int, percent: Int) = Unit
+
+        override fun hideProgress(runId: Long) = Unit
+
+        override fun showFailure(runId: Long, labelRes: Int) = Unit
+
+        override fun isProgressRunCurrent(runId: Long): Boolean = false
+
+        override fun setProgressCancelHandler(runId: Long, handler: () -> Unit) = Unit
+
+        override fun showFeedback(messageRes: Int) = Unit
+
+        override fun showConsentDialog(onAccepted: () -> Unit) = Unit
+
+        override fun showGeometryConflictDialog(
+            onRemoveLayer: () -> Unit,
+            onCancel: () -> Unit
+        ) {
+            conflictRemove = onRemoveLayer
+            conflictCancel = onCancel
+        }
+
+        override fun onGraphCommitted(graph: EditGraph) {
+            panel.refresh()
+        }
+
+        override fun onGeometryChangeDiscarded(graph: EditGraph) {
+            panel.refresh()
+        }
+
+        override fun onCloudLayerPreviewChanged(layer: CloudEditLayerRef?) = Unit
     }
 
     private class FakePanelHost(

@@ -295,8 +295,11 @@ internal class EditorPanelController(
             selectTool(spec.tool, applyInstantAction = false)
         }
     )
+    private data class PendingCropReset(val before: CropRect, val target: CropRect)
+
     private var dialTool: EditorTool? = null
     private var released = false
+    private var pendingCropReset: PendingCropReset? = null
     private var lastGeometryTrigger: View? = null
 
     /** Session store of per-(category, tool) panel sub-selections. */
@@ -338,6 +341,7 @@ internal class EditorPanelController(
     fun release() {
         if (released) return
         released = true
+        pendingCropReset = null
         rawDenoisePanels.release()
         onControlsRefreshed = null
     }
@@ -346,6 +350,7 @@ internal class EditorPanelController(
     fun refresh() {
         if (released) return
         val graph = undoController.currentGraph
+        reconcilePendingCropReset(graph)
         chipRow.refresh(graph, currentTool)
         dialTool?.let { tool ->
             EditorToolCatalog.specFor(tool)?.let { binding.dialSeekBar.setValue(it.readValue(graph)) }
@@ -580,6 +585,7 @@ internal class EditorPanelController(
     /** Releases or installs the crop aspect lock and re-fits the crop rectangle. */
     fun applyAspectPreset(preset: CropAspectPreset, anchor: View? = null) {
         if (editLock.isLocked) return
+        pendingCropReset = null
         if (anchor != null) lastGeometryTrigger = anchor
         val frameAspect = host.previewAspect().takeIf { it.isFinite() && it > 0.0f } ?: 1.0f
         val aspect = preset.aspectOf(frameAspect)
@@ -691,9 +697,45 @@ internal class EditorPanelController(
             host.onResetAllRequested()
             return
         }
-        commit(spec.parameterKey) { spec.reset(it) }
         if (spec.tool == EditorTool.CROP) {
-            lockedAspect = null
+            val before = undoController.currentGraph
+            val target = spec.reset(before)
+            commit(spec.parameterKey) { spec.reset(it) }
+            val after = undoController.currentGraph
+            when {
+                after.geometry.crop == target.geometry.crop -> {
+                    lockedAspect = null
+                    pendingCropReset = null
+                }
+                target.geometry.crop != before.geometry.crop -> {
+                    pendingCropReset = PendingCropReset(
+                        before = before.geometry.crop,
+                        target = target.geometry.crop
+                    )
+                }
+            }
+            return
+        }
+        commit(spec.parameterKey) { spec.reset(it) }
+    }
+
+    /**
+     * Resolves a crop reset that was deferred by the cloud geometry guard.
+     *
+     * A target crop means the deferred commit finally landed; a different crop means another edit
+     * superseded it; the original crop keeps the pending state alive while the conflict sheet may
+     * still be open or was just cancelled.
+     */
+    private fun reconcilePendingCropReset(graph: EditGraph) {
+        val pending = pendingCropReset ?: return
+        val crop = graph.geometry.crop
+        when {
+            crop == pending.target -> {
+                lockedAspect = null
+                pendingCropReset = null
+            }
+            crop == pending.before -> Unit
+            else -> pendingCropReset = null
         }
     }
 
