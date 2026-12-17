@@ -188,6 +188,45 @@ class SonyProfileHandshakeTest {
         assertTrue("Missing 0x9202 rejection: $ptpLog", ptpLog.contains("op=0x9202") && ptpLog.contains("code=0x2005"))
     }
 
+    @Test
+    fun shouldFallbackToSdioV2_whenV3ExtDeviceInfoIsRejectedWithInvalidParameter() = runBlocking {
+        val logDir = tempFolder.newFolder("sony_v2_fallback")
+        val saltStore = InMemoryDiagnosticSaltStore("sony-v2-salt")
+        val store = RollingPtpDiagnosticStore(
+            directory = logDir,
+            saltStore = saltStore,
+            writerDispatcher = Dispatchers.Unconfined
+        )
+        val transport = SonyHandshakeFakeTransport(
+            deviceInfoPayload = sonyDeviceInfoPayload(
+                model = "ILCE-7M3",
+                serial = "SONY-A7M3-SECRET",
+                operations = intArrayOf(
+                    PtpOp.GET_DEVICE_INFO,
+                    PtpOp.OPEN_SESSION,
+                    PtpOp.CLOSE_SESSION,
+                    SonyProfile.OP_SDIO_CONNECT,
+                    SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+                )
+            ),
+            extDeviceInfoStatusCode = 0x201d,
+            acceptV2Fallback = true,
+        )
+
+        connectAndOpenSonySession(transport, store)
+
+        val extInfoCalls = transport.recordedCommands.filter {
+            it.opcode == SonyProfile.OP_GET_EXTENDED_DEVICE_INFO
+        }
+        assertEquals(
+            listOf(
+                RecordedCommand(SonyProfile.OP_GET_EXTENDED_DEVICE_INFO, containerLength = 20, params = listOf(0x12c, 1)),
+                RecordedCommand(SonyProfile.OP_GET_EXTENDED_DEVICE_INFO, containerLength = 16, params = listOf(0x00c8)),
+            ),
+            extInfoCalls,
+        )
+    }
+
     private suspend fun connectAndOpenSonySession(
         transport: SonyHandshakeFakeTransport,
         store: RollingPtpDiagnosticStore
@@ -257,7 +296,8 @@ class SonyProfileHandshakeTest {
     private class SonyHandshakeFakeTransport(
         private val deviceInfoPayload: ByteArray,
         private val extDeviceInfoStatusCode: Int = PtpStatus.OK,
-        private val extDeviceInfoRespParam: Int? = null
+        private val extDeviceInfoRespParam: Int? = null,
+        private val acceptV2Fallback: Boolean = false,
     ) : PtpTransport {
 
         val recordedCommands = mutableListOf<RecordedCommand>()
@@ -279,9 +319,11 @@ class SonyProfileHandshakeTest {
                 PtpOp.OPEN_SESSION, PtpOp.CLOSE_SESSION -> enqueueResponse(PtpStatus.OK, header.transactionId)
                 SonyProfile.OP_SDIO_CONNECT -> enqueueDataAndResponse(header.code, header.transactionId, ByteArray(8))
                 SonyProfile.OP_GET_EXTENDED_DEVICE_INFO -> {
-                    if (extDeviceInfoStatusCode == PtpStatus.OK) {
+                    val isV2Request = params == listOf(0x00c8)
+                    if (extDeviceInfoStatusCode == PtpStatus.OK || (acceptV2Fallback && isV2Request)) {
+                        val version = if (isV2Request) 0x00c8 else 0x012c
                         val payload = PtpByteWriter()
-                            .u16(0x012c)
+                            .u16(version)
                             .u32(0)
                             .u32(0)
                             .build()

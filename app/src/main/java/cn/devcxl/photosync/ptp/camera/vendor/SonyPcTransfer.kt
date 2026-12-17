@@ -32,9 +32,21 @@ internal class SonyEventChannel(
     override val description: String = "Sony PC transfer (0x9209/0xD215)"
 
     private var lastReady = false
+    private var lastQueuedCount = 0
     private var lastImageId: Long? = null
     private var lastShootingFileInfo: Int? = null
+    private var importsForZeroCountImageId = 0
     private var reportedMissing = false
+
+    override fun onObjectImported(handle: Int) {
+        if (handle != SONY_PC_TRANSFER_HANDLE) return
+        // Re-arm immediately after draining one RAM object so paired RAW+JPEG (e.g. 0x8002 ->
+        // 0x8001) or burst shots queued behind 0xFFFFC001 are pulled on the very next poll.
+        lastReady = false
+        if (lastQueuedCount == 0 && lastImageId != null) {
+            importsForZeroCountImageId += 1
+        }
+    }
 
     override fun poll(): List<CameraEvent> {
         val properties = SonyDeviceProperties.read(session, protocolVersion)
@@ -52,6 +64,8 @@ internal class SonyEventChannel(
         }
 
         val value = shootingFileInfo.currentValue.toInt()
+        val queuedCount = value and COUNT_MASK
+        val ready = value and READY_FLAG != 0
         if (value != lastShootingFileInfo) {
             lastShootingFileInfo = value
             diagnosticSink.record(
@@ -59,31 +73,46 @@ internal class SonyEventChannel(
                 event = "sony_shooting_file_info",
                 fields = linkedMapOf(
                     "value" to "0x%04x".format(Locale.US, value),
-                    "ready" to (value and READY_FLAG != 0),
+                    "ready" to ready,
+                    "queued" to queuedCount,
                 )
             )
         }
-        val ready = value and READY_FLAG != 0
         if (!ready) {
             lastReady = false
+            lastQueuedCount = 0
+            importsForZeroCountImageId = 0
             return emptyList()
         }
 
         val imageId = properties[SonyProp.IMAGE_ID]?.currentValue
         if (imageId != null) {
-            if (imageId == lastImageId) {
-                return emptyList()
+            if (imageId != lastImageId) {
+                lastImageId = imageId
+                lastReady = true
+                lastQueuedCount = queuedCount
+                importsForZeroCountImageId = 0
+                return listOf(objectReady("image_id=0x%x".format(Locale.US, imageId), value))
             }
-            lastImageId = imageId
-            lastReady = true
-            return listOf(objectReady("image_id=0x%x".format(Locale.US, imageId), value))
-        }
-
-        if (lastReady) {
+            if (queuedCount > 0 && (!lastReady || queuedCount != lastQueuedCount)) {
+                lastReady = true
+                lastQueuedCount = queuedCount
+                return listOf(objectReady("queue=$queuedCount,image_id=0x%x".format(Locale.US, imageId), value))
+            }
+            if (queuedCount == 0 && !lastReady && importsForZeroCountImageId < MAX_ZERO_COUNT_PAIR_IMPORTS) {
+                lastReady = true
+                return listOf(objectReady("pair,image_id=0x%x".format(Locale.US, imageId), value))
+            }
             return emptyList()
         }
+
+        if (lastReady && (queuedCount == 0 || queuedCount == lastQueuedCount)) {
+            return emptyList()
+        }
+        val reason = if (queuedCount > 0 && lastReady) "queue=$queuedCount" else "edge"
         lastReady = true
-        return listOf(objectReady("edge", value))
+        lastQueuedCount = queuedCount
+        return listOf(objectReady(reason, value))
     }
 
     private fun objectReady(reason: String, value: Int): CameraEvent {
@@ -104,6 +133,9 @@ internal class SonyEventChannel(
 
     private companion object {
         const val READY_FLAG = 0x8000
+        const val COUNT_MASK = 0x7FFF
+        /** Bounds follow-up drains on count-less (0x8000) firmware to at most one JPEG+RAW pair. */
+        const val MAX_ZERO_COUNT_PAIR_IMPORTS = 2
     }
 }
 

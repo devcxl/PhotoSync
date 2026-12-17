@@ -40,6 +40,14 @@ internal interface CameraEventChannel {
 
     /** Reads one batch of events. Returns an empty list when nothing happened. */
     fun poll(): List<CameraEvent>
+
+    /**
+     * Notifies the channel that an object it announced finished importing.
+     *
+     * Used by fixed-handle RAM queues (such as Sony PC Remote `0xFFFFC001`) so the next poll
+     * can immediately drain any remaining RAW+JPEG or burst object queued behind it.
+     */
+    fun onObjectImported(handle: Int) = Unit
 }
 
 /**
