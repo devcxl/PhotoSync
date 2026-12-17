@@ -8,23 +8,18 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-import cn.devcxl.photosync.data.entity.CameraImportJobEntity
 import cn.devcxl.photosync.data.entity.PhotoEditEntity
 import cn.devcxl.photosync.data.entity.PhotoEntity
 import cn.devcxl.photosync.data.entity.SyncDevice
-import cn.devcxl.photosync.data.entity.SyncPendingEntryEntity
-import cn.devcxl.photosync.data.entity.SyncRecordEntryEntity
-import cn.devcxl.photosync.data.entity.SyncRecordStateEntity
 import cn.devcxl.photosync.data.entity.UserPresetEntity
 
 /**
  * The app database.
  *
- * Rollback contract: going back to the old PTP stack ships a **higher versionCode build with
- * the same schema** (schema 10 after journal descriptor persistence); there is deliberately no downgrade
- * path and no destructive fallback. A database that cannot be migrated makes Room fail loudly
- * instead of dropping tables, so a version mistake can never wipe a user's photos or sync
- * records. Every upgrade path is an additive migration.
+ * Schema versions 5 through 10 existed only on development builds for the retired experimental
+ * libgphoto2 sync ledger and import journal. Version 11 drops those unused tables while leaving
+ * `sync_device`, `photos`, `photo_edits` and `user_presets` intact so both v0.4.0 (v4) users and
+ * development installs (v5..v10) upgrade cleanly without losing data.
  *
  * @author devcxl
  */
@@ -34,12 +29,8 @@ import cn.devcxl.photosync.data.entity.UserPresetEntity
         PhotoEntity::class,
         PhotoEditEntity::class,
         UserPresetEntity::class,
-        SyncRecordStateEntity::class,
-        SyncRecordEntryEntity::class,
-        SyncPendingEntryEntity::class,
-        CameraImportJobEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -50,12 +41,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun photoEditDao(): PhotoEditDao
 
     abstract fun userPresetDao(): UserPresetDao
-
-    /** The new stack's own bookkeeping; see `data/sync/SyncLedger.kt` for the boundary. */
-    abstract fun syncRecordDao(): SyncRecordDao
-
-    /** The new stack's import journal; committed rows are the success markers. */
-    abstract fun cameraImportJobDao(): CameraImportJobDao
 
     companion object {
         @Volatile
@@ -105,170 +90,40 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        /**
-         * Adds the new stack's per-device bookkeeping.
-         *
-         * Plain `CREATE TABLE IF NOT EXISTS` statements only: the legacy `sync_device` row and
-         * every photo stay exactly as they are, so an upgrade is additive and a rollback still
-         * finds the old record intact.
-         */
-        internal val MIGRATION_4_5_STATEMENTS = listOf(
-            """
-            CREATE TABLE IF NOT EXISTS `sync_record_state` (
-                `device_uuid` TEXT NOT NULL,
-                `format_version` INTEGER NOT NULL,
-                `reconciled_at` INTEGER NOT NULL,
-                PRIMARY KEY(`device_uuid`)
-            )
-            """.trimIndent(),
-            """
-            CREATE TABLE IF NOT EXISTS `sync_record_entries` (
-                `row_key` TEXT NOT NULL,
-                `device_uuid` TEXT NOT NULL,
-                `format_version` INTEGER NOT NULL,
-                `storage_key` TEXT,
-                `strong_id` TEXT,
-                `folder` TEXT,
-                `file_name` TEXT,
-                `size_bytes` INTEGER,
-                `modified_at` INTEGER,
-                `occurrence_index` INTEGER NOT NULL,
-                `kind` TEXT NOT NULL,
-                `recorded_at` INTEGER NOT NULL,
-                `source` TEXT NOT NULL,
-                `stale` INTEGER NOT NULL,
-                PRIMARY KEY(`row_key`)
-            )
-            """.trimIndent(),
-            "CREATE INDEX IF NOT EXISTS `index_sync_record_entries_device_uuid` " +
-                "ON `sync_record_entries` (`device_uuid`)",
-            """
-            CREATE TABLE IF NOT EXISTS `sync_pending_entries` (
-                `row_key` TEXT NOT NULL,
-                `device_uuid` TEXT NOT NULL,
-                `format_version` INTEGER NOT NULL,
-                `storage_key` TEXT,
-                `strong_id` TEXT,
-                `folder` TEXT,
-                `file_name` TEXT,
-                `size_bytes` INTEGER,
-                `modified_at` INTEGER,
-                `occurrence_index` INTEGER NOT NULL,
-                `reason` TEXT NOT NULL,
-                `queued_at` INTEGER NOT NULL,
-                PRIMARY KEY(`row_key`)
-            )
-            """.trimIndent(),
-            "CREATE INDEX IF NOT EXISTS `index_sync_pending_entries_device_uuid` " +
-                "ON `sync_pending_entries` (`device_uuid`)"
+        internal val RETIRE_GPHOTO2_TABLES_STATEMENTS = listOf(
+            "DROP TABLE IF EXISTS `sync_record_state`",
+            "DROP TABLE IF EXISTS `sync_record_entries`",
+            "DROP TABLE IF EXISTS `sync_pending_entries`",
+            "DROP TABLE IF EXISTS `camera_import_jobs`",
         )
 
-        internal val MIGRATION_4_5 = object : Migration(4, 5) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_4_5_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+        private fun retireGphoto2Migration(startVersion: Int): Migration =
+            object : Migration(startVersion, 11) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    RETIRE_GPHOTO2_TABLES_STATEMENTS.forEach { sql -> db.execSQL(sql) }
+                }
             }
-        }
 
-        /**
-         * Adds the new stack's import journal.
-         *
-         * Additive only: the journal is a new table, so the old stack's rows and every photo
-         * stay exactly as they are.
-         */
-        internal val MIGRATION_5_6_STATEMENTS = listOf(
-            """
-            CREATE TABLE IF NOT EXISTS `camera_import_jobs` (
-                `job_key` TEXT NOT NULL,
-                `device_key` TEXT NOT NULL,
-                `state` TEXT NOT NULL,
-                `media_kind` TEXT NOT NULL,
-                `partial_path` TEXT,
-                `photo_path` TEXT,
-                `photo_id` INTEGER,
-                `storage_key` TEXT,
-                `strong_id` TEXT,
-                `folder` TEXT,
-                `file_name` TEXT,
-                `size_bytes` INTEGER,
-                `modified_at` INTEGER,
-                `occurrence_index` INTEGER NOT NULL,
-                `attempts` INTEGER NOT NULL,
-                `created_at` INTEGER NOT NULL,
-                `updated_at` INTEGER NOT NULL,
-                PRIMARY KEY(`job_key`)
-            )
-            """.trimIndent(),
-            "CREATE INDEX IF NOT EXISTS `index_camera_import_jobs_device_key` " +
-                "ON `camera_import_jobs` (`device_key`)",
-            "CREATE INDEX IF NOT EXISTS `index_camera_import_jobs_state` " +
-                "ON `camera_import_jobs` (`state`)"
+        /** Direct upgrades from v0.4.0 (v4) and any v5..v10 dev schema to v11. */
+        internal val MIGRATION_4_11 = retireGphoto2Migration(4)
+        internal val MIGRATION_5_11 = retireGphoto2Migration(5)
+        internal val MIGRATION_6_11 = retireGphoto2Migration(6)
+        internal val MIGRATION_7_11 = retireGphoto2Migration(7)
+        internal val MIGRATION_8_11 = retireGphoto2Migration(8)
+        internal val MIGRATION_9_11 = retireGphoto2Migration(9)
+        internal val MIGRATION_10_11 = retireGphoto2Migration(10)
+
+        internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_11,
+            MIGRATION_5_11,
+            MIGRATION_6_11,
+            MIGRATION_7_11,
+            MIGRATION_8_11,
+            MIGRATION_9_11,
+            MIGRATION_10_11,
         )
-
-        internal val MIGRATION_5_6 = object : Migration(5, 6) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_5_6_STATEMENTS.forEach { sql -> db.execSQL(sql) }
-            }
-        }
-
-        /**
-         * Records the publish intent (target path, size and digest) on the import journal.
-         *
-         * Additive columns only; existing PENDING/FILE_READY/COMMITTED rows keep working.
-         */
-        internal val MIGRATION_6_7_STATEMENTS = listOf(
-            "ALTER TABLE `camera_import_jobs` ADD COLUMN `publish_bytes` INTEGER",
-            "ALTER TABLE `camera_import_jobs` ADD COLUMN `publish_digest` TEXT",
-        )
-
-        internal val MIGRATION_6_7 = object : Migration(6, 7) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_6_7_STATEMENTS.forEach { sql -> db.execSQL(sql) }
-            }
-        }
-
-        /**
-         * Adds the camera object format to ledger/pending rows so a later camera delete can
-         * verify the exact imported object instead of trusting a reused handle.
-         */
-        internal val MIGRATION_7_8_STATEMENTS = listOf(
-            "ALTER TABLE `sync_record_entries` ADD COLUMN `object_format` INTEGER",
-            "ALTER TABLE `sync_pending_entries` ADD COLUMN `object_format` INTEGER",
-        )
-
-        internal val MIGRATION_7_8 = object : Migration(7, 8) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_7_8_STATEMENTS.forEach { sql -> db.execSQL(sql) }
-            }
-        }
-
-        /**
-         * Binds an imported ledger row to the local photo row created together with it, so a
-         * later camera delete must match the selected photoId. Existing rows keep NULL and are
-         * safely refused for deletion until re-imported with an association.
-         */
-        internal val MIGRATION_8_9_STATEMENTS = listOf(
-            "ALTER TABLE `sync_record_entries` ADD COLUMN `photo_id` INTEGER",
-        )
-
-        internal val MIGRATION_8_9 = object : Migration(8, 9) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_8_9_STATEMENTS.forEach { sql -> db.execSQL(sql) }
-            }
-        }
-
-        /**
-         * Persists the complete original object descriptor on the import journal so recovery
-         * and retry never replace it with a later session's detail for a reused handle.
-         */
-        internal val MIGRATION_9_10_STATEMENTS = listOf(
-            "ALTER TABLE `camera_import_jobs` ADD COLUMN `object_format` INTEGER",
-        )
-
-        internal val MIGRATION_9_10 = object : Migration(9, 10) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_9_10_STATEMENTS.forEach { sql -> db.execSQL(sql) }
-            }
-        }
 
         @JvmStatic
         fun getInstance(context: Context): AppDatabase {
@@ -278,16 +133,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "photosync.db"
                 )
-                    .addMigrations(
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                        MIGRATION_6_7,
-                        MIGRATION_7_8,
-                        MIGRATION_8_9,
-                        MIGRATION_9_10,
-                    )
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }

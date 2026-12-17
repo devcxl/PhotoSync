@@ -37,5 +37,4 @@ dependencyResolutionManagement {
 rootProject.name = "PhotoSync"
 include ':app'
 include ':editor'
-include ':gphoto2'
 include ':libraw'

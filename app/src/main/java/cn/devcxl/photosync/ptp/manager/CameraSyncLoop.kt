@@ -46,7 +46,7 @@ internal class CameraSyncLoop(
                 Timber.d("Sync loop skipped, camera was released while preparing")
                 return@launch
             }
-            session.runPreparedSync(prepared)
+            session.runSync(prepared)
         } catch (e: CancellationException) {
             Timber.d("Sync loop cancelled")
             throw e
