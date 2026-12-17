@@ -187,8 +187,12 @@ class EditorActivity : AppCompatActivity(),
             host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost(),
             statusSlot = statusSlot,
             editLock = editLock
-        ).also { it.bind() }
+        )
+        // Initialize every action host before bind(): the first layout callback synchronously
+        // reaches the workspace host (compare reset, canvas resize and redraw), which dispatches
+        // through gestureHost/renderCoordinator.
         initActionHosts()
+        workspaceController.bind()
         panel.onControlsRefreshed = { workspaceController.refreshEditLockViews() }
         restoreNavigationOrSelectDefault(savedInstanceState)
         loadInitialPhotoAndEditState()
