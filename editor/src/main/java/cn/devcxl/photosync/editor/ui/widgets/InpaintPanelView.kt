@@ -8,7 +8,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.domain.InpaintTileEta
@@ -16,6 +15,7 @@ import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
 import cn.devcxl.photosync.editor.ui.InpaintBrushSize
 import cn.devcxl.photosync.editor.ui.InpaintPanelHost
+import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 
 /**
  * Tier-1 panel of the AI > 消除 tool: paint/erase mode, brush diameter, quality mode, workload,
@@ -211,13 +211,8 @@ class InpaintPanelView @JvmOverloads constructor(
     }
 
     private fun styleChip(chip: TextView, selected: Boolean) {
-        chip.setBackgroundColor(
-            ContextCompat.getColor(
-                context,
-                if (selected) R.color.editor_accent_blue else R.color.editor_surface_elevated
-            )
-        )
-        chip.alpha = if (selected) 1.0f else 0.75f
+        PanelChipFactory.applySelection(context, chip, selected)
+        chip.alpha = if (selected) 1.0f else 0.85f
     }
 
     private fun refreshBrushValue() {

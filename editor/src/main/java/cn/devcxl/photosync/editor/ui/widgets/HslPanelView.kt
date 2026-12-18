@@ -1,10 +1,10 @@
 package cn.devcxl.photosync.editor.ui.widgets
 
 import android.content.Context
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.view.Gravity
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -14,8 +14,8 @@ import cn.devcxl.photosync.editor.domain.HslBandShift
 import cn.devcxl.photosync.editor.domain.HslOps
 
 /**
- * 8-band OKLCH HSL mixer panel: colored band chips (`Red .. Magenta`) plus Hue / Saturation /
- * Luminance [DialSeekBar] controls with live value read-outs.
+ * 8-band OKLCH HSL mixer panel: 4x2 colored band grid (`Red .. Magenta`) plus full-width two-line
+ * Hue / Saturation / Luminance [LabeledDialRow] controls with live value read-outs.
  */
 class HslPanelView @JvmOverloads constructor(
     context: Context,
@@ -49,8 +49,8 @@ class HslPanelView @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private val bandViews = mutableMapOf<Band, TextView>()
     private val bandDrawables = mutableMapOf<Band, GradientDrawable>()
-    private val selectedBgColor = ContextCompat.getColor(context, R.color.editor_surface_elevated)
-    private val idleBgColor = ContextCompat.getColor(context, R.color.editor_bg)
+    private val selectedBgColor = ContextCompat.getColor(context, R.color.editor_surface_chip)
+    private val idleBgColor = ContextCompat.getColor(context, R.color.editor_surface_card)
 
     private val hueRow = createBandRow(R.string.editor_hsl_hue) { shift, v -> shift.copy(hue = v) }
     private val satRow = createBandRow(R.string.editor_hsl_saturation) { shift, v -> shift.copy(saturation = v) }
@@ -61,7 +61,7 @@ class HslPanelView @JvmOverloads constructor(
 
     init {
         orientation = VERTICAL
-        addView(buildBandRow())
+        addView(buildBandGrid())
         addView(hueRow.rowView)
         addView(satRow.rowView)
         addView(lumaRow.rowView)
@@ -102,10 +102,14 @@ class HslPanelView @JvmOverloads constructor(
         onStopTracking = { listener?.onStopTrackingTouch() }
     )
 
-    private fun buildBandRow(): HorizontalScrollView {
-        val row = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+    private fun buildBandGrid(): SidebarFlowLayout {
+        val grid = SidebarFlowLayout(context).apply {
+            columnCount = BAND_COLUMNS
+            horizontalSpacingPx = (CHIP_GAP_DP * density).toInt()
+            verticalSpacingPx = (CHIP_GAP_DP * density).toInt()
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = (4.0f * density).toInt()
+            }
         }
         Band.entries.forEach { band ->
             val drawable = GradientDrawable().apply { cornerRadius = CHIP_CORNER_DP * density }
@@ -113,17 +117,13 @@ class HslPanelView @JvmOverloads constructor(
                 setText(band.labelRes)
                 textSize = 11.0f
                 gravity = Gravity.CENTER
-                val padH = (CHIP_PAD_H_DP * density).toInt()
-                setPadding(padH, 0, padH, 0)
-                layoutParams = LayoutParams(
-                    LayoutParams.WRAP_CONTENT,
-                    LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginEnd = (CHIP_MARGIN_END_DP * density).toInt()
-                }
+                val padV = (4.0f * density).toInt()
+                setPadding(0, padV, 0, padV)
                 minimumHeight = (CHIP_HEIGHT_DP * density).toInt()
                 setTextColor(ContextCompat.getColor(context, R.color.editor_text_primary))
                 background = drawable
+                isClickable = true
+                isFocusable = true
                 setOnClickListener {
                     activeBand = band
                     refreshUi()
@@ -131,13 +131,9 @@ class HslPanelView @JvmOverloads constructor(
             }
             bandViews[band] = chip
             bandDrawables[band] = drawable
-            row.addView(chip)
+            grid.addView(chip)
         }
-        return HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            addView(row)
-        }
+        return grid
     }
 
     private fun refreshUi() {
@@ -148,6 +144,7 @@ class HslPanelView @JvmOverloads constructor(
             drawable.setColor(if (selected) selectedBgColor else idleBgColor)
             drawable.setStroke(((if (selected) 2.0f else 1.0f) * density).toInt(), swatch)
             chip.isSelected = selected
+            chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
             chip.alpha = if (selected || !shiftFor(currentHsl, band).isIdentity()) 1.0f else 0.72f
         }
         val shift = shiftFor(currentHsl, activeBand)
@@ -182,9 +179,9 @@ class HslPanelView @JvmOverloads constructor(
         private const val SLIDER_MIN = -100.0f
         private const val SLIDER_MAX = 100.0f
         private const val SLIDER_ZERO_SNAP = 2.0f
-        private const val CHIP_HEIGHT_DP = 32.0f
-        private const val CHIP_PAD_H_DP = 11.0f
-        private const val CHIP_MARGIN_END_DP = 6.0f
-        private const val CHIP_CORNER_DP = 16.0f
+        private const val BAND_COLUMNS = 4
+        private const val CHIP_HEIGHT_DP = 30.0f
+        private const val CHIP_GAP_DP = 6.0f
+        private const val CHIP_CORNER_DP = 8.0f
     }
 }

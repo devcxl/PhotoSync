@@ -38,6 +38,8 @@
     <string name="editor_tool_rotate_flip_modified">旋转 •</string>
     <string name="editor_rotate_ccw">逆时针旋转 90°</string>
     <string name="editor_rotate_cw">顺时针旋转 90°</string>
+    <string name="editor_rotate_ccw_short">左旋 90°</string>
+    <string name="editor_rotate_cw_short">右旋 90°</string>
     <string name="editor_rotate_reset">重置方向</string>
     <string name="editor_orientation_flip_h_tag">水平翻转</string>
     <string name="editor_orientation_flip_v_tag">垂直翻转</string>

@@ -85,14 +85,21 @@ internal class LiquifyBrushPanelController(
     private fun setupModeChips() {
         binding.liquifyModeChipContainer.removeAllViews()
         modeChips.clear()
-        LiquifyBrushMode.entries.forEach { mode ->
+        LiquifyBrushMode.entries.forEachIndexed { index, mode ->
             val chip = PanelChipFactory.create(
                 context = context,
                 labelRes = mode.labelRes(),
                 heightPx = (MODE_CHIP_HEIGHT_DP * density).toInt(),
-                textSizeSp = 11.0f,
+                textSizeSp = 11.5f,
                 paddingPx = (CHIP_PADDING_DP * density).toInt()
             )
+            chip.layoutParams = android.widget.LinearLayout.LayoutParams(
+                0,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                1.0f
+            ).apply {
+                if (index > 0) marginStart = (4.0f * density).toInt()
+            }
             chip.setOnClickListener { update { it.withMode(mode) } }
             modeChips[mode] = chip
             binding.liquifyModeChipContainer.addView(chip)

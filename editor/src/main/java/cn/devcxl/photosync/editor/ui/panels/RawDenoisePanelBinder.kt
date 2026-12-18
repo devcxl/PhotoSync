@@ -167,8 +167,10 @@ internal class RawDenoisePanelBinder(
         if (lastManual != manual) isoSelectorExpanded = manual
         lastManual = manual
         isManualMode = manual
-        binding.rawDenoiseIsoAutoChip.alpha = if (!manual) 1.0f else 0.6f
-        binding.rawDenoiseIsoManualChip.alpha = if (manual) 1.0f else 0.6f
+        binding.rawDenoiseIsoAutoChip.alpha = if (!manual) 1.0f else 0.85f
+        binding.rawDenoiseIsoManualChip.alpha = if (manual) 1.0f else 0.85f
+        PanelChipFactory.applySelection(context, binding.rawDenoiseIsoAutoChip, !manual)
+        PanelChipFactory.applySelection(context, binding.rawDenoiseIsoManualChip, manual)
         val effective = host.effectiveIso()?.toInt()
         binding.rawDenoiseIsoAutoChip.text = if (effective != null) {
             context.getString(R.string.editor_raw_denoise_iso_auto_fmt, effective)
@@ -380,8 +382,8 @@ internal class RawDenoisePanelBinder(
         const val DEFAULT_MANUAL_ISO = 1600
 
         /** Inline ISO choice chip height and horizontal padding. */
-        const val ISO_OPTION_HEIGHT_DP = 40.0f
-        const val ISO_OPTION_PADDING_DP = 12.0f
+        const val ISO_OPTION_HEIGHT_DP = 32.0f
+        const val ISO_OPTION_PADDING_DP = 6.0f
 
         /** Common camera ISO steps offered by the manual picker, all inside the schema range. */
         val COMMON_ISO_VALUES = listOf(

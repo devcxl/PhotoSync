@@ -67,7 +67,7 @@ class DialSeekBar @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val padX = 16f * density
+        val padX = 10f * density
         val trackLeft = padX
         val trackRight = (width - padX).coerceAtLeast(trackLeft + 1f)
         val trackWidth = trackRight - trackLeft
@@ -84,7 +84,7 @@ class DialSeekBar @JvmOverloads constructor(
         val tickCount = 20
         for (i in 0..tickCount) {
             val x = trackLeft + trackWidth * (i.toFloat() / tickCount.toFloat())
-            val halfH = if (i % 5 == 0) 8f * density else 4.5f * density
+            val halfH = if (i % 5 == 0) 6.5f * density else 3.5f * density
             canvas.drawLine(x, cy - halfH, x, cy + halfH, tickPaint)
         }
 
@@ -95,16 +95,16 @@ class DialSeekBar @JvmOverloads constructor(
 
         // 3. Draw zero anchor pin only when zero sits inside the dial range
         if (hasNegativeRange) {
-            canvas.drawLine(anchorX, cy - 11f * density, anchorX, cy + 11f * density, zeroPinPaint)
+            canvas.drawLine(anchorX, cy - 9.5f * density, anchorX, cy + 9.5f * density, zeroPinPaint)
         }
 
         // 4. Draw thumb circle
-        canvas.drawCircle(thumbX, cy, 7.5f * density, thumbPaint)
+        canvas.drawCircle(thumbX, cy, 6.5f * density, thumbPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) return false
-        val padX = 16f * density
+        val padX = 10f * density
         val trackLeft = padX
         val trackRight = (width - padX).coerceAtLeast(trackLeft + 1f)
         val fraction = ((event.x - trackLeft) / (trackRight - trackLeft)).coerceIn(0f, 1f)

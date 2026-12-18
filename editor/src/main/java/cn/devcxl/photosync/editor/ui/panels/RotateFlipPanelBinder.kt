@@ -52,10 +52,10 @@ internal class RotateFlipPanelBinder(
         val panel = binding.rotateFlipPanel
         val geometry = graph.geometry
         panel.btnFlipHorizontal.setBackgroundResource(
-            if (geometry.flipH) R.drawable.bg_editor_icon_btn_active else R.drawable.bg_editor_icon_btn
+            if (geometry.flipH) R.drawable.bg_editor_chip_selected else R.drawable.bg_editor_action_secondary
         )
         panel.btnFlipVertical.setBackgroundResource(
-            if (geometry.flipV) R.drawable.bg_editor_icon_btn_active else R.drawable.bg_editor_icon_btn
+            if (geometry.flipV) R.drawable.bg_editor_chip_selected else R.drawable.bg_editor_action_secondary
         )
         val modified = DiscreteOrientationOps.isOrientationModified(geometry)
         panel.btnRotateReset.isEnabled = modified

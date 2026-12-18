@@ -1,87 +1,90 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginTop="6dp"
+    android:layout_marginTop="4dp"
     android:orientation="vertical"
     android:visibility="gone">
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/editor_raw_denoise_panel_title"
-        android:textColor="@color/editor_text_secondary"
-        android:textSize="11sp" />
-
+    <!-- Enable switch + full-width strength slider card -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:background="@drawable/bg_editor_card"
+        android:orientation="vertical"
+        android:padding="10dp">
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/rawDenoiseSwitch"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:text="@string/editor_raw_denoise_enable"
             android:textColor="@color/editor_text_primary"
             android:textSize="12sp" />
 
-        <TextView
-            android:id="@+id/rawDenoiseStrengthValue"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="@color/editor_accent_blue"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            tools:text="70%" />
-    </LinearLayout>
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:labelFor="@id/rawDenoiseStrengthSeekBar"
+                android:text="@string/editor_raw_denoise_strength"
+                android:textColor="@color/editor_text_secondary"
+                android:textSize="11.5sp" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:labelFor="@id/rawDenoiseStrengthSeekBar"
-            android:text="@string/editor_raw_denoise_strength"
-            android:textColor="@color/editor_text_secondary"
-            android:textSize="11sp" />
+            <TextView
+                android:id="@+id/rawDenoiseStrengthValue"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="@color/editor_accent_blue"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                tools:text="70%" />
+        </LinearLayout>
 
         <SeekBar
             android:id="@+id/rawDenoiseStrengthSeekBar"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
             android:max="20"
-            android:progress="14" />
+            android:progress="14"
+            android:progressBackgroundTint="@color/editor_text_muted"
+            android:progressTint="@color/editor_accent_blue"
+            android:thumbTint="@color/editor_text_primary" />
     </LinearLayout>
 
+    <!-- Segmented Auto / Manual ISO bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_editor_segmented_track"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:padding="3dp">
 
         <TextView
             android:id="@+id/rawDenoiseIsoAutoChip"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_editor_new_photos_pill"
+            android:layout_weight="1.2"
+            android:background="@drawable/bg_editor_chip_idle"
             android:clickable="true"
             android:focusable="true"
-            android:paddingStart="12dp"
+            android:gravity="center"
+            android:minHeight="30dp"
+            android:paddingStart="6dp"
             android:paddingTop="4dp"
-            android:paddingEnd="12dp"
+            android:paddingEnd="6dp"
             android:paddingBottom="4dp"
             android:text="@string/editor_raw_denoise_iso_auto"
             android:textColor="@color/editor_text_primary"
@@ -89,61 +92,66 @@
 
         <TextView
             android:id="@+id/rawDenoiseIsoManualChip"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_editor_new_photos_pill"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
             android:clickable="true"
             android:focusable="true"
-            android:paddingStart="12dp"
+            android:gravity="center"
+            android:minHeight="30dp"
+            android:paddingStart="6dp"
             android:paddingTop="4dp"
-            android:paddingEnd="12dp"
+            android:paddingEnd="6dp"
             android:paddingBottom="4dp"
             android:text="@string/editor_raw_denoise_iso_manual"
             android:textColor="@color/editor_text_primary"
             android:textSize="11sp" />
-
     </LinearLayout>
 
     <TextView
         android:id="@+id/rawDenoiseIsoSelectorRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:background="@drawable/bg_editor_new_photos_pill"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_editor_action_secondary"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center_vertical"
-        android:minHeight="40dp"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
+        android:minHeight="36dp"
+        android:paddingStart="10dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="6dp"
         android:text="@string/editor_raw_denoise_iso_manual"
         android:textColor="@color/editor_text_primary"
-        android:textSize="11sp"
+        android:textSize="11.5sp"
         android:visibility="gone" />
 
-    <HorizontalScrollView
+    <FrameLayout
         android:id="@+id/rawDenoiseIsoOptionScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:scrollbars="none"
+        android:layout_marginTop="6dp"
         android:visibility="gone">
 
-        <LinearLayout
+        <cn.devcxl.photosync.editor.ui.widgets.SidebarFlowLayout
             android:id="@+id/rawDenoiseIsoOptionRow"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
+            app:flowColumnCount="3"
+            app:flowHorizontalSpacing="6dp"
+            app:flowVerticalSpacing="6dp" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/rawDenoiseModelStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:textColor="@color/editor_text_muted"
-        android:textSize="11sp"
+        android:textSize="10.5sp"
         tools:text="TreeNet Light 1.5 MB · 已安装" />
 
     <TextView
@@ -153,6 +161,6 @@
         android:layout_marginTop="4dp"
         android:text="@string/editor_raw_denoise_raw_only"
         android:textColor="@color/editor_text_muted"
-        android:textSize="11sp"
+        android:textSize="10.5sp"
         android:visibility="gone" />
 </LinearLayout>

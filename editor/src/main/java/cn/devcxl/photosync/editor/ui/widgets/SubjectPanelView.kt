@@ -5,6 +5,7 @@ import android.graphics.drawable.GradientDrawable
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.toColorInt
@@ -67,7 +68,7 @@ internal class SubjectPanelView @JvmOverloads constructor(
     private var selectedColor: Int = SubjectOps.DEFAULT_BG_COLOR_ARGB
     private var selectedMode: SubjectBackgroundMode = SubjectBackgroundMode.ORIGINAL
     private var selectedSubject: SubjectOps = SubjectOps()
-    private lateinit var modeRow: LinearLayout
+    private lateinit var modeRow: ViewGroup
     private lateinit var swatchRow: LinearLayout
     private lateinit var dialContainer: LinearLayout
 

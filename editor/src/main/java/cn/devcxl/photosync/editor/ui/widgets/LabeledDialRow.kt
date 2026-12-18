@@ -4,6 +4,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 import android.content.Context
+import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -12,9 +13,9 @@ import androidx.core.content.ContextCompat
 import cn.devcxl.photosync.editor.R
 
 /**
- * Shared `[Label] [DialSeekBar] [FormattedValue]` row used by [HslPanelView], [SplitToningPanelView],
- * [SharpenPanelView] and [NoiseReductionPanelView] so sub-panel sliders share uniform alignment,
- * step size and typography.
+ * Shared two-line sidebar slider row (`[Label ... Value]` above a full-width [DialSeekBar]) used
+ * across color, detail, effect, portrait and AI panels so every slider gets the full drawer width
+ * for precise touch dragging.
  */
 internal class LabeledDialRow private constructor(
     private val context: Context,
@@ -57,10 +58,8 @@ internal class LabeledDialRow private constructor(
     }
 
     companion object {
-        private const val LABEL_WIDTH_DP = 52.0f
-        private const val VALUE_WIDTH_DP = 40.0f
-        private const val DIAL_HEIGHT_DP = 36.0f
-        private const val ROW_TOP_MARGIN_DP = 2.0f
+        private const val DIAL_HEIGHT_DP = 32.0f
+        private const val ROW_TOP_MARGIN_DP = 8.0f
         private const val DISABLED_ALPHA = 0.4f
 
         /** Whole-step row whose value is delivered as a rounded [Int]. */
@@ -120,49 +119,62 @@ internal class LabeledDialRow private constructor(
             onStopTracking: () -> Unit
         ): LabeledDialRow {
             val density = context.resources.displayMetrics.density
-            val label = createLabel(context, labelRes, density)
-            val valueText = createValueView(context, density)
-            val dial = DialSeekBar(context).apply {
-                minValue = min
-                maxValue = max
-                stepSize = step
-                zeroSnapThreshold = zeroSnap
-                layoutParams = LinearLayout.LayoutParams(0, (DIAL_HEIGHT_DP * density).toInt(), 1.0f)
-            }
-            val row = LinearLayout(context).apply {
+            val label = createLabel(context, labelRes)
+            val valueText = createValueView(context)
+            val header = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = (ROW_TOP_MARGIN_DP * density).toInt() }
+                )
                 addView(label)
-                addView(dial)
                 addView(valueText)
+            }
+            val dial = DialSeekBar(context).apply {
+                minValue = min
+                maxValue = max
+                stepSize = step
+                zeroSnapThreshold = zeroSnap
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (DIAL_HEIGHT_DP * density).toInt()
+                )
+            }
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (ROW_TOP_MARGIN_DP * density).toInt() }
+                addView(header)
+                addView(dial)
             }
             val holder = LabeledDialRow(context, row, dial, valueText, formatRes)
             holder.attachListener(holder, onChanged, onStopTracking)
             return holder
         }
 
-        private fun createLabel(context: Context, labelRes: Int, density: Float): TextView =
+        private fun createLabel(context: Context, labelRes: Int): TextView =
             TextView(context).apply {
                 setText(labelRes)
-                textSize = 11.0f
+                textSize = 11.5f
                 setTextColor(ContextCompat.getColor(context, R.color.editor_text_secondary))
                 layoutParams = LinearLayout.LayoutParams(
-                    (LABEL_WIDTH_DP * density).toInt(),
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1.0f
                 )
             }
 
-        private fun createValueView(context: Context, density: Float): TextView =
+        private fun createValueView(context: Context): TextView =
             TextView(context).apply {
-                textSize = 11.0f
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
                 gravity = Gravity.END
                 setTextColor(ContextCompat.getColor(context, R.color.editor_accent_blue))
                 layoutParams = LinearLayout.LayoutParams(
-                    (VALUE_WIDTH_DP * density).toInt(),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }

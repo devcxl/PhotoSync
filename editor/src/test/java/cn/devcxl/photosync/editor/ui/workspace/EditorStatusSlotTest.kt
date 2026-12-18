@@ -84,10 +84,10 @@ class EditorStatusSlotTest {
         assertEquals(EditorStatusSlotContent.NONE, statusSlot.content)
         assertNull(statusSlot.displayedText)
 
-        // Canvas starts below the 44dp top bar, so the slot can never overlap or intercept it.
+        // Canvas starts below the 36dp top bar, so the slot can never overlap or intercept it.
         controller.updateWindowMetrics(800f, 360f)
         val layout = checkNotNull(controller.currentLayout)
-        assertEquals(44f, layout.topBarRect.height, TOLERANCE)
+        assertEquals(36f, layout.topBarRect.height, TOLERANCE)
         assertTrue(layout.canvasRect.y >= layout.topBarRect.bottom)
     }
 

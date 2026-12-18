@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="SidebarFlowLayout">
+        <attr name="flowColumnCount" format="integer" />
+        <attr name="flowHorizontalSpacing" format="dimension" />
+        <attr name="flowVerticalSpacing" format="dimension" />
+    </declare-styleable>
+</resources>

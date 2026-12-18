@@ -232,7 +232,7 @@ class EditorNonModalControlsTest {
             assertTrue("action ${button.id} must have touch height", button.height >= (40f * density).toInt() - 1)
         }
         assertTrue(presetPanel.presetActionRow.right <= presetPanel.presetPanelRoot.width + 1)
-        assertTrue(presetPanel.presetActionScroll.right <= presetPanel.presetPanelRoot.width + 1)
+        assertTrue(presetPanel.presetActionButtons.right <= presetPanel.presetActionRow.width + 1)
 
         assertTrue(presetPanel.presetActionRename.performClick())
         ShadowLooper.idleMainLooper()
@@ -1349,11 +1349,12 @@ class EditorNonModalControlsTest {
     }
 
     private fun assertSelectedChip(chip: TextView) {
-        val background = chip.background as? android.graphics.drawable.ColorDrawable
+        assertTrue("chip '${chip.text}' must be selected", chip.isSelected)
+        val background = chip.background as? android.graphics.drawable.GradientDrawable
         assertNotNull(background)
         assertEquals(
             ContextCompat.getColor(binding.root.context, R.color.editor_accent_blue),
-            background!!.color
+            background!!.color?.defaultColor
         )
     }
 

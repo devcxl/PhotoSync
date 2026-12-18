@@ -220,17 +220,10 @@ class EditorWorkspaceController(
         if (bound) return
         bound = true
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
-            val safe = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.mandatorySystemGestures()
-            )
-            insetsPx = EditorWorkspaceInsets(
-                left = safe.left.toFloat(),
-                top = safe.top.toFloat(),
-                right = safe.right.toFloat(),
-                bottom = safe.bottom.toFloat()
-            )
+            // Use visible systemBars() + displayCutout() only: in immersive landscape fullscreen
+            // statusBars() are hidden, whereas mandatorySystemGestures().top still reports a
+            // ~24-30dp pull-down zone that would otherwise create a blank band above the top bar.
+            insetsPx = extractWorkspaceInsetsPx(insets)
             lastViewWidthPx = -1
             lastViewHeightPx = -1
             refreshFromView(view.width, view.height)
@@ -835,7 +828,7 @@ class EditorWorkspaceController(
     }
 
     private fun installTouchTarget(slot: View, target: View) {
-        val fallbackSize = dpToPx(44f)
+        val fallbackSize = dpToPx(EditorWorkspaceLayoutCalculator.TOP_BAR_HEIGHT_DP)
         slot.touchDelegate = TouchDelegate(Rect(0, 0, fallbackSize, fallbackSize), target)
         val listener = View.OnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
             val width = right - left
@@ -1171,7 +1164,6 @@ class EditorWorkspaceController(
             is DialSeekBar, is SeekBar, is CompoundButton, is EditText,
             is CurveCanvasView -> return true
         }
-        if (view is ViewGroup) return false
         return view.isClickable || view.isLongClickable
     }
 
@@ -1248,7 +1240,26 @@ class EditorWorkspaceController(
 
     private fun dpToPx(valueDp: Float): Int = Math.round(valueDp * density())
 
-    private companion object {
+    internal companion object {
         private const val DISABLED_ALPHA = 0.4f
+
+        /**
+         * Extracts safe workspace insets in pixels from [insets].
+         *
+         * Only visible [WindowInsetsCompat.Type.systemBars] and hardware
+         * [WindowInsetsCompat.Type.displayCutout] are applied so hidden immersive system bars do
+         * not leak `mandatorySystemGestures().top` as empty chrome above the top bar.
+         */
+        internal fun extractWorkspaceInsetsPx(insets: WindowInsetsCompat): EditorWorkspaceInsets {
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            return EditorWorkspaceInsets(
+                left = safe.left.toFloat(),
+                top = safe.top.toFloat(),
+                right = safe.right.toFloat(),
+                bottom = safe.bottom.toFloat()
+            )
+        }
     }
 }

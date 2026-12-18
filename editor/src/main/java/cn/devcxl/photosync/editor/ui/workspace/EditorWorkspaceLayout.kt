@@ -84,15 +84,15 @@ enum class EditorSizeTier {
  * Pure geometry budget for one editor workspace state.
  *
  * All values are dp in the safe-content coordinate system: the workspace origin is `(left, top)`,
- * the top bar content occupies `(left, top, W, 44)`, and the canvas/rail/drawer start at
- * `y = top + 44`.
+ * the top bar content occupies `(left, top, W, 36)`, and the canvas/rail/drawer start at
+ * `y = top + 36`.
  *
  * @property mode Normal, degraded or single-window layout class.
  * @property tier Height tier used for the normal/degraded rail and drawer base.
  * @property drawerExpanded Whether the parameter drawer is open (single-window drawer state when
  *   [mode] is [EditorLayoutMode.SINGLE_WINDOW]).
  * @property safeContentRect Safe content rectangle after deducting all window insets.
- * @property topBarRect Full-width 44dp top bar content rectangle.
+ * @property topBarRect Full-width 36dp top bar content rectangle.
  * @property workspaceRect Area below the top bar inside the safe content rectangle.
  * @property canvasRect Canvas rectangle; zero width when hidden in the single-window drawer state.
  * @property railRect Category rail rectangle; zero width when hidden.
@@ -130,10 +130,10 @@ data class EditorWorkspaceLayout(
     /** Safe content height `H` in dp. */
     val safeHeight: Float get() = safeContentRect.height
 
-    /** Fixed top bar content height, 44dp. */
+    /** Fixed top bar content height, 36dp. */
     val topBarHeight: Float get() = topBarRect.height
 
-    /** Height available below the top bar, `H - 44dp`. */
+    /** Height available below the top bar, `H - 36dp`. */
     val workspaceHeight: Float get() = workspaceRect.height
 
     /** Current canvas width in dp. */
@@ -152,7 +152,7 @@ data class EditorWorkspaceLayout(
 object EditorWorkspaceLayoutCalculator {
 
     /** Fixed top bar content height in dp. */
-    const val TOP_BAR_HEIGHT_DP = 44f
+    const val TOP_BAR_HEIGHT_DP = 36f
 
     /** Minimum width of the normal layout. */
     const val NORMAL_MIN_WIDTH_DP = 640f
