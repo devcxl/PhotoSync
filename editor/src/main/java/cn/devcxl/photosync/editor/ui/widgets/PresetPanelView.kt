@@ -118,7 +118,7 @@ internal class PresetPanelView(
             val key = chip.tag as? String
             val selected = key == (presetId ?: NO_PRESET_KEY)
             PanelChipFactory.applySelection(context, chip, selected)
-            chip.alpha = if (selected) 1.0f else 0.75f
+            chip.alpha = if (selected) 1.0f else 0.88f
         }
     }
 
@@ -290,7 +290,7 @@ internal class PresetPanelView(
     private companion object {
         /** Chip tag of the `无预设` reset chip. */
         const val NO_PRESET_KEY = "__none__"
-        const val CHIP_HEIGHT_DP = 30.0f
-        const val CHIP_PADDING_DP = 13.0f
+        const val CHIP_HEIGHT_DP = 34.0f
+        const val CHIP_PADDING_DP = 8.0f
     }
 }

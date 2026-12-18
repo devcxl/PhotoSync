@@ -6,6 +6,7 @@ import android.text.TextWatcher
 import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -85,7 +86,7 @@ internal class CloudPanelView @JvmOverloads constructor(
 
     private val modeChips = linkedMapOf<CloudEditMode, TextView>()
     private val promptInput: EditText
-    private val modeRow: LinearLayout
+    private val modeRow: ViewGroup
     private val softMaskWarning: TextView
     private val providerHint: TextView
     private val generateButton: TextView

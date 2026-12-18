@@ -5,77 +5,187 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginTop="6dp"
-    android:gravity="center"
-    android:orientation="horizontal"
+    android:orientation="vertical"
     android:visibility="gone">
 
-    <ImageButton
-        android:id="@+id/btnRotateCcw"
-        android:layout_width="0dp"
-        android:layout_height="40dp"
-        android:layout_marginEnd="2dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_editor_icon_btn"
-        android:contentDescription="@string/editor_rotate_ccw"
-        android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_editor_rotate_ccw_24"
-        app:tint="@color/editor_text_primary" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
 
-    <ImageButton
-        android:id="@+id/btnRotateCw"
-        android:layout_width="0dp"
-        android:layout_height="40dp"
-        android:layout_marginEnd="2dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_editor_icon_btn"
-        android:contentDescription="@string/editor_rotate_cw"
-        android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_editor_rotate_cw_24"
-        app:tint="@color/editor_text_primary" />
+        <LinearLayout
+            android:id="@+id/btnRotateCcw"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="38dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_action_secondary"
+            android:clickable="true"
+            android:contentDescription="@string/editor_rotate_ccw"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
 
-    <ImageButton
-        android:id="@+id/btnFlipHorizontal"
-        android:layout_width="0dp"
-        android:layout_height="40dp"
-        android:layout_marginEnd="2dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_editor_icon_btn"
-        android:contentDescription="@string/editor_tool_flip_horizontal"
-        android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_editor_flip_h_24"
-        app:tint="@color/editor_text_primary" />
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_editor_rotate_ccw_24"
+                app:tint="@color/editor_text_primary" />
 
-    <ImageButton
-        android:id="@+id/btnFlipVertical"
-        android:layout_width="0dp"
-        android:layout_height="40dp"
-        android:layout_marginEnd="2dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_editor_icon_btn"
-        android:contentDescription="@string/editor_tool_flip_vertical"
-        android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_editor_flip_v_24"
-        app:tint="@color/editor_text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:text="@string/editor_rotate_ccw_short"
+                android:textColor="@color/editor_text_primary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
 
-    <ImageButton
+        <LinearLayout
+            android:id="@+id/btnRotateCw"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="38dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_action_secondary"
+            android:clickable="true"
+            android:contentDescription="@string/editor_rotate_cw"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_editor_rotate_cw_24"
+                app:tint="@color/editor_text_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:text="@string/editor_rotate_cw_short"
+                android:textColor="@color/editor_text_primary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:id="@+id/btnFlipHorizontal"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="38dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_action_secondary"
+            android:clickable="true"
+            android:contentDescription="@string/editor_tool_flip_horizontal"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_editor_flip_h_24"
+                app:tint="@color/editor_text_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:text="@string/editor_tool_flip_horizontal"
+                android:textColor="@color/editor_text_primary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnFlipVertical"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="38dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_action_secondary"
+            android:clickable="true"
+            android:contentDescription="@string/editor_tool_flip_vertical"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_editor_flip_v_24"
+                app:tint="@color/editor_text_primary" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:text="@string/editor_tool_flip_vertical"
+                android:textColor="@color/editor_text_primary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/btnRotateReset"
-        android:layout_width="0dp"
-        android:layout_height="40dp"
-        android:layout_weight="1"
-        android:background="@drawable/bg_editor_icon_btn"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="34dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_editor_action_secondary"
+        android:clickable="true"
         android:contentDescription="@string/editor_rotate_reset"
         android:focusable="true"
-        android:padding="9dp"
-        android:scaleType="centerInside"
-        android:src="@drawable/ic_editor_reset_24"
-        app:tint="@color/editor_text_secondary" />
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp">
+
+        <ImageView
+            android:layout_width="15dp"
+            android:layout_height="15dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_editor_reset_24"
+            app:tint="@color/editor_text_secondary" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:text="@string/editor_rotate_reset"
+            android:textColor="@color/editor_text_secondary"
+            android:textSize="11.5sp" />
+    </LinearLayout>
 
 </LinearLayout>

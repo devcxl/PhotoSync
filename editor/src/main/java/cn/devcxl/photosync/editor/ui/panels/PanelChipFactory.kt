@@ -1,6 +1,7 @@
 package cn.devcxl.photosync.editor.ui.panels
 
 import android.content.Context
+import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -9,8 +10,9 @@ import androidx.core.content.ContextCompat
 import cn.devcxl.photosync.editor.R
 
 /**
- * Builds the pill chips the tier-2 sub-tool rows and the liquify panel share, so every chip in the
- * drawer keeps the same height, padding and selected/unselected treatment.
+ * Builds the rounded darkroom chips shared by the tier-2 sub-tool grid, aspect-ratio grid,
+ * liquify mode toggles and inline panel option grids so every chip keeps consistent typography,
+ * padding, corners and selected/unselected treatment.
  */
 internal object PanelChipFactory {
 
@@ -41,7 +43,8 @@ internal object PanelChipFactory {
             text = label
             textSize = textSizeSp
             gravity = Gravity.CENTER
-            setPadding(paddingPx, 0, paddingPx, 0)
+            val padV = (4.0f * context.resources.displayMetrics.density).toInt()
+            setPadding(paddingPx, padV, paddingPx, padV)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -55,14 +58,18 @@ internal object PanelChipFactory {
         return chip
     }
 
-    /** Repaints [view] as selected (accent) or unselected (elevated surface). */
+    /** Repaints [view] as selected (rounded accent pill) or unselected (rounded darkroom chip). */
     fun applySelection(context: Context, view: TextView, selected: Boolean) {
         view.isSelected = selected
-        view.setBackgroundColor(
+        view.setBackgroundResource(
+            if (selected) R.drawable.bg_editor_chip_selected else R.drawable.bg_editor_chip_idle
+        )
+        view.setTextColor(
             ContextCompat.getColor(
                 context,
-                if (selected) R.color.editor_accent_blue else R.color.editor_surface_elevated
+                if (selected) R.color.editor_text_primary else R.color.editor_text_secondary
             )
         )
+        view.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
     }
 }

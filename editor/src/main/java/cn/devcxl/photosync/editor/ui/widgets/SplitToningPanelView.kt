@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.domain.ExposureShaderMath
@@ -21,8 +22,9 @@ import cn.devcxl.photosync.editor.domain.SplitToningOps
 import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 
 /**
- * Tier-1 controls for OKLab split toning: Highlights / Shadows mode toggle with live OKLCH hue
- * swatch plus Hue (`0..360°`), Saturation (`0..100`) and Balance (`-100..100`) [DialSeekBar] rows.
+ * Tier-1 controls for OKLab split toning: segmented Highlights / Shadows toggle with live OKLCH
+ * hue swatch plus full-width Hue (`0..360°`), Saturation (`0..100`) and Balance (`-100..100`)
+ * [LabeledDialRow] sliders.
  */
 class SplitToningPanelView @JvmOverloads constructor(
     context: Context,
@@ -46,7 +48,13 @@ class SplitToningPanelView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private val zoneChips = mutableMapOf<ToneZone, TextView>()
-    private val swatchDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val swatchDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setStroke(
+            (1.5f * density).toInt(),
+            ContextCompat.getColor(context, R.color.editor_border_subtle)
+        )
+    }
     private val swatchPreview = View(context).apply {
         val size = (SWATCH_SIZE_DP * density).toInt()
         layoutParams = LayoutParams(size, size).apply { marginStart = (8.0f * density).toInt() }
@@ -123,9 +131,18 @@ class SplitToningPanelView @JvmOverloads constructor(
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = (4.0f * density).toInt()
+            }
         }
-        ToneZone.entries.forEach { zone ->
+        val track = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setBackgroundResource(R.drawable.bg_editor_segmented_track)
+            val pad = (3.0f * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f)
+        }
+        ToneZone.entries.forEachIndexed { index, zone ->
             val chip = PanelChipFactory.create(
                 context = context,
                 labelRes = if (zone == ToneZone.HIGHLIGHTS) {
@@ -134,16 +151,20 @@ class SplitToningPanelView @JvmOverloads constructor(
                     R.string.editor_split_shadows
                 },
                 heightPx = (CHIP_HEIGHT_DP * density).toInt(),
-                textSizeSp = 11.0f,
-                paddingPx = (CHIP_PADDING_DP * density).toInt()
+                textSizeSp = 11.5f,
+                paddingPx = (8.0f * density).toInt()
             )
+            chip.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                if (index > 0) marginStart = (4.0f * density).toInt()
+            }
             chip.setOnClickListener {
                 activeZone = zone
                 refreshUi()
             }
             zoneChips[zone] = chip
-            row.addView(chip)
+            track.addView(chip)
         }
+        row.addView(track)
         row.addView(swatchPreview)
         return row
     }
@@ -152,7 +173,7 @@ class SplitToningPanelView @JvmOverloads constructor(
         zoneChips.forEach { (zone, chip) ->
             val selected = zone == activeZone
             PanelChipFactory.applySelection(context, chip, selected)
-            chip.alpha = if (selected) 1.0f else 0.75f
+            chip.alpha = if (selected) 1.0f else 0.85f
         }
         val hue = if (activeZone == ToneZone.HIGHLIGHTS) currentSplit.hiHue else currentSplit.shHue
         val sat = if (activeZone == ToneZone.HIGHLIGHTS) currentSplit.hiSat else currentSplit.shSat
@@ -174,8 +195,7 @@ class SplitToningPanelView @JvmOverloads constructor(
     }
 
     private companion object {
-        private const val CHIP_HEIGHT_DP = 32.0f
-        private const val CHIP_PADDING_DP = 12.0f
-        private const val SWATCH_SIZE_DP = 18.0f
+        private const val CHIP_HEIGHT_DP = 28.0f
+        private const val SWATCH_SIZE_DP = 22.0f
     }
 }

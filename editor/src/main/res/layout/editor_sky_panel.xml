@@ -1,38 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <cn.devcxl.photosync.editor.ui.widgets.SkyPanelView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:visibility="gone">
 
-    <TextView
+    <cn.devcxl.photosync.editor.ui.widgets.SidebarFlowLayout
+        android:id="@+id/skyChipRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="@string/editor_sky_panel_title"
-        android:textColor="@color/editor_text_secondary"
-        android:textSize="11sp" />
-
-    <HorizontalScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:id="@+id/skyChipRow"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal" />
-    </HorizontalScrollView>
+        app:flowColumnCount="2"
+        app:flowHorizontalSpacing="6dp"
+        app:flowVerticalSpacing="6dp" />
 
     <!-- Inline second-step delete confirmation. -->
     <LinearLayout
         android:id="@+id/skyDeleteConfirmRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:background="@color/editor_surface_elevated"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_editor_card"
         android:orientation="vertical"
         android:padding="10dp"
         android:visibility="gone">
@@ -43,7 +32,7 @@
             android:layout_height="wrap_content"
             android:text="@string/editor_sky_delete_title"
             android:textColor="@color/editor_text_primary"
-            android:textSize="11sp"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -62,47 +51,47 @@
             android:layout_marginTop="2dp"
             android:text="@string/editor_sky_delete_message"
             android:textColor="@color/editor_text_secondary"
-            android:textSize="11sp" />
+            android:textSize="10.5sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="end"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/skyDeleteCancel"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@color/editor_surface"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_editor_action_secondary"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:minWidth="64dp"
-                android:minHeight="40dp"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
+                android:minHeight="36dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
                 android:text="@string/editor_sky_cancel"
                 android:textColor="@color/editor_text_primary"
-                android:textSize="11sp" />
+                android:textSize="11.5sp" />
 
             <TextView
                 android:id="@+id/skyDeleteConfirm"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:background="@color/editor_accent_blue"
+                android:layout_weight="1"
+                android:background="@drawable/bg_editor_action_destructive"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center"
-                android:minWidth="64dp"
-                android:minHeight="40dp"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
+                android:minHeight="36dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="6dp"
                 android:text="@string/editor_sky_delete_confirm"
                 android:textColor="@color/editor_text_primary"
-                android:textSize="11sp" />
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
@@ -110,19 +99,20 @@
         android:id="@+id/skyDialContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:orientation="vertical" />
 
     <TextView
         android:id="@+id/skyNoSkyHint"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:background="@drawable/bg_editor_new_photos_pill"
-        android:paddingStart="12dp"
-        android:paddingTop="4dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="4dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_editor_card"
+        android:gravity="center"
+        android:paddingStart="10dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="6dp"
         android:text="@string/editor_sky_no_sky_hint"
         android:textColor="@color/editor_text_primary"
         android:textSize="11sp"
@@ -132,8 +122,8 @@
         android:id="@+id/skyHint"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:text="@string/editor_sky_hint"
         android:textColor="@color/editor_text_muted"
-        android:textSize="11sp" />
+        android:textSize="10.5sp" />
 </cn.devcxl.photosync.editor.ui.widgets.SkyPanelView>

@@ -4,54 +4,124 @@
     xmlns:tools="http://schemas.android.com/tools"
     tools:parentTag="android.widget.LinearLayout">
 
+    <!-- Segmented Paint / Erase mode bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:background="@drawable/bg_editor_segmented_track"
+        android:orientation="horizontal"
+        android:padding="3dp">
+
+        <TextView
+            android:id="@+id/inpaintModePaintChip"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="30dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/editor_inpaint_mode_paint"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/inpaintModeEraseChip"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="30dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/editor_inpaint_mode_erase"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11.5sp" />
+    </LinearLayout>
+
+    <!-- Segmented Fine / Fast quality bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_editor_segmented_track"
+        android:orientation="horizontal"
+        android:padding="3dp">
+
+        <TextView
+            android:id="@+id/inpaintQualityFineChip"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="28dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/editor_inpaint_quality_fine"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/inpaintQualityFastChip"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="28dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/editor_inpaint_quality_fast"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- Two-line full-width brush diameter slider -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/inpaintModePaintChip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="30dp"
-            android:background="@color/editor_surface_elevated"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="13dp"
-            android:paddingEnd="13dp"
-            android:text="@string/editor_inpaint_mode_paint"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/inpaintModeEraseChip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="30dp"
-            android:layout_marginStart="6dp"
-            android:background="@color/editor_surface_elevated"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="13dp"
-            android:paddingEnd="13dp"
-            android:text="@string/editor_inpaint_mode_erase"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/inpaintEmptyHint"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
             android:layout_weight="1"
-            android:text="@string/editor_inpaint_empty_hint"
-            android:textColor="@color/editor_text_muted"
-            android:textSize="10sp" />
+            android:text="@string/editor_inpaint_brush_size"
+            android:textColor="@color/editor_text_secondary"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/inpaintBrushValue"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:textColor="@color/editor_accent_blue"
+            android:textSize="11.5sp"
+            tools:text="64 px" />
     </LinearLayout>
 
+    <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
+        android:id="@+id/inpaintBrushDial"
+        android:layout_width="match_parent"
+        android:layout_height="32dp" />
+
+    <!-- Quick size presets: equal 3-column pills -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -59,198 +129,128 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/inpaintClearButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="30dp"
-            android:layout_marginEnd="6dp"
-            android:background="@color/editor_surface_elevated"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
-            android:text="@string/editor_inpaint_clear"
-            android:textColor="@color/editor_text_secondary"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/inpaintConfirmButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="30dp"
-            android:background="@color/editor_accent_blue"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:text="@string/editor_inpaint_confirm"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/inpaintQualityFineChip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="26dp"
-            android:background="@color/editor_surface_elevated"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
-            android:text="@string/editor_inpaint_quality_fine"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/inpaintQualityFastChip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minHeight="26dp"
-            android:layout_marginStart="6dp"
-            android:background="@color/editor_surface_elevated"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
-            android:text="@string/editor_inpaint_quality_fast"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/inpaintWorkloadHint"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:gravity="end"
-            android:textColor="@color/editor_text_muted"
-            android:textSize="10sp"
-            android:visibility="gone"
-            tools:text="预计 12 块 · 约 14 秒"
-            tools:visibility="visible" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/inpaintWorkloadNote"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:gravity="end"
-        android:text="@string/editor_inpaint_workload_note"
-        android:textColor="@color/editor_text_muted"
-        android:textSize="10sp"
-        android:visibility="gone"
-        tools:visibility="visible" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/editor_inpaint_brush_size"
-            android:textColor="@color/editor_text_secondary"
-            android:textSize="11sp" />
-
-        <cn.devcxl.photosync.editor.ui.widgets.DialSeekBar
-            android:id="@+id/inpaintBrushDial"
-            android:layout_width="0dp"
-            android:layout_height="36dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/inpaintBrushValue"
-            android:layout_width="52dp"
-            android:layout_height="wrap_content"
-            android:gravity="end"
-            android:textColor="@color/editor_text_primary"
-            android:textSize="11sp"
-            tools:text="64 px" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/editor_inpaint_brush_preset_label"
-            android:textColor="@color/editor_text_muted"
-            android:textSize="10sp" />
-
         <TextView
             android:id="@+id/inpaintBrushSmallChip"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:minHeight="26dp"
-            android:background="@color/editor_surface_elevated"
+            android:minHeight="28dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
             android:text="@string/editor_inpaint_brush_small"
             android:textColor="@color/editor_text_primary"
             android:textSize="11sp" />
 
         <TextView
             android:id="@+id/inpaintBrushMediumChip"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:minHeight="26dp"
+            android:minHeight="28dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:layout_marginStart="6dp"
-            android:background="@color/editor_surface_elevated"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
             android:text="@string/editor_inpaint_brush_medium"
             android:textColor="@color/editor_text_primary"
             android:textSize="11sp" />
 
         <TextView
             android:id="@+id/inpaintBrushLargeChip"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:minHeight="26dp"
+            android:minHeight="28dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:layout_marginStart="6dp"
-            android:background="@color/editor_surface_elevated"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_chip_idle"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingStart="11dp"
-            android:paddingEnd="11dp"
             android:text="@string/editor_inpaint_brush_large"
             android:textColor="@color/editor_text_primary"
             android:textSize="11sp" />
     </LinearLayout>
+
+    <!-- Primary bottom action bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/inpaintClearButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="34dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_editor_action_secondary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/editor_inpaint_clear"
+            android:textColor="@color/editor_text_secondary"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/inpaintConfirmButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:minHeight="34dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:layout_weight="1.3"
+            android:background="@drawable/bg_editor_action_primary"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="@string/editor_inpaint_confirm"
+            android:textColor="@color/editor_text_primary"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/inpaintWorkloadHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:textColor="@color/editor_text_secondary"
+        android:textSize="10.5sp"
+        android:visibility="gone"
+        tools:text="预计 12 块 · 约 14 秒"
+        tools:visibility="visible" />
+
+    <TextView
+        android:id="@+id/inpaintWorkloadNote"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="@string/editor_inpaint_workload_note"
+        android:textColor="@color/editor_text_muted"
+        android:textSize="10.5sp"
+        android:visibility="gone"
+        tools:visibility="visible" />
+
+    <TextView
+        android:id="@+id/inpaintEmptyHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="@string/editor_inpaint_empty_hint"
+        android:textColor="@color/editor_text_muted"
+        android:textSize="10.5sp" />
 
 </merge>

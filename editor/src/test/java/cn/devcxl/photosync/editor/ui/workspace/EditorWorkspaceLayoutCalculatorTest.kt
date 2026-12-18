@@ -27,15 +27,15 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(280f, layout.minimumCanvasWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(348f, layout.canvasWidth)
-        assertEquals(276f, layout.canvasHeight)
-        assertEquals(44f, layout.topBarHeight)
+        assertEquals(284f, layout.canvasHeight)
+        assertEquals(36f, layout.topBarHeight)
         assertTrue(layout.canvasVisible)
         assertTrue(layout.railVisible)
         assertTrue(layout.drawerVisible)
-        assertRect(layout.canvasRect, 0f, 44f, 348f, 276f)
-        assertRect(layout.drawerRect, 348f, 44f, 244f, 276f)
-        assertRect(layout.railRect, 592f, 44f, 48f, 276f)
-        assertRect(layout.topBarRect, 0f, 0f, 640f, 44f)
+        assertRect(layout.canvasRect, 0f, 36f, 348f, 284f)
+        assertRect(layout.drawerRect, 348f, 36f, 244f, 284f)
+        assertRect(layout.railRect, 592f, 36f, 48f, 284f)
+        assertRect(layout.topBarRect, 0f, 0f, 640f, 36f)
     }
 
     @Test
@@ -47,7 +47,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(508f, layout.canvasWidth)
-        assertEquals(316f, layout.canvasHeight)
+        assertEquals(324f, layout.canvasHeight)
     }
 
     @Test
@@ -59,7 +59,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(623f, layout.canvasWidth)
-        assertEquals(368f, layout.canvasHeight)
+        assertEquals(376f, layout.canvasHeight)
     }
 
     @Test
@@ -73,7 +73,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(320f, layout.minimumCanvasWidth)
         assertEquals(272f, layout.drawerWidth)
         assertEquals(529f, layout.canvasWidth)
-        assertEquals(489f, layout.canvasHeight)
+        assertEquals(497f, layout.canvasHeight)
     }
 
     @Test
@@ -87,7 +87,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(360f, layout.minimumCanvasWidth)
         assertEquals(300f, layout.drawerWidth)
         assertEquals(668f, layout.canvasWidth)
-        assertEquals(596f, layout.canvasHeight)
+        assertEquals(604f, layout.canvasHeight)
     }
 
     @Test
@@ -99,7 +99,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(56f, layout.railWidth)
         assertEquals(300f, layout.drawerWidth)
         assertEquals(924f, layout.canvasWidth)
-        assertEquals(756f, layout.canvasHeight)
+        assertEquals(764f, layout.canvasHeight)
     }
 
     @Test
@@ -113,7 +113,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(240f, layout.minimumCanvasWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(308f, layout.canvasWidth)
-        assertEquals(256f, layout.canvasHeight)
+        assertEquals(264f, layout.canvasHeight)
     }
 
     @Test
@@ -126,7 +126,7 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(240f, layout.minimumCanvasWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(268f, layout.canvasWidth)
-        assertEquals(236f, layout.canvasHeight)
+        assertEquals(244f, layout.canvasHeight)
     }
 
     @Test
@@ -137,13 +137,13 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(0f, layout.drawerWidth)
         assertEquals(452f, layout.canvasWidth)
-        assertEquals(216f, layout.canvasHeight)
+        assertEquals(224f, layout.canvasHeight)
         assertTrue(layout.canvasVisible)
         assertTrue(layout.railVisible)
         assertFalse(layout.drawerVisible)
-        assertRect(layout.canvasRect, 0f, 44f, 452f, 216f)
-        assertRect(layout.railRect, 452f, 44f, 48f, 216f)
-        assertRect(layout.drawerRect, 500f, 44f, 0f, 216f)
+        assertRect(layout.canvasRect, 0f, 36f, 452f, 224f)
+        assertRect(layout.railRect, 452f, 36f, 48f, 224f)
+        assertRect(layout.drawerRect, 500f, 36f, 0f, 224f)
     }
 
     @Test
@@ -154,14 +154,14 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(0f, layout.railWidth)
         assertEquals(500f, layout.drawerWidth)
         assertEquals(0f, layout.canvasWidth)
-        assertEquals(216f, layout.canvasHeight)
+        assertEquals(224f, layout.canvasHeight)
         assertFalse(layout.canvasVisible)
         assertFalse(layout.railVisible)
         assertTrue(layout.drawerVisible)
-        assertRect(layout.canvasRect, 0f, 44f, 0f, 216f)
-        assertRect(layout.railRect, 500f, 44f, 0f, 216f)
-        assertRect(layout.drawerRect, 0f, 44f, 500f, 216f)
-        assertRect(layout.topBarRect, 0f, 0f, 500f, 44f)
+        assertRect(layout.canvasRect, 0f, 36f, 0f, 224f)
+        assertRect(layout.railRect, 500f, 36f, 0f, 224f)
+        assertRect(layout.drawerRect, 0f, 36f, 500f, 224f)
+        assertRect(layout.topBarRect, 0f, 0f, 500f, 36f)
     }
 
     @Test
@@ -181,12 +181,12 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(476f, layout.canvasWidth)
-        assertEquals(276f, layout.canvasHeight)
-        assertRect(layout.topBarRect, 32f, 24f, 768f, 44f)
-        assertRect(layout.canvasRect, 32f, 68f, 476f, 276f)
-        assertRect(layout.workspaceRect, 32f, 68f, 768f, 276f)
+        assertEquals(284f, layout.canvasHeight)
+        assertRect(layout.topBarRect, 32f, 24f, 768f, 36f)
+        assertRect(layout.canvasRect, 32f, 60f, 476f, 284f)
+        assertRect(layout.workspaceRect, 32f, 60f, 768f, 284f)
         assertEquals(800f, layout.topBarRect.right)
-        assertEquals(68f, layout.topBarRect.bottom)
+        assertEquals(60f, layout.topBarRect.bottom)
         assertEquals(344f, layout.canvasRect.bottom)
     }
 
@@ -207,8 +207,8 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(810f - 48f - 244f, layout.canvasWidth)
-        assertEquals(390f - 44f, layout.canvasHeight)
-        assertRect(layout.canvasRect, 10f, 64f, 518f, 346f)
+        assertEquals(390f - 36f, layout.canvasHeight)
+        assertRect(layout.canvasRect, 10f, 56f, 518f, 354f)
         assertEquals(820f, layout.railRect.right)
         assertEquals(410f, layout.canvasRect.bottom)
     }
@@ -240,9 +240,9 @@ class EditorWorkspaceLayoutCalculatorTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(0f, layout.drawerWidth)
         assertEquals(752f, layout.canvasWidth)
-        assertEquals(316f, layout.canvasHeight)
+        assertEquals(324f, layout.canvasHeight)
         assertFalse(layout.drawerVisible)
-        assertRect(layout.drawerRect, 752f, 44f, 0f, 316f)
+        assertRect(layout.drawerRect, 752f, 36f, 0f, 324f)
     }
 
     @Test
@@ -346,7 +346,7 @@ class EditorWorkspaceLayoutCalculatorTest {
     }
 
     @Test
-    fun shouldKeepCanvasHeightFixedAtSafeHeightMinus44AcrossTiersAndDrawerStates() {
+    fun shouldKeepCanvasHeightFixedAtSafeHeightMinusTopBarAcrossTiersAndDrawerStates() {
         val scenes = listOf(
             640f to 320f,
             800f to 360f,
@@ -360,12 +360,12 @@ class EditorWorkspaceLayoutCalculatorTest {
         scenes.forEach { (width, height) ->
             listOf(false, true).forEach { expanded ->
                 val layout = EditorWorkspaceLayoutCalculator.calculate(width, height, drawerExpanded = expanded)
-                assertEquals(44f, layout.topBarHeight)
-                assertEquals(height - 44f, layout.workspaceHeight)
-                assertEquals(height - 44f, layout.canvasHeight)
-                assertEquals(height - 44f, layout.drawerRect.height)
-                assertEquals(height - 44f, layout.railRect.height)
-                assertEquals(44f, layout.canvasRect.y)
+                assertEquals(36f, layout.topBarHeight)
+                assertEquals(height - 36f, layout.workspaceHeight)
+                assertEquals(height - 36f, layout.canvasHeight)
+                assertEquals(height - 36f, layout.drawerRect.height)
+                assertEquals(height - 36f, layout.railRect.height)
+                assertEquals(36f, layout.canvasRect.y)
             }
         }
     }

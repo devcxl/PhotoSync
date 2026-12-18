@@ -3,14 +3,11 @@ package cn.devcxl.photosync.editor.ui.workspace
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import android.widget.HorizontalScrollView
-import android.widget.LinearLayout
 import android.widget.TextView
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
 
@@ -67,16 +64,16 @@ internal fun assertTextViewNotTruncated(textView: TextView, allowEllipsis: Boole
 }
 
 /**
- * Verifies a horizontally scrollable chip row has exactly one selected chip, the selected chip is
- * visible with a positive size and lies inside the current viewport, and both ends of the row can
- * be scrolled into view.
+ * Verifies a wrapped sidebar chip grid has exactly one selected chip, the selected chip is
+ * visible with a positive size, and every chip stays within the container viewport without
+ * horizontal overflow.
  */
 internal fun assertChipRowSelectedAndReachable(
-    scroll: HorizontalScrollView,
-    container: LinearLayout
+    wrapper: ViewGroup,
+    container: ViewGroup
 ) {
-    val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
-    assertTrue("${scroll.id} viewport must be positive", viewport > 0)
+    val viewport = wrapper.width - wrapper.paddingLeft - wrapper.paddingRight
+    assertTrue("${wrapper.id} viewport must be positive", viewport > 0)
     assertTrue("${container.id} must expose chips", container.childCount > 0)
     val chips = (0 until container.childCount)
         .map { container.getChildAt(it) }
@@ -97,31 +94,16 @@ internal fun assertChipRowSelectedAndReachable(
         "selected chip '${selected.text}' must have a positive size",
         selected.width > 0 && selected.height > 0
     )
-    assertTrue(
-        "selected chip '${selected.text}' left ${selected.left} < scrollX ${scroll.scrollX}",
-        selected.left >= scroll.scrollX
-    )
-    assertTrue(
-        "selected chip '${selected.text}' right ${selected.right} > " +
-            "scrollX+viewport ${scroll.scrollX + viewport}",
-        selected.right <= scroll.scrollX + viewport + 1
-    )
-    scroll.scrollTo(0, 0)
-    ShadowLooper.idleMainLooper()
-    assertEquals(0, scroll.scrollX)
-    val first = container.getChildAt(0)
-    assertTrue("first chip must stay inside the start viewport", first.left >= 0)
-    if (container.width > viewport) {
-        scroll.scrollTo(container.width, 0)
-        ShadowLooper.idleMainLooper()
-        val lastChip = container.getChildAt(container.childCount - 1)
+    chips.forEach { chip ->
         assertTrue(
-            "last chip ${lastChip.id} must be reachable at the end of the horizontal row",
-            lastChip.right <= scroll.scrollX + viewport + 1
+            "chip '${chip.text}' left ${chip.left} < 0",
+            chip.left >= 0
+        )
+        assertTrue(
+            "chip '${chip.text}' right ${chip.right} > viewport $viewport",
+            chip.right <= viewport + 1
         )
     }
-    scroll.scrollTo(0, 0)
-    ShadowLooper.idleMainLooper()
 }
 
 /**

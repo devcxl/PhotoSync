@@ -3,6 +3,7 @@ package cn.devcxl.photosync.editor.ui.widgets
 import android.content.Context
 import android.util.AttributeSet
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -63,7 +64,7 @@ internal class SkyPanelView @JvmOverloads constructor(
     /** Signature of the currently selected sky asset for session memory. */
     fun selectionSignature(): String = signatureOf(selectedSky)
     private var chipSignature: String? = null
-    private lateinit var chipRow: LinearLayout
+    private lateinit var chipRow: ViewGroup
     private lateinit var dialContainer: LinearLayout
     private lateinit var noSkyHint: TextView
     private lateinit var deleteConfirmRow: LinearLayout
@@ -252,12 +253,12 @@ internal class SkyPanelView @JvmOverloads constructor(
         val chip = PanelChipFactory.createWithText(
             context = context,
             label = label,
-            heightPx = (30 * density).toInt(),
-            textSizeSp = 12.0f,
-            paddingPx = (12 * density).toInt()
+            heightPx = (32 * density).toInt(),
+            textSizeSp = 11.5f,
+            paddingPx = (8 * density).toInt()
         )
         PanelChipFactory.applySelection(context, chip, selected)
-        chip.alpha = if (selected) 1.0f else 0.75f
+        chip.alpha = if (selected) 1.0f else 0.88f
         chip.setOnClickListener { view ->
             if (!view.isEnabled) return@setOnClickListener
             // Selecting/importing another chip supersedes any unconfirmed delete target.

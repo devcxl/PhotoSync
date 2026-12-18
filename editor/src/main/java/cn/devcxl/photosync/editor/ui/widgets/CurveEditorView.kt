@@ -3,8 +3,8 @@ package cn.devcxl.photosync.editor.ui.widgets
 import android.content.Context
 import android.util.AttributeSet
 import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Space
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 
@@ -14,8 +14,8 @@ import cn.devcxl.photosync.editor.domain.CurvePoint
 import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
 
 /**
- * 4-channel Fritsch-Carlson curve editor panel (`RGB / R / G / B` selector + [CurveCanvasView] +
- * per-channel reset action).
+ * 4-channel Fritsch-Carlson curve editor panel (`RGB / R / G / B` segmented tabs + framed
+ * [CurveCanvasView] + per-channel reset action).
  */
 class CurveEditorView @JvmOverloads constructor(
     context: Context,
@@ -48,35 +48,53 @@ class CurveEditorView @JvmOverloads constructor(
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
-        CurveChannel.entries.forEach { channel ->
+        val segmentedTrack = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setBackgroundResource(R.drawable.bg_editor_segmented_track)
+            val pad = (3.0f * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f)
+        }
+        CurveChannel.entries.forEachIndexed { index, channel ->
             val chip = PanelChipFactory.create(
                 context = context,
                 labelRes = channelLabel(channel),
                 heightPx = (CHIP_HEIGHT_DP * density).toInt(),
                 textSizeSp = 11.0f,
-                paddingPx = (CHIP_PADDING_DP * density).toInt()
+                paddingPx = (4.0f * density).toInt()
             )
+            chip.layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f).apply {
+                if (index > 0) marginStart = (3.0f * density).toInt()
+            }
             chip.setOnClickListener { selectChannel(channel) }
             channelChips[channel] = chip
-            header.addView(chip)
+            segmentedTrack.addView(chip)
         }
-        header.addView(Space(context).apply { layoutParams = LayoutParams(0, 0, 1.0f) })
+        header.addView(segmentedTrack)
+
         val resetBtn = TextView(context).apply {
             setText(R.string.editor_curve_reset)
             textSize = 11.0f
             gravity = Gravity.CENTER
-            minHeight = (CHIP_HEIGHT_DP * density).toInt()
+            minHeight = ((CHIP_HEIGHT_DP + 6.0f) * density).toInt()
+            setBackgroundResource(R.drawable.bg_editor_action_secondary)
             setTextColor(ContextCompat.getColor(context, R.color.editor_text_secondary))
-            setPadding((10.0f * density).toInt(), 0, (6.0f * density).toInt(), 0)
+            setPadding((9.0f * density).toInt(), 0, (9.0f * density).toInt(), 0)
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (6.0f * density).toInt()
+            }
+            isClickable = true
+            isFocusable = true
             setOnClickListener { resetActiveChannel() }
         }
         header.addView(resetBtn)
         addView(header)
 
         curveCanvas = CurveCanvasView(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (CANVAS_HEIGHT_DP * density).toInt()).apply {
-                topMargin = (6.0f * density).toInt()
-            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                (CANVAS_HEIGHT_DP * density).toInt()
+            )
             listener = object : CurveCanvasView.Listener {
                 override fun onChannelPointsChanged(channel: CurveChannel, points: List<CurvePoint>) {
                     currentOps = updateChannel(currentOps, channel, points)
@@ -88,7 +106,16 @@ class CurveEditorView @JvmOverloads constructor(
                 }
             }
         }
-        addView(curveCanvas)
+        val canvasFrame = FrameLayout(context).apply {
+            setBackgroundResource(R.drawable.bg_editor_card)
+            val pad = (4.0f * density).toInt()
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (8.0f * density).toInt()
+            }
+            addView(curveCanvas)
+        }
+        addView(canvasFrame)
         refreshChannelChips()
     }
 
@@ -122,7 +149,7 @@ class CurveEditorView @JvmOverloads constructor(
         channelChips.forEach { (ch, view) ->
             val selected = ch == activeChannel
             PanelChipFactory.applySelection(context, view, selected)
-            view.alpha = if (selected) 1.0f else 0.75f
+            view.alpha = if (selected) 1.0f else 0.85f
         }
     }
 
@@ -142,8 +169,7 @@ class CurveEditorView @JvmOverloads constructor(
     }
 
     private companion object {
-        private const val CHIP_HEIGHT_DP = 32.0f
-        private const val CHIP_PADDING_DP = 10.0f
-        private const val CANVAS_HEIGHT_DP = 148.0f
+        private const val CHIP_HEIGHT_DP = 28.0f
+        private const val CANVAS_HEIGHT_DP = 164.0f
     }
 }

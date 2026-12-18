@@ -69,13 +69,13 @@ class EditorDegradedSingleWindowTest {
         assertEquals(240f, layout.minimumCanvasWidth, TOLERANCE)
         assertEquals(244f, layout.drawerWidth, TOLERANCE)
         assertEquals(308f, layout.canvasWidth, TOLERANCE)
-        assertEquals(256f, layout.canvasHeight, TOLERANCE)
+        assertEquals(264f, layout.canvasHeight, TOLERANCE)
 
         assertShellBounds(
-            topBar = RectDp(0f, 0f, 600f, 44f),
-            canvas = RectDp(0f, 44f, 308f, 256f),
-            drawer = RectDp(308f, 44f, 244f, 256f),
-            rail = RectDp(552f, 44f, 48f, 256f)
+            topBar = RectDp(0f, 0f, 600f, 36f),
+            canvas = RectDp(0f, 36f, 308f, 264f),
+            drawer = RectDp(308f, 36f, 244f, 264f),
+            rail = RectDp(552f, 36f, 48f, 264f)
         )
         assertVisibleDrawerShell()
         assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
@@ -93,13 +93,13 @@ class EditorDegradedSingleWindowTest {
         assertEquals(48f, layout.railWidth, TOLERANCE)
         assertEquals(244f, layout.drawerWidth, TOLERANCE)
         assertEquals(268f, layout.canvasWidth, TOLERANCE)
-        assertEquals(236f, layout.canvasHeight, TOLERANCE)
+        assertEquals(244f, layout.canvasHeight, TOLERANCE)
 
         assertShellBounds(
-            topBar = RectDp(0f, 0f, 560f, 44f),
-            canvas = RectDp(0f, 44f, 268f, 236f),
-            drawer = RectDp(268f, 44f, 244f, 236f),
-            rail = RectDp(512f, 44f, 48f, 236f)
+            topBar = RectDp(0f, 0f, 560f, 36f),
+            canvas = RectDp(0f, 36f, 268f, 244f),
+            drawer = RectDp(268f, 36f, 244f, 244f),
+            rail = RectDp(512f, 36f, 48f, 244f)
         )
         assertVisibleDrawerShell()
     }
@@ -116,13 +116,13 @@ class EditorDegradedSingleWindowTest {
         assertEquals(48f, layout.railWidth, TOLERANCE)
         assertEquals(244f, layout.drawerWidth, TOLERANCE)
         assertEquals(348f, layout.canvasWidth, TOLERANCE)
-        assertEquals(276f, layout.canvasHeight, TOLERANCE)
+        assertEquals(284f, layout.canvasHeight, TOLERANCE)
 
         assertShellBounds(
-            topBar = RectDp(0f, 0f, 640f, 44f),
-            canvas = RectDp(0f, 44f, 348f, 276f),
-            drawer = RectDp(348f, 44f, 244f, 276f),
-            rail = RectDp(592f, 44f, 48f, 276f)
+            topBar = RectDp(0f, 0f, 640f, 36f),
+            canvas = RectDp(0f, 36f, 348f, 284f),
+            drawer = RectDp(348f, 36f, 244f, 284f),
+            rail = RectDp(592f, 36f, 48f, 284f)
         )
         assertEquals(View.VISIBLE, binding.drawerCloseRow.visibility)
     }
@@ -140,13 +140,13 @@ class EditorDegradedSingleWindowTest {
         assertEquals(48f, canvasState.railWidth, TOLERANCE)
         assertEquals(0f, canvasState.drawerWidth, TOLERANCE)
         assertEquals(452f, canvasState.canvasWidth, TOLERANCE)
-        assertEquals(216f, canvasState.canvasHeight, TOLERANCE)
+        assertEquals(224f, canvasState.canvasHeight, TOLERANCE)
 
         assertShellBounds(
-            topBar = RectDp(0f, 0f, 500f, 44f),
-            canvas = RectDp(0f, 44f, 452f, 216f),
-            drawer = RectDp(500f, 44f, 0f, 216f),
-            rail = RectDp(452f, 44f, 48f, 216f)
+            topBar = RectDp(0f, 0f, 500f, 36f),
+            canvas = RectDp(0f, 36f, 452f, 224f),
+            drawer = RectDp(500f, 36f, 0f, 224f),
+            rail = RectDp(452f, 36f, 48f, 224f)
         )
         assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
         assertEquals(View.VISIBLE, binding.categoryRail.visibility)
@@ -169,13 +169,13 @@ class EditorDegradedSingleWindowTest {
         assertEquals(0f, drawerState.canvasWidth, TOLERANCE)
         assertEquals(0f, drawerState.railWidth, TOLERANCE)
         assertEquals(500f, drawerState.drawerWidth, TOLERANCE)
-        assertEquals(216f, drawerState.canvasHeight, TOLERANCE)
+        assertEquals(224f, drawerState.canvasHeight, TOLERANCE)
 
         assertShellBounds(
-            topBar = RectDp(0f, 0f, 500f, 44f),
-            canvas = RectDp(0f, 44f, 0f, 216f),
-            drawer = RectDp(0f, 44f, 500f, 216f),
-            rail = RectDp(500f, 44f, 0f, 216f)
+            topBar = RectDp(0f, 0f, 500f, 36f),
+            canvas = RectDp(0f, 36f, 0f, 224f),
+            drawer = RectDp(0f, 36f, 500f, 224f),
+            rail = RectDp(500f, 36f, 0f, 224f)
         )
         assertEquals(View.GONE, binding.canvasContainer.visibility)
         assertEquals(View.GONE, binding.categoryRail.visibility)
@@ -193,7 +193,7 @@ class EditorDegradedSingleWindowTest {
             binding.root.context.getString(R.string.editor_drawer_close),
             binding.btnDrawerClose.contentDescription
         )
-        assertDpSize(binding.btnDrawerClose, 44f, 44f)
+        assertDpSize(binding.btnDrawerClose, 32f, 32f)
     }
 
     @Test
@@ -223,13 +223,13 @@ class EditorDegradedSingleWindowTest {
         assertEquals(View.GONE, binding.bottomPanel.visibility)
         assertEquals(View.GONE, binding.drawerCloseRow.visibility)
         assertEquals(listOf(true, false), host.drawerEvents)
-        assertBounds(binding.canvasContainer, 0f, 44f, 452f, 216f)
-        assertBounds(binding.categoryRail, 452f, 44f, 48f, 216f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 452f, 224f)
+        assertBounds(binding.categoryRail, 452f, 36f, 48f, 224f)
 
         binding.railColor.performClick()
         assertTrue(controller.isDrawerExpanded)
         assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
-        assertBounds(binding.bottomPanel, 0f, 44f, 500f, 216f)
+        assertBounds(binding.bottomPanel, 0f, 36f, 500f, 224f)
         assertNoCanvasDrawerOverlap()
 
         assertTrue(controller.handleBackPressed())
@@ -240,7 +240,7 @@ class EditorDegradedSingleWindowTest {
         assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
         assertEquals(View.GONE, binding.bottomPanel.visibility)
         assertEquals(listOf(true, false, true, false), host.drawerEvents)
-        assertBounds(binding.canvasContainer, 0f, 44f, 452f, 216f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 452f, 224f)
 
         assertFalse(controller.handleBackPressed())
         assertFalse(controller.isDrawerExpanded)
@@ -261,8 +261,8 @@ class EditorDegradedSingleWindowTest {
         assertEquals(EditorLayoutMode.DEGRADED, checkNotNull(controller.currentLayout).mode)
         assertTrue(controller.isDrawerExpanded)
         assertSelectionPreserved()
-        assertBounds(binding.canvasContainer, 0f, 44f, 308f, 256f)
-        assertBounds(binding.bottomPanel, 308f, 44f, 244f, 256f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 308f, 264f)
+        assertBounds(binding.bottomPanel, 308f, 36f, 244f, 264f)
 
         host.clear()
         controller.updateWindowMetrics(560f, 280f)
@@ -270,8 +270,8 @@ class EditorDegradedSingleWindowTest {
         assertEquals(EditorLayoutMode.DEGRADED, checkNotNull(controller.currentLayout).mode)
         assertTrue(controller.isDrawerExpanded)
         assertSelectionPreserved()
-        assertBounds(binding.canvasContainer, 0f, 44f, 268f, 236f)
-        assertBounds(binding.bottomPanel, 268f, 44f, 244f, 236f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 268f, 244f)
+        assertBounds(binding.bottomPanel, 268f, 36f, 244f, 244f)
 
         host.clear()
         controller.updateWindowMetrics(500f, 260f)
@@ -284,7 +284,7 @@ class EditorDegradedSingleWindowTest {
         assertSelectionPreserved()
         assertFalse(singleDrawer.canvasVisible)
         assertTrue(singleDrawer.drawerVisible)
-        assertBounds(binding.bottomPanel, 0f, 44f, 500f, 216f)
+        assertBounds(binding.bottomPanel, 0f, 36f, 500f, 224f)
         assertEquals(View.GONE, binding.canvasContainer.visibility)
         assertEquals(View.GONE, binding.categoryRail.visibility)
 
@@ -293,7 +293,7 @@ class EditorDegradedSingleWindowTest {
         assertEquals(listOf(false), host.drawerEvents)
         assertSelectionPreserved()
         assertFalse(controller.isDrawerExpanded)
-        assertBounds(binding.canvasContainer, 0f, 44f, 452f, 216f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 452f, 224f)
         assertEquals(View.VISIBLE, binding.categoryRail.visibility)
 
         host.clear()
@@ -304,7 +304,7 @@ class EditorDegradedSingleWindowTest {
         assertFalse(controller.isDrawerExpanded)
         assertFalse(backToNormalCollapsed.drawerExpanded)
         assertSelectionPreserved()
-        assertBounds(binding.canvasContainer, 0f, 44f, 752f, 316f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 752f, 324f)
         assertEquals(View.GONE, binding.bottomPanel.visibility)
 
         binding.railColor.performClick()
@@ -385,20 +385,20 @@ class EditorDegradedSingleWindowTest {
         assertEquals(484f, layout.safeWidth, TOLERANCE)
         assertEquals(220f, layout.safeHeight, TOLERANCE)
         assertEquals(436f, layout.canvasWidth, TOLERANCE)
-        assertEquals(176f, layout.canvasHeight, TOLERANCE)
-        assertBounds(binding.editorTopBar, 16f, 24f, 484f, 44f)
-        assertBounds(binding.editorTopBarBackground, 0f, 0f, 500f, 68f)
-        assertBounds(binding.canvasContainer, 16f, 68f, 436f, 176f)
-        assertBounds(binding.categoryRail, 452f, 68f, 48f, 176f)
+        assertEquals(184f, layout.canvasHeight, TOLERANCE)
+        assertBounds(binding.editorTopBar, 16f, 24f, 484f, 36f)
+        assertBounds(binding.editorTopBarBackground, 0f, 0f, 500f, 60f)
+        assertBounds(binding.canvasContainer, 16f, 60f, 436f, 184f)
+        assertBounds(binding.categoryRail, 452f, 60f, 48f, 184f)
         assertNoClipping(500f, 260f)
 
         controller.setDrawerExpanded(true)
         layout = checkNotNull(controller.currentLayout)
         assertEquals(EditorLayoutMode.SINGLE_WINDOW, layout.mode)
         assertEquals(484f, layout.drawerWidth, TOLERANCE)
-        assertEquals(176f, layout.canvasHeight, TOLERANCE)
-        assertBounds(binding.editorTopBar, 16f, 24f, 484f, 44f)
-        assertBounds(binding.bottomPanel, 16f, 68f, 484f, 176f)
+        assertEquals(184f, layout.canvasHeight, TOLERANCE)
+        assertBounds(binding.editorTopBar, 16f, 24f, 484f, 36f)
+        assertBounds(binding.bottomPanel, 16f, 60f, 484f, 184f)
         assertEquals(View.GONE, binding.canvasContainer.visibility)
         assertEquals(View.GONE, binding.categoryRail.visibility)
         assertNoClipping(500f, 260f)
@@ -406,9 +406,9 @@ class EditorDegradedSingleWindowTest {
 
     private fun assertNormalDrawerOpen() {
         assertEquals(EditorLayoutMode.NORMAL, checkNotNull(controller.currentLayout).mode)
-        assertBounds(binding.canvasContainer, 0f, 44f, 508f, 316f)
-        assertBounds(binding.bottomPanel, 508f, 44f, 244f, 316f)
-        assertBounds(binding.categoryRail, 752f, 44f, 48f, 316f)
+        assertBounds(binding.canvasContainer, 0f, 36f, 508f, 324f)
+        assertBounds(binding.bottomPanel, 508f, 36f, 244f, 324f)
+        assertBounds(binding.categoryRail, 752f, 36f, 48f, 324f)
     }
 
     private fun assertSelectionPreserved() {
