@@ -57,6 +57,9 @@ internal object EditorBitmapLoader {
         } catch (oom: OutOfMemoryError) {
             Timber.e(oom, "OOM while loading editor preview bitmap")
             null
+        } catch (error: LinkageError) {
+            Timber.w(error, "Native preview decode unavailable for the requested source")
+            null
         } catch (e: RuntimeException) {
             Timber.e(e, "Failed to load editor preview bitmap")
             null

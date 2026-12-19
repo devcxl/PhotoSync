@@ -100,6 +100,9 @@ internal object EditorSourceLoader {
             } catch (oom: OutOfMemoryError) {
                 Timber.e(oom, "OOM while decoding the linear RAW preview")
                 null
+            } catch (error: LinkageError) {
+                Timber.w(error, "Native RAW decode unavailable; trying the fallback preview path")
+                null
             }
             if (linear != null) {
                 return EditorSource.LinearRawSource(

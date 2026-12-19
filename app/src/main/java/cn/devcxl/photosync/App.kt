@@ -51,6 +51,7 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.export.MediaStoreGallerySink
 import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
 import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
+import cn.devcxl.photosync.ptp.manager.UsbCameraGateway
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
 import cn.devcxl.photosync.receiver.UsbPermissionReceiver
 import cn.devcxl.photosync.receiver.UsbReceiver
@@ -114,8 +115,34 @@ class App : Application() {
         )
     }
 
+    /**
+     * Test-only replacement for the USB camera gateway.
+     *
+     * Instrumentation tests install a scripted [UsbCameraGateway] here before anything touches
+     * [usbPtpConnectionController]; release builds never set it. Keeping the seam here lets the
+     * full `MainActivity` connection → sync → ingest flow run without physical USB hardware.
+     */
+    @Volatile
+    private var testCameraGatewayFactory: (() -> UsbCameraGateway)? = null
+
+    @Volatile
+    private var usbControllerInitialized = false
+
+    /** Installs [factory] before the first [usbPtpConnectionController] access. */
+    internal fun installTestCameraGatewayFactory(factory: (() -> UsbCameraGateway)?) {
+        check(!usbControllerInitialized) {
+            "usbPtpConnectionController is already initialized"
+        }
+        testCameraGatewayFactory = factory
+    }
+
     val usbPtpConnectionController: UsbPtpConnectionController by lazy {
-        UsbPtpConnectionController(this, diagnosticSink = ptpDiagnosticStore)
+        usbControllerInitialized = true
+        val controller = testCameraGatewayFactory?.let { factory ->
+            UsbPtpConnectionController(factory(), Dispatchers.IO, ptpDiagnosticStore)
+        } ?: UsbPtpConnectionController(this, diagnosticSink = ptpDiagnosticStore)
+        configureTetheredSync(controller)
+        controller
     }
 
     /** Typed tether/gallery settings, shared by the ingest pipeline and the gallery. */
@@ -218,6 +245,10 @@ class App : Application() {
         try {
             val ver = RawWrapper.version()
             Timber.i("Loaded LibRaw version: %s", ver)
+        } catch (error: LinkageError) {
+            // Missing ABI libraries (for example the x86_64 emulator test build) throw
+            // UnsatisfiedLinkError / NoClassDefFoundError; keep the app usable for non-native flows.
+            Timber.w(error, "Raw native library unavailable; RAW and Bake features are disabled")
         } catch (e: Exception) {
             Timber.e(e, "Failed to load LibRaw")
         }
@@ -229,7 +260,6 @@ class App : Application() {
             registerReceiver(usbReceiver, usbEventFilter)
             registerReceiver(usbPermissionReceiver, usbPermissionFilter)
         }
-        configureTetheredSync()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -255,15 +285,15 @@ class App : Application() {
      * editor is in the foreground must still be committed, so the pipeline cannot depend on the
      * gallery activity being alive.
      */
-    private fun configureTetheredSync() {
+    private fun configureTetheredSync(controller: UsbPtpConnectionController) {
         val downloadDir = externalCacheDir ?: cacheDir.also {
             Timber.w("externalCacheDir unavailable; falling back to internal cacheDir for sync")
         }
-        usbPtpConnectionController.setFileDownloadPath(downloadDir.absolutePath)
-        usbPtpConnectionController.setFileTransferListener { _, totalBytes, transferredBytes ->
+        controller.setFileDownloadPath(downloadDir.absolutePath)
+        controller.setFileTransferListener { _, totalBytes, transferredBytes ->
             transferStatusController.onProgress(totalBytes, transferredBytes)
         }
-        usbPtpConnectionController.setFileDownloadedListener { fileHandle, file, _ ->
+        controller.setFileDownloadedListener { fileHandle, file, _ ->
             transferStatusController.onFinished(true)
             val ingestor = tetheredIngestor
             if (ingestor == null) {
