@@ -69,6 +69,7 @@ class RawDenoiseModelInstallerTest {
     private lateinit var ioExecutor: ExecutorService
     private lateinit var uiDispatcher: kotlinx.coroutines.CoroutineDispatcher
     private lateinit var ioDispatcher: kotlinx.coroutines.CoroutineDispatcher
+    private lateinit var uiThread: Thread
     private lateinit var scope: CoroutineScope
     private lateinit var host: RecordingHost
     private lateinit var bar: AiInferenceBarController
@@ -87,7 +88,7 @@ class RawDenoiseModelInstallerTest {
         modelsRootDir = File(filesDir, AiModelCatalog.MODELS_DIR_NAME)
         modelBytes = ByteArray(spec.byteSize.toInt()) { index -> (index % 251).toByte() }
         uiExecutor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "test-ui")
+            Thread(runnable, "test-ui").also { uiThread = it }
         }
         ioExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "test-io")
@@ -179,7 +180,7 @@ class RawDenoiseModelInstallerTest {
         assertTrue(host.progressThreads.isNotEmpty())
         assertTrue(
             "progress must be applied on the UI scope thread, got ${host.progressThreads.map { it.name }}",
-            host.progressThreads.all { it.name == "test-ui" }
+            host.progressThreads.all { it === uiThread }
         )
         assertTrue(host.labelTexts.all { it.isNotBlank() })
     }
