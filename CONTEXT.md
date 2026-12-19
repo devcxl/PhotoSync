@@ -83,11 +83,11 @@ _Avoid_: 覆盖保存、另存为
 _Avoid_: 降噪图层、AI 降噪结果
 
 **CopyMask（复制参数掩码）**:
-跨照片搬运参数时的子集选择器；默认只携带观感轴（`baseLook`、影调、色彩、细节、效果、人像美肤）而排除单图构图（`geometry.*`、`portrait.reshape`、`portrait.body`），确保连拍逐张套色时不会连带套上别的画幅裁切与关键点位移。
+预设提取与合并时选择参数子集的掩码；默认只携带观感轴（`baseLook`、影调、色彩、细节、效果、人像美肤）而排除单图构图（`geometry.*`、`portrait.reshape`、`portrait.body`），确保套用预设时不会连带套上别的画幅裁切与关键点位移。跨照片复制/粘贴 UI 已从当前版本移除。
 _Avoid_: 全量复制、参数模板
 
 **Before / After（原图对比）**:
-在主界面大图上单指长按超过 250ms（或在编辑器顶栏按住「对比」按钮）时，临时切换显示未应用任何 `EditGraph` 调整的原始画面与「未编辑原图 (Before)」状态胶囊，松手即恢复编辑后成片（After）。
+在编辑器顶栏或主界面快捷预设栏按住「对比」按钮时，临时切换显示未应用任何 `EditGraph` 调整的原始画面与「未编辑原图 (Before)」状态胶囊，松手即恢复编辑后成片（After）。
 _Avoid_: 撤销编辑、重置参数
 
 **Liquify（液化）**:
@@ -230,7 +230,7 @@ _Avoid_: 人物贴纸、皮肤遮罩（`SkinMask` 专指美肤区域）
 _Avoid_: 破坏性涂改、液化网格
 
 **SkyLayer（换天空层）**:
-天空区域概率图、天空素材引用（程序化基准 / 用户 SAF 导入 / CC0 下载包，对应 `SkyAssetType` 的 `PROCEDURAL` / `CUSTOM` / `PACK`）以及前景色彩协调与地平线融合参数的组合。程序化基准由 `ProceduralSkyPreset` 的四个解析式预设（`clear_blue`、`sunset_glow`、`blue_hour`、`warm_dusk`）提供，占 0 KB；重光照按 Pre-pass 一次性统计的 OKLab 均值差在 Pass B 执行。
+天空区域概率图、天空素材引用（程序化基准 / 用户 SAF 导入，对应 `SkyAssetType` 的 `PROCEDURAL` / `CUSTOM`；`PACK` 仅保留解析槽位，当前版本无安装入口）以及前景色彩协调与地平线融合参数的组合。程序化基准由 `ProceduralSkyPreset` 的四个解析式预设（`clear_blue`、`sunset_glow`、`blue_hour`、`warm_dusk`）提供，占 0 KB；重光照按 Pre-pass 一次性统计的 OKLab 均值差在 Pass B 执行。
 _Avoid_: 天空滤镜
 
 **CloudEditLayer（云端编辑层）**:

@@ -1327,6 +1327,9 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
             }
+        } catch (error: LinkageError) {
+            Timber.w(error, "Native RAW thumbnail decode unavailable for path=%s", path)
+            null
         } catch (e: Exception) {
             Timber.w(e, "decodeThumbnailBitmap failed for path=%s", path)
             null
@@ -1353,6 +1356,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 else -> null
             }
+        } catch (error: LinkageError) {
+            Timber.w(error, "Native RAW full preview decode unavailable for path=%s", path)
+            null
         } catch (e: Exception) {
             Timber.w(e, "decodeFullPreviewBitmap failed for path=%s", path)
             null
@@ -1499,6 +1505,9 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (oom: OutOfMemoryError) {
             Timber.w(oom, "decodeOriginalPreview OOM for path=%s", path)
+            null
+        } catch (error: LinkageError) {
+            Timber.w(error, "Native RAW compare decode unavailable for path=%s", path)
             null
         }
     }

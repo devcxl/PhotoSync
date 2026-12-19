@@ -107,10 +107,24 @@ internal class GalleryExportController(
     private val rawDenoisePipeline by lazy {
         DenoiseRawExportPipeline(
             gallery = gallerySink,
-            decodeLinear = { path -> RawWrapper.decodeToLinearRgba16F(path, 0) },
+            decodeLinear = { path ->
+                try {
+                    RawWrapper.decodeToLinearRgba16F(path, 0)
+                } catch (error: LinkageError) {
+                    Timber.w(error, "Native RAW decode unavailable; falling back to legacy export")
+                    null
+                }
+            },
             denoise = ::denoiseRawBuffer,
             encoder = CameraDefaultJpegEncoder(),
-            exifMetadata = { path -> RawWrapper.extractExifMetadata(path) },
+            exifMetadata = { path ->
+                try {
+                    RawWrapper.extractExifMetadata(path)
+                } catch (error: LinkageError) {
+                    Timber.w(error, "Native RAW EXIF extraction unavailable")
+                    null
+                }
+            },
             ioDispatcher = rawExportDispatcher
         )
     }
@@ -435,6 +449,9 @@ internal class GalleryExportController(
                 RawWrapper.decodeToBitmap(path)
             } catch (cancel: CancellationException) {
                 throw cancel
+            } catch (error: LinkageError) {
+                Timber.w(error, "Native RAW decode unavailable, falling back to null")
+                null
             } catch (e: Exception) {
                 Timber.w(e, "RAW decode failed, falling back to null")
                 null
@@ -499,6 +516,9 @@ internal class GalleryExportController(
         val rawMetadata = rawSourcePath?.let { src ->
             try {
                 RawWrapper.extractExifMetadata(src)
+            } catch (error: LinkageError) {
+                Timber.w(error, "Native RAW EXIF extraction unavailable")
+                null
             } catch (e: Exception) {
                 Timber.w(e, "Failed to extract RAW EXIF metadata")
                 null

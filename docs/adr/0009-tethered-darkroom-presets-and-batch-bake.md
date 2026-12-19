@@ -1,6 +1,6 @@
 # 0009 — 联机暗房：用户预设、`LiveTetherPreset`、跨图复制粘贴与批量烘焙队列
 
-- 状态：已采纳（**部分过期**：第 5 节的 `WorkManager` 批量烘焙队列已于 `2bfa906` 整体移除；预设、`LiveTetherPreset`、跨图复制与 Before/After 部分仍有效）
+- 状态：已采纳（**部分过期**：第 5 节的 `WorkManager` 批量烘焙队列、多选导出与主图长按对比手势，以及跨图复制/粘贴 UI 已于 `2bfa906` 移除；当前有效的是用户预设、`LiveTetherPreset`、`CopyMask` 预设子集语义与快捷预设栏的按住对比按钮）
 - 日期：2026-11-23
 - 影响范围：`:editor/domain`（`BuiltinPresets`、`CopyMask`、`PresetGraphMerger`、`LiquifyMeshCopier`、`EditorUndoController`）、`:editor/contract`（`UserPresetRecord`、`EditStore`、`EditorHostRegistry`）、`:editor/render`（`BackgroundPreviewRenderer`、`PreviewCacheWriter`）、`:editor/export`（`BakeConcurrencyGate`）、`:editor/ui`（`EditorPresetSpecs`、`PresetPanelBinder`、`PresetPanelView`、`EditorActivity`、`EditorPanelController`）、`:app/data`（`UserPresetDao`、`AppDatabase`、`PhotoDao`、`RoomEditStore`、`TetheredPhotoIngestor`、`RoomTetheredPhotoCommitter`、`App`）、`:app/export`（`BatchBakeWorker`、`BatchBakeController`、`BatchBakeProgress`）、`:app/adapter`（`PhotoCompareGesture`、`PhotoPagerAdapter`、`FilmstripAdapter`）、`:app/activity`（`MainActivity`、`TetheredDarkroomCoordinator`、`TetheredDarkroomHost`、`TetheredQuickStripController`、`MainActivityCopyPasteHelper`、`BeforeAfterCompareController`）
 
@@ -40,7 +40,7 @@
 
 ### 5. `WorkManager` 批量烘焙与 Before/After 对比状态机
 
-> **过期提示（2026-11-29）**：本节第一段描述的 `BatchBakeWorker` / `BatchBakeController` / `BatchBakeProgress` 与 `WorkManager` 依赖已由 `2bfa906` 删除；批量多选导出不在当前范围。Before/After 长按对比仍有效。
+> **过期提示（2026-11-29）**：本节第一段描述的 `BatchBakeWorker` / `BatchBakeController` / `BatchBakeProgress` 与 `WorkManager` 依赖已由 `2bfa906` 删除；批量多选导出不在当前范围。同一提交还移除了 `MainActivityCopyPasteHelper`、`EditClipboard` 跨图复制粘贴 UI 以及主图长按对比手势；Before/After 现在通过主界面快捷预设栏的按住对比按钮和编辑器顶栏的对比按钮提供。
 
 - `BatchBakeWorker` 在唯一队列 `photosync_batch_bake`（`ExistingWorkPolicy.APPEND_OR_REPLACE`）内顺序处理所选照片，结合 `BakeConcurrencyGate.rawBakeMutex` 保证 RAW 并发固定为 1；`BatchBakeController` 在初始化即订阅 `WorkManager` 进度并在 `FINISHED`/`CANCELLED` 后自动收起卡片；
 - `HoldGestureState` + `PressAndHoldDetector`（260ms 阈值）在 `CompareAwareFrameLayout.onInterceptTouchEvent` 上识别单指长按对比原图，并在 `Dispatchers.IO` 解码原图至 `OriginalPreviewCache` 后通过 `PhotoPagerAdapter.showImageOverride` 瞬时切换 Before/After。

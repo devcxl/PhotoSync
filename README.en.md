@@ -49,7 +49,7 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 - **Subject cut-out** — MODNet mask + banded GuidedFilter + FMGE decontamination; transparent PNG (alpha preserved), solid backdrop and background bokeh
 - **Independent foreground/background grading** — separate exposure, temperature and saturation offsets
 - **Smart erase** — MI-GAN repair for any painted area: source-pixel brush (8–1200 px with small/medium/large presets), fine/fast modes, and progressive batch commits you can stop while keeping finished work
-- **Sky replacement** — model-free classic sky segmentation, four 0 KB procedural skies, optional CC0 cloud pack (not bundled) and OKLab foreground relighting
+- **Sky replacement** — model-free classic sky segmentation, four 0 KB procedural skies, SAF-imported custom skies and OKLab foreground relighting
 - **RAW denoise model** — TreeNet Light (1.4 MB) is downloaded or imported like MODNet and MI-GAN, verified by exact byte size and SHA-256
 - **On-demand model manager** — MODNet, MI-GAN and TreeNet never ship in the APK; the "AI models" page downloads from ordered mirrors or imports a local `.onnx`
 - **Optional cloud enhancement (off by default)** — pure BYOK OpenAI-compatible / Gemini / self-hosted ComfyUI; HTTPS only, redirects disabled, every EXIF tag and embedded thumbnail stripped before upload
@@ -61,7 +61,6 @@ PhotoSync is an Android camera companion app for photographers and imaging enthu
 **Tethered darkroom**
 - **User presets** — save/apply a look including portrait work, plus five built-in presets
 - **LiveTetherPreset** — new captures automatically receive the active preset
-- **Copy/paste between photos** — choose the axes to carry (grade, skin, reshape, geometry, liquify; RAW-denoise parameters are off by default and require an explicit check)
 
 **RAW and export**
 - **RAW decoding** — LibRaw + lcms2, 20+ formats including ARW, CR3, NEF, DNG, RAF
