@@ -344,7 +344,7 @@ class EditorDrawerNavigationTest {
     }
 
     @Test
-    fun shouldKeepAspectChipsOnlyForCropAndWrapAllSubToolChipsInsideDrawer() {
+    fun shouldKeepAspectChipsOnlyForCropAndScrollSelectedSubToolIntoView() {
         controller.setDrawerExpanded(true)
         controller.selectCategory(EditorGroup.COLOR)
         layout(800f, 360f)
@@ -353,14 +353,23 @@ class EditorDrawerNavigationTest {
         ShadowLooper.idleMainLooper()
         layout(800f, 360f)
 
-        val subWrapper = binding.subToolChipScroll
+        val subScroll = binding.subToolChipScroll
         val subContainer = binding.subToolChipContainer
-        val viewport = subWrapper.width - subWrapper.paddingLeft - subWrapper.paddingRight
+        assertTrue(subContainer.width > subScroll.width - subScroll.paddingLeft - subScroll.paddingRight)
+        val viewport = subScroll.width - subScroll.paddingLeft - subScroll.paddingRight
         val lutChip = findByText(subContainer, R.string.editor_tool_lut)
         assertNotNull(lutChip)
-        assertTrue(lutChip!!.left >= 0)
-        assertTrue(lutChip.right <= viewport + 1)
-        assertTrue(subContainer.height > lutChip.height)
+        assertTrue(subScroll.scrollX > 0)
+        assertTrue(lutChip!!.left >= subScroll.scrollX)
+        assertTrue(lutChip.right <= subScroll.scrollX + viewport)
+
+        subScroll.scrollTo(0, 0)
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, subScroll.scrollX)
+        subScroll.scrollTo(subContainer.width, 0)
+        ShadowLooper.idleMainLooper()
+        val lastChip = subContainer.getChildAt(subContainer.childCount - 1)
+        assertTrue(lastChip.right <= subScroll.scrollX + viewport + 1)
 
         controller.selectTool(EditorTool.CURVE)
         layout(800f, 360f)
@@ -368,8 +377,8 @@ class EditorDrawerNavigationTest {
         layout(800f, 360f)
         val curveChip = findByText(subContainer, R.string.editor_tool_curve)
         assertNotNull(curveChip)
-        assertTrue(curveChip!!.left >= 0)
-        assertTrue(curveChip.right <= viewport + 1)
+        assertTrue(curveChip!!.left >= subScroll.scrollX)
+        assertTrue(curveChip.right <= subScroll.scrollX + viewport)
 
         controller.selectCategory(EditorGroup.GEOMETRY)
         layout(800f, 360f)
@@ -834,44 +843,58 @@ class EditorDrawerNavigationTest {
     }
 
     @Test
-    fun shouldWrapSelectedSubToolChipInsideDrawerWidthAfterLayout() {
+    fun shouldScrollSelectedSubToolChipOnlyAfterLayoutWhenPostArrivesEarly() {
         controller.setDrawerExpanded(true)
         controller.selectCategory(EditorGroup.COLOR)
         controller.selectTool(EditorTool.LUT)
-        assertFalse(panel.isSubToolChipScrollPending)
+        assertTrue(panel.isSubToolChipScrollPending)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            "early post must not drop the pending chip scroll",
+            panel.isSubToolChipScrollPending
+        )
+        assertTrue(binding.subToolChipContainer.getChildAt(0).width == 0)
 
         relayoutDrawer()
         ShadowLooper.idleMainLooper()
-        val wrapper = binding.subToolChipScroll
-        val viewport = wrapper.width - wrapper.paddingLeft - wrapper.paddingRight
+        assertFalse(panel.isSubToolChipScrollPending)
+        val scroll = binding.subToolChipScroll
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
         val lutChip = findByText(binding.subToolChipContainer, R.string.editor_tool_lut)
         assertNotNull(lutChip)
-        assertSelectedChip(lutChip!!)
-        assertTrue(lutChip.left >= 0)
-        assertTrue(lutChip.right <= viewport + 1)
+        assertTrue(scroll.scrollX > 0)
+        assertTrue(lutChip!!.left >= scroll.scrollX)
+        assertTrue(lutChip.right <= scroll.scrollX + viewport)
     }
 
     @Test
-    fun shouldWrapSelectedAspectChipInsideNarrowDrawerWidthAfterLayout() {
+    fun shouldScrollSelectedAspectChipOnlyAfterLayoutWhenPostArrivesEarly() {
         panelHost.previewAspectValue = 3f / 2f
         controller.setDrawerExpanded(true)
         controller.selectCategory(EditorGroup.GEOMETRY)
         panel.applyAspectPreset(EditorReadoutFormatter.presets.last())
-        assertFalse(panel.isAspectChipScrollPending)
+        assertTrue(panel.isAspectChipScrollPending)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            "early post must not drop the pending aspect chip scroll",
+            panel.isAspectChipScrollPending
+        )
 
+        // Use a narrower drawer width in this pending test so the last aspect chip must scroll.
         relayoutDrawer(drawerWidthOverrideDp = 180f)
         ShadowLooper.idleMainLooper()
+        assertFalse(panel.isAspectChipScrollPending)
         assertEquals(View.VISIBLE, binding.aspectChipScroll.visibility)
-        val wrapper = binding.aspectChipScroll
-        val viewport = wrapper.width - wrapper.paddingLeft - wrapper.paddingRight
+        val scroll = binding.aspectChipScroll
+        val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
         val selectedChip = findByText(
             binding.aspectChipContainer,
             R.string.editor_aspect_sixteen_nine
         )
         assertNotNull(selectedChip)
-        assertSelectedChip(selectedChip!!)
-        assertTrue(selectedChip.left >= 0)
-        assertTrue(selectedChip.right <= viewport + 1)
+        assertTrue(scroll.scrollX > 0)
+        assertTrue(selectedChip!!.left >= scroll.scrollX)
+        assertTrue(selectedChip.right <= scroll.scrollX + viewport)
     }
 
     @Test
@@ -1221,9 +1244,9 @@ class EditorDrawerNavigationTest {
     }
 
     private fun assertSelectedChip(chip: TextView) {
+        assertTrue("chip '${chip.text}' must be selected", chip.isSelected)
         val drawable = chip.background as? GradientDrawable
         assertNotNull("chip '${chip.text}' must have a rounded chip background", drawable)
-        assertTrue("chip '${chip.text}' must be marked selected", chip.isSelected)
         assertEquals(
             "chip '${chip.text}' should use the selected accent background",
             ContextCompat.getColor(binding.root.context, R.color.editor_accent_blue),

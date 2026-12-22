@@ -57,24 +57,24 @@ class EditorCanvasRectOverlayLayoutTest {
     fun shouldShareExactCanvasRectAcrossContainerGlSurfaceAndFourOverlays() {
         controller.bind()
         val scenes = listOf(
-            Scene(640f, 320f, EditorWorkspaceInsets.None, drawerExpanded = false, canvasW = 592f, canvasH = 284f),
-            Scene(640f, 320f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 348f, canvasH = 284f),
-            Scene(800f, 360f, EditorWorkspaceInsets.None, drawerExpanded = false, canvasW = 752f, canvasH = 324f),
-            Scene(800f, 360f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 508f, canvasH = 324f),
-            Scene(1024f, 640f, EditorWorkspaceInsets.None, drawerExpanded = false, canvasW = 968f, canvasH = 604f),
-            Scene(1024f, 640f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 668f, canvasH = 604f),
+            Scene(640f, 320f, EditorWorkspaceInsets.None, drawerExpanded = false, canvasW = 592f, canvasH = 276f),
+            Scene(640f, 320f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 348f, canvasH = 276f),
+            Scene(800f, 360f, EditorWorkspaceInsets.None, drawerExpanded = false, canvasW = 752f, canvasH = 316f),
+            Scene(800f, 360f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 508f, canvasH = 316f),
+            Scene(1024f, 640f, EditorWorkspaceInsets.None, drawerExpanded = false, canvasW = 968f, canvasH = 596f),
+            Scene(1024f, 640f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 668f, canvasH = 596f),
             Scene(
                 800f, 360f,
                 EditorWorkspaceInsets(left = 32f, top = 24f, right = 0f, bottom = 16f),
-                drawerExpanded = false, canvasW = 720f, canvasH = 284f
+                drawerExpanded = false, canvasW = 720f, canvasH = 276f
             ),
             Scene(
                 800f, 360f,
                 EditorWorkspaceInsets(left = 32f, top = 24f, right = 0f, bottom = 16f),
-                drawerExpanded = true, canvasW = 476f, canvasH = 284f
+                drawerExpanded = true, canvasW = 476f, canvasH = 276f
             ),
-            Scene(600f, 300f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 308f, canvasH = 264f),
-            Scene(560f, 280f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 268f, canvasH = 244f)
+            Scene(600f, 300f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 308f, canvasH = 256f),
+            Scene(560f, 280f, EditorWorkspaceInsets.None, drawerExpanded = true, canvasW = 268f, canvasH = 236f)
         )
 
         scenes.forEach { scene ->
@@ -83,7 +83,7 @@ class EditorCanvasRectOverlayLayoutTest {
             layoutRoot(scene.windowW, scene.windowH)
 
             val left = scene.insets.left
-            val top = scene.insets.top + 36f
+            val top = scene.insets.top + 44f
             val expected = CanvasRect(
                 x = px(left).toFloat(),
                 y = px(top).toFloat(),
@@ -102,12 +102,12 @@ class EditorCanvasRectOverlayLayoutTest {
 
         val canvasState = CanvasRect(
             0f,
-            px(36f).toFloat(),
+            px(44f).toFloat(),
             px(452f).toFloat(),
-            px(224f).toFloat()
+            px(216f).toFloat()
         )
         assertCanvasRect(
-            Scene(500f, 260f, EditorWorkspaceInsets.None, false, 452f, 224f),
+            Scene(500f, 260f, EditorWorkspaceInsets.None, false, 452f, 216f),
             canvasState
         )
         assertEquals(View.VISIBLE, binding.canvasContainer.visibility)
@@ -139,7 +139,7 @@ class EditorCanvasRectOverlayLayoutTest {
         controller.setDrawerExpanded(false)
         layoutRoot(500f, 260f)
         assertCanvasRect(
-            Scene(500f, 260f, EditorWorkspaceInsets.None, false, 452f, 224f),
+            Scene(500f, 260f, EditorWorkspaceInsets.None, false, 452f, 216f),
             canvasState
         )
     }
@@ -190,8 +190,8 @@ class EditorCanvasRectOverlayLayoutTest {
             assertFalse("canvas must not intersect drawer", canvas.intersects(layout.drawerRect.toDp()))
         }
         assertEquals(
-            "canvas height must equal safe height minus 36dp",
-            layout.safeHeight - 36f,
+            "canvas height must equal safe height minus 44dp",
+            layout.safeHeight - 44f,
             canvas.height,
             TOL
         )

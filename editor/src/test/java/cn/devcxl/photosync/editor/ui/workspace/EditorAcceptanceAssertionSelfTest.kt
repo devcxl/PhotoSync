@@ -1,6 +1,7 @@
 package cn.devcxl.photosync.editor.ui.workspace
 
 import android.view.View.MeasureSpec
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -76,42 +77,47 @@ class EditorAcceptanceAssertionSelfTest {
     @Test
     fun shouldRequireExactlyOneSelectedChipInsideViewport() {
         val context = RuntimeEnvironment.getApplication()
-        val wrapper = android.widget.FrameLayout(context)
-        val container = cn.devcxl.photosync.editor.ui.widgets.SidebarFlowLayout(context)
-        val first = chip(context, "Presets", width = 44)
-        val second = chip(context, "Selected", width = 44)
+        val scroll = HorizontalScrollView(context)
+        val container = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val first = chip(context, "Presets")
+        val second = chip(context, "Selected")
         container.addView(first)
         container.addView(second)
-        wrapper.addView(container)
-        wrapper.measure(
+        scroll.addView(container)
+        scroll.measure(
             MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(100, MeasureSpec.AT_MOST)
+            MeasureSpec.makeMeasureSpec(44, MeasureSpec.EXACTLY)
         )
-        wrapper.layout(0, 0, 100, wrapper.measuredHeight)
+        scroll.layout(0, 0, 100, 44)
 
         first.isSelected = true
-        assertChipRowSelectedAndReachable(wrapper, container)
+        assertChipRowSelectedAndReachable(scroll, container)
 
         first.isSelected = false
         assertThrows(AssertionError::class.java) {
-            assertChipRowSelectedAndReachable(wrapper, container)
+            assertChipRowSelectedAndReachable(scroll, container)
         }
 
         first.isSelected = true
         second.isSelected = true
         assertThrows(AssertionError::class.java) {
-            assertChipRowSelectedAndReachable(wrapper, container)
+            assertChipRowSelectedAndReachable(scroll, container)
         }
 
         first.isSelected = false
         second.isSelected = true
-        assertChipRowSelectedAndReachable(wrapper, container)
+        scroll.scrollTo(0, 0)
+        assertThrows(AssertionError::class.java) {
+            assertChipRowSelectedAndReachable(scroll, container)
+        }
+        scroll.scrollTo(100, 0)
+        assertChipRowSelectedAndReachable(scroll, container)
     }
 
-    private fun chip(context: android.content.Context, label: String, width: Int = 44): TextView =
+    private fun chip(context: android.content.Context, label: String): TextView =
         TextView(context).apply {
             text = label
-            layoutParams = LinearLayout.LayoutParams(width, 32)
+            layoutParams = LinearLayout.LayoutParams(100, 44)
             isSelected = false
         }
 }

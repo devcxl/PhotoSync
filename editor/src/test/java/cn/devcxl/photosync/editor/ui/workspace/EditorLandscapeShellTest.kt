@@ -70,12 +70,12 @@ class EditorLandscapeShellTest {
     fun shouldApplyEveryNormalMatrixSizeToShell_whenDrawerIsExpanded() {
         controller.bind()
         val scenes = listOf(
-            NormalScene(640f, 320f, 48f, 244f, 348f, 284f),
-            NormalScene(800f, 360f, 48f, 244f, 508f, 324f),
-            NormalScene(915f, 412f, 48f, 244f, 623f, 376f),
-            NormalScene(853f, 533f, 52f, 272f, 529f, 497f),
-            NormalScene(1024f, 640f, 56f, 300f, 668f, 604f),
-            NormalScene(1280f, 800f, 56f, 300f, 924f, 764f)
+            NormalScene(640f, 320f, 48f, 244f, 348f, 276f),
+            NormalScene(800f, 360f, 48f, 244f, 508f, 316f),
+            NormalScene(915f, 412f, 48f, 244f, 623f, 368f),
+            NormalScene(853f, 533f, 52f, 272f, 529f, 489f),
+            NormalScene(1024f, 640f, 56f, 300f, 668f, 596f),
+            NormalScene(1280f, 800f, 56f, 300f, 924f, 756f)
         )
 
         scenes.forEach { scene ->
@@ -90,26 +90,26 @@ class EditorLandscapeShellTest {
             assertEquals(scene.canvasWidthDp, layout.canvasWidth, TOLERANCE)
             assertEquals(scene.canvasHeightDp, layout.canvasHeight, TOLERANCE)
 
-            assertBounds(binding.editorTopBar, 0f, 0f, scene.widthDp, 36f)
-            assertBounds(binding.editorTopBarBackground, 0f, 0f, scene.widthDp, 36f)
+            assertBounds(binding.editorTopBar, 0f, 0f, scene.widthDp, 44f)
+            assertBounds(binding.editorTopBarBackground, 0f, 0f, scene.widthDp, 44f)
             assertBounds(
                 binding.canvasContainer,
                 0f,
-                36f,
+                44f,
                 scene.canvasWidthDp,
                 scene.canvasHeightDp
             )
             assertBounds(
                 binding.bottomPanel,
                 scene.canvasWidthDp,
-                36f,
+                44f,
                 scene.drawerWidthDp,
                 scene.canvasHeightDp
             )
             assertBounds(
                 binding.categoryRail,
                 scene.widthDp - scene.railWidthDp,
-                36f,
+                44f,
                 scene.railWidthDp,
                 scene.canvasHeightDp
             )
@@ -137,15 +137,15 @@ class EditorLandscapeShellTest {
         assertEquals(48f, layout.railWidth, TOLERANCE)
         assertEquals(244f, layout.drawerWidth, TOLERANCE)
         assertEquals(476f, layout.canvasWidth, TOLERANCE)
-        assertEquals(284f, layout.canvasHeight, TOLERANCE)
+        assertEquals(276f, layout.canvasHeight, TOLERANCE)
 
-        assertBounds(binding.editorTopBar, 32f, 24f, 768f, 36f)
-        assertBounds(binding.editorTopBarBackground, 0f, 0f, 800f, 60f)
-        assertBounds(binding.canvasContainer, 32f, 60f, 476f, 284f)
-        assertBounds(binding.bottomPanel, 508f, 60f, 244f, 284f)
-        assertBounds(binding.categoryRail, 752f, 60f, 48f, 284f)
+        assertBounds(binding.editorTopBar, 32f, 24f, 768f, 44f)
+        assertBounds(binding.editorTopBarBackground, 0f, 0f, 800f, 68f)
+        assertBounds(binding.canvasContainer, 32f, 68f, 476f, 276f)
+        assertBounds(binding.bottomPanel, 508f, 68f, 244f, 276f)
+        assertBounds(binding.categoryRail, 752f, 68f, 48f, 276f)
         assertEquals(800f, boundsOf(binding.editorTopBar).right, TOLERANCE)
-        assertEquals(60f, boundsOf(binding.editorTopBar).bottom, TOLERANCE)
+        assertEquals(68f, boundsOf(binding.editorTopBar).bottom, TOLERANCE)
     }
 
     @Test
@@ -153,13 +153,13 @@ class EditorLandscapeShellTest {
         controller.bind()
         controller.updateWindowMetrics(800f, 360f)
 
-        assertBounds(binding.canvasContainer, 0f, 36f, 752f, 324f)
+        assertBounds(binding.canvasContainer, 0f, 44f, 752f, 316f)
         assertEquals(View.GONE, binding.bottomPanel.visibility)
 
         controller.setDrawerExpanded(true)
 
-        assertBounds(binding.canvasContainer, 0f, 36f, 508f, 324f)
-        assertBounds(binding.bottomPanel, 508f, 36f, 244f, 324f)
+        assertBounds(binding.canvasContainer, 0f, 44f, 508f, 316f)
+        assertBounds(binding.bottomPanel, 508f, 44f, 244f, 316f)
         assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
     }
 
@@ -182,7 +182,7 @@ class EditorLandscapeShellTest {
         assertEquals(topBarParamsBefore.height, binding.editorTopBar.layoutParams.height)
         assertEquals(orderBefore, topBarChildIds())
         assertEquals(sizesBefore, topBarChildSizes())
-        assertEquals(36f, boundsOf(binding.editorTopBar).height, TOLERANCE)
+        assertEquals(44f, boundsOf(binding.editorTopBar).height, TOLERANCE)
     }
 
     @Test
@@ -190,7 +190,7 @@ class EditorLandscapeShellTest {
         controller.bind()
         controller.updateWindowMetrics(800f, 360f)
 
-        assertEquals(36f, boundsOf(binding.editorTopBar).height, TOLERANCE)
+        assertEquals(44f, boundsOf(binding.editorTopBar).height, TOLERANCE)
         assertEquals(
             listOf(
                 R.id.btnDoneSlot,
@@ -211,13 +211,13 @@ class EditorLandscapeShellTest {
             binding.btnExport to R.id.btnExportSlot,
             binding.btnCompare to R.id.btnCompareSlot
         ).forEach { (button, slotId) ->
-            assertDpSize(button, 30f, 30f)
+            assertDpSize(button, 36f, 36f)
             val slot = binding.editorTopBar.findViewById<View>(slotId)
-            assertDpSize(slot, 36f, 36f)
-            assertNotNull("$slotId must expose a >=36dp touch target", slot.touchDelegate)
+            assertDpSize(slot, 44f, 44f)
+            assertNotNull("$slotId must expose a >=44dp touch target", slot.touchDelegate)
         }
-        assertDpHeight(binding.baseLookToggleSlot, 36f)
-        assertDpHeight(binding.baseLookToggle, 30f)
+        assertDpHeight(binding.baseLookToggleSlot, 44f)
+        assertDpHeight(binding.baseLookToggle, 44f)
         assertTrue(
             "baseLookToggleSlot must not remap touches on the composite toggle",
             binding.baseLookToggleSlot.touchDelegate == null
@@ -236,6 +236,26 @@ class EditorLandscapeShellTest {
     }
 
     @Test
+    fun shouldKeepTopBarPaddingAndActionSpacingPerSpec() {
+        controller.bind()
+        controller.updateWindowMetrics(800f, 360f)
+
+        assertEquals(dpToPx(12f), binding.editorTopBar.paddingStart)
+        assertEquals(dpToPx(12f), binding.editorTopBar.paddingEnd)
+
+        val margins = listOf(
+            binding.baseLookToggleSlot,
+            binding.editorStatusSlot,
+            binding.btnRedoSlot,
+            binding.btnExportSlot,
+            binding.btnCompareSlot
+        ).map { (it.layoutParams as LinearLayout.LayoutParams).marginStart }
+        margins.forEach { margin ->
+            assertEquals("action groups must be separated by 8dp", dpToPx(8f), margin)
+        }
+    }
+
+    @Test
     fun shouldDeliverEachBaseLookHalfClickWith44dpTargets_whenRawToggleVisible() {
         controller.bind()
         controller.updateWindowMetrics(800f, 360f)
@@ -248,13 +268,13 @@ class EditorLandscapeShellTest {
         listOf(cameraDefault, linearNeutral).forEach { half ->
             assertTrue("${half.id} must be clickable", half.isClickable)
             assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, half.layoutParams.height)
-            assertTrue("${half.id} width must be >= 40dp", half.minimumWidth >= dpToPx(40f))
-            assertTrue("${half.id} height must be >= 30dp", half.minimumHeight >= dpToPx(30f))
+            assertTrue("${half.id} width must be >= 44dp", half.minimumWidth >= dpToPx(44f))
+            assertTrue("${half.id} height must be >= 44dp", half.minimumHeight >= dpToPx(44f))
         }
-        assertEquals(dpToPx(30f), binding.baseLookToggle.layoutParams.height)
+        assertEquals(dpToPx(44f), binding.baseLookToggle.layoutParams.height)
 
         val widthSpec = View.MeasureSpec.makeMeasureSpec(dpToPx(400f), View.MeasureSpec.AT_MOST)
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(dpToPx(30f), View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(dpToPx(44f), View.MeasureSpec.EXACTLY)
         binding.baseLookToggle.measure(widthSpec, heightSpec)
         binding.baseLookToggle.layout(
             0,
@@ -262,10 +282,10 @@ class EditorLandscapeShellTest {
             binding.baseLookToggle.measuredWidth,
             binding.baseLookToggle.measuredHeight
         )
-        assertEquals(dpToPx(30f), cameraDefault.height)
-        assertEquals(dpToPx(30f), linearNeutral.height)
-        assertTrue(cameraDefault.width >= dpToPx(40f))
-        assertTrue(linearNeutral.width >= dpToPx(40f))
+        assertEquals(dpToPx(44f), cameraDefault.height)
+        assertEquals(dpToPx(44f), linearNeutral.height)
+        assertTrue(cameraDefault.width >= dpToPx(44f))
+        assertTrue(linearNeutral.width >= dpToPx(44f))
 
         assertTrue(cameraDefault.performClick())
         assertEquals(listOf(BaseLook.CAMERA_DEFAULT), host.baseLooks)
@@ -321,14 +341,14 @@ class EditorLandscapeShellTest {
         assertTrue(binding.railColor.isSelected)
         assertFalse(binding.railTone.isSelected)
         assertEquals(View.VISIBLE, binding.bottomPanel.visibility)
-        assertBounds(binding.canvasContainer, 0f, 36f, 508f, 324f)
+        assertBounds(binding.canvasContainer, 0f, 44f, 508f, 316f)
 
         binding.railColor.performClick()
 
         assertFalse(controller.isDrawerExpanded)
         assertEquals(listOf(true, false), host.drawerEvents)
         assertEquals(View.GONE, binding.bottomPanel.visibility)
-        assertBounds(binding.canvasContainer, 0f, 36f, 752f, 324f)
+        assertBounds(binding.canvasContainer, 0f, 44f, 752f, 316f)
 
         binding.railTone.performClick()
 
@@ -380,17 +400,17 @@ class EditorLandscapeShellTest {
         assertEquals(EditorTool.TEMPERATURE, controller.selectedTool)
         assertTrue(controller.isDrawerExpanded)
         assertTrue(binding.railColor.isSelected)
-        assertBounds(binding.editorTopBar, 32f, 24f, 768f, 36f)
-        assertBounds(binding.canvasContainer, 32f, 60f, 476f, 284f)
+        assertBounds(binding.editorTopBar, 32f, 24f, 768f, 44f)
+        assertBounds(binding.canvasContainer, 32f, 68f, 476f, 276f)
 
         controller.updateWindowMetrics(1024f, 640f)
 
         assertEquals(EditorGroup.COLOR, controller.selectedGroup)
         assertEquals(EditorTool.TEMPERATURE, controller.selectedTool)
         assertTrue(controller.isDrawerExpanded)
-        assertBounds(binding.canvasContainer, 0f, 36f, 668f, 604f)
-        assertBounds(binding.bottomPanel, 668f, 36f, 300f, 604f)
-        assertBounds(binding.categoryRail, 968f, 36f, 56f, 604f)
+        assertBounds(binding.canvasContainer, 0f, 44f, 668f, 596f)
+        assertBounds(binding.bottomPanel, 668f, 44f, 300f, 596f)
+        assertBounds(binding.categoryRail, 968f, 44f, 56f, 596f)
     }
 
     @Test
@@ -400,47 +420,47 @@ class EditorLandscapeShellTest {
             MatrixScene(
                 "640x320 compact", 640f, 320f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.NORMAL, EditorSizeTier.COMPACT,
-                48f, 244f, 280f, 244f, 348f, 592f, 284f
+                48f, 244f, 280f, 244f, 348f, 592f, 276f
             ),
             MatrixScene(
                 "800x360 compact", 800f, 360f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.NORMAL, EditorSizeTier.COMPACT,
-                48f, 244f, 280f, 244f, 508f, 752f, 324f
+                48f, 244f, 280f, 244f, 508f, 752f, 316f
             ),
             MatrixScene(
                 "915x412 compact", 915f, 412f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.NORMAL, EditorSizeTier.COMPACT,
-                48f, 244f, 280f, 244f, 623f, 867f, 376f
+                48f, 244f, 280f, 244f, 623f, 867f, 368f
             ),
             MatrixScene(
                 "853x533 medium", 853f, 533f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.NORMAL, EditorSizeTier.MEDIUM,
-                52f, 272f, 320f, 272f, 529f, 801f, 497f
+                52f, 272f, 320f, 272f, 529f, 801f, 489f
             ),
             MatrixScene(
                 "1024x640 expanded", 1024f, 640f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.NORMAL, EditorSizeTier.EXPANDED,
-                56f, 300f, 360f, 300f, 668f, 968f, 604f
+                56f, 300f, 360f, 300f, 668f, 968f, 596f
             ),
             MatrixScene(
                 "1280x800 expanded", 1280f, 800f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.NORMAL, EditorSizeTier.EXPANDED,
-                56f, 300f, 360f, 300f, 924f, 1224f, 764f
+                56f, 300f, 360f, 300f, 924f, 1224f, 756f
             ),
             MatrixScene(
                 "600x300 degraded", 600f, 300f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.DEGRADED, EditorSizeTier.COMPACT,
-                48f, 244f, 240f, 244f, 308f, 552f, 264f
+                48f, 244f, 240f, 244f, 308f, 552f, 256f
             ),
             MatrixScene(
                 "560x280 degraded threshold", 560f, 280f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.DEGRADED, EditorSizeTier.COMPACT,
-                48f, 244f, 240f, 244f, 268f, 512f, 244f
+                48f, 244f, 240f, 244f, 268f, 512f, 236f
             ),
             MatrixScene(
                 "500x260 single window", 500f, 260f, EditorWorkspaceInsets.None,
                 EditorLayoutMode.SINGLE_WINDOW, EditorSizeTier.COMPACT,
-                48f, 0f, 0f, 500f, 0f, 452f, 224f
+                48f, 0f, 0f, 500f, 0f, 452f, 216f
             ),
             MatrixScene(
                 "800x360 inset safe rect",
@@ -455,7 +475,7 @@ class EditorLandscapeShellTest {
                 244f,
                 476f,
                 720f,
-                284f
+                276f
             )
         )
 
@@ -479,34 +499,34 @@ class EditorLandscapeShellTest {
 
             val left = scene.insets.left
             val top = scene.insets.top
-            assertBounds(binding.editorTopBar, left, top, scene.safeWidth, 36f)
+            assertBounds(binding.editorTopBar, left, top, scene.safeWidth, 44f)
             assertBounds(
                 binding.editorTopBarBackground,
                 0f,
                 0f,
                 scene.windowWidthDp,
-                top + 36f
+                top + 44f
             )
-            assertEquals(36f, expanded.topBarHeight, TOLERANCE)
+            assertEquals(44f, expanded.topBarHeight, TOLERANCE)
             assertEquals(scene.workspaceHeightDp, expanded.workspaceHeight, TOLERANCE)
             assertBounds(
                 binding.canvasContainer,
                 left,
-                top + 36f,
+                top + 44f,
                 scene.expandedCanvasWidthDp,
                 scene.workspaceHeightDp
             )
             assertBounds(
                 binding.bottomPanel,
                 left + scene.expandedCanvasWidthDp,
-                top + 36f,
+                top + 44f,
                 scene.expandedDrawerWidthDp,
                 scene.workspaceHeightDp
             )
             assertBounds(
                 binding.categoryRail,
                 left + scene.safeWidth - expandedRail,
-                top + 36f,
+                top + 44f,
                 expandedRail,
                 scene.workspaceHeightDp
             )
@@ -534,14 +554,14 @@ class EditorLandscapeShellTest {
             assertBounds(
                 binding.canvasContainer,
                 left,
-                top + 36f,
+                top + 44f,
                 scene.collapsedCanvasWidthDp,
                 scene.workspaceHeightDp
             )
             assertBounds(
                 binding.categoryRail,
                 left + scene.safeWidth - collapsedRail,
-                top + 36f,
+                top + 44f,
                 collapsedRail,
                 scene.workspaceHeightDp
             )
@@ -565,9 +585,9 @@ class EditorLandscapeShellTest {
             controller.updateWindowMetrics(widthDp, heightDp)
             controller.setDrawerExpanded(true)
             val layout = checkNotNull(controller.currentLayout)
-            assertEquals(36f, layout.topBarHeight, TOLERANCE)
-            assertEquals(heightDp - 36f, layout.canvasHeight, TOLERANCE)
-            assertBounds(binding.editorTopBar, 0f, 0f, widthDp, 36f)
+            assertEquals(44f, layout.topBarHeight, TOLERANCE)
+            assertEquals(heightDp - 44f, layout.canvasHeight, TOLERANCE)
+            assertBounds(binding.editorTopBar, 0f, 0f, widthDp, 44f)
             assertTopBarContracts()
             assertNoUnexpectedTextClipping(binding.editorTopBar)
             assertRailReachable(layout)
@@ -617,7 +637,7 @@ class EditorLandscapeShellTest {
     }
 
     private fun assertTopBarContracts() {
-        assertEquals(36f, boundsOf(binding.editorTopBar).height, TOLERANCE)
+        assertEquals(44f, boundsOf(binding.editorTopBar).height, TOLERANCE)
         assertEquals(
             listOf(
                 R.id.btnDoneSlot,
@@ -637,25 +657,25 @@ class EditorLandscapeShellTest {
             binding.btnExport to R.id.btnExportSlot,
             binding.btnCompare to R.id.btnCompareSlot
         ).forEach { (button, slotId) ->
-            assertDpSize(button, 30f, 30f)
+            assertDpSize(button, 36f, 36f)
             val slot = binding.editorTopBar.findViewById<View>(slotId)
-            assertDpSize(slot, 36f, 36f)
-            assertNotNull("$slotId must expose a >=36dp touch target", slot.touchDelegate)
+            assertDpSize(slot, 44f, 44f)
+            assertNotNull("$slotId must expose a >=44dp touch target", slot.touchDelegate)
         }
-        assertDpHeight(binding.baseLookToggleSlot, 36f)
-        assertDpHeight(binding.baseLookToggle, 30f)
+        assertDpHeight(binding.baseLookToggleSlot, 44f)
+        assertDpHeight(binding.baseLookToggle, 44f)
     }
 
     private fun assertRectanglesMeetWithoutOverlap(scene: MatrixScene) {
         val left = scene.insets.left
         val top = scene.insets.top
         val canvasRight = left + scene.expandedCanvasWidthDp
-        assertBounds(binding.canvasContainer, left, top + 36f, scene.expandedCanvasWidthDp, scene.workspaceHeightDp)
-        assertBounds(binding.bottomPanel, canvasRight, top + 36f, scene.expandedDrawerWidthDp, scene.workspaceHeightDp)
+        assertBounds(binding.canvasContainer, left, top + 44f, scene.expandedCanvasWidthDp, scene.workspaceHeightDp)
+        assertBounds(binding.bottomPanel, canvasRight, top + 44f, scene.expandedDrawerWidthDp, scene.workspaceHeightDp)
         assertBounds(
             binding.categoryRail,
             canvasRight + scene.expandedDrawerWidthDp,
-            top + 36f,
+            top + 44f,
             scene.railWidthDp,
             scene.workspaceHeightDp
         )

@@ -136,14 +136,11 @@
                 <LinearLayout
                     android:id="@+id/drawerCloseRow"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
+                    android:layout_height="44dp"
                     android:gravity="center_vertical"
-                    android:minHeight="36dp"
                     android:orientation="horizontal"
                     android:paddingStart="12dp"
-                    android:paddingTop="2dp"
-                    android:paddingEnd="6dp"
-                    android:paddingBottom="2dp">
+                    android:paddingEnd="8dp">
 
                     <TextView
                         android:id="@+id/drawerCategoryTitle"
@@ -158,50 +155,52 @@
 
                     <ImageButton
                         android:id="@+id/btnDrawerClose"
-                        android:layout_width="32dp"
-                        android:layout_height="32dp"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
                         android:background="@drawable/bg_editor_icon_btn"
                         android:contentDescription="@string/editor_drawer_close"
                         android:focusable="true"
-                        android:padding="7dp"
+                        android:padding="10dp"
                         android:scaleType="centerInside"
                         android:src="@drawable/ic_editor_close_24"
                         app:tint="@color/editor_text_primary" />
                 </LinearLayout>
 
-                <!-- Wrapped Tier-2 sub-tool chip grid -->
-                <FrameLayout
+                <!-- Horizontally scrollable Tier-2 sub-tool chips -->
+                <HorizontalScrollView
                     android:id="@+id/subToolChipScroll"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:clipToPadding="false"
                     android:paddingStart="12dp"
-                    android:paddingEnd="12dp">
+                    android:paddingEnd="12dp"
+                    android:scrollbars="none">
 
-                    <cn.devcxl.photosync.editor.ui.widgets.SidebarFlowLayout
+                    <LinearLayout
                         android:id="@+id/subToolChipContainer"
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        app:flowHorizontalSpacing="6dp"
-                        app:flowVerticalSpacing="6dp" />
-                </FrameLayout>
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
 
                 <!-- Tier-2b crop aspect-ratio lock chips, shown only for the crop tool -->
-                <FrameLayout
+                <HorizontalScrollView
                     android:id="@+id/aspectChipScroll"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
+                    android:clipToPadding="false"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
+                    android:scrollbars="none"
                     android:visibility="gone">
 
-                    <cn.devcxl.photosync.editor.ui.widgets.SidebarFlowLayout
+                    <LinearLayout
                         android:id="@+id/aspectChipContainer"
-                        android:layout_width="match_parent"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        app:flowHorizontalSpacing="6dp"
-                        app:flowVerticalSpacing="6dp" />
-                </FrameLayout>
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
             </LinearLayout>
 
             <!-- The single vertical scroll region below the fixed header -->
@@ -713,15 +712,15 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- Fixed full-width top bar content, 36dp high; padding 8dp + 36dp slots with 30dp visuals -->
+    <!-- Fixed full-width top bar content, 44dp high; 12dp side padding + 44dp slots with 36dp visuals -->
     <LinearLayout
         android:id="@+id/editorTopBar"
         android:layout_width="match_parent"
         android:layout_height="@dimen/editor_top_bar_height"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp">
 
         <FrameLayout
             android:id="@+id/btnDoneSlot"
@@ -735,7 +734,7 @@
                 android:layout_gravity="center"
                 android:background="@drawable/bg_editor_primary_icon_btn"
                 android:contentDescription="@string/editor_done"
-                android:padding="6dp"
+                android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_editor_done_24"
                 app:tint="@color/editor_text_primary" />
@@ -743,8 +742,8 @@
             <ProgressBar
                 android:id="@+id/btnDoneSpinner"
                 style="?android:attr/progressBarStyleSmall"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
                 android:layout_gravity="center"
                 android:indeterminate="true"
                 android:indeterminateTint="@color/editor_text_primary"
@@ -755,12 +754,12 @@
             android:id="@+id/baseLookToggleSlot"
             android:layout_width="wrap_content"
             android:layout_height="@dimen/editor_top_btn_slot_size"
-            android:layout_marginStart="4dp">
+            android:layout_marginStart="8dp">
 
             <cn.devcxl.photosync.editor.ui.widgets.BaseLookToggleView
                 android:id="@+id/baseLookToggle"
                 android:layout_width="wrap_content"
-                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_height="@dimen/editor_top_btn_slot_size"
                 android:layout_gravity="center_vertical"
                 android:background="@drawable/bg_editor_action_secondary"
                 android:visibility="gone"
@@ -781,7 +780,7 @@
             <TextView
                 android:id="@+id/editorStatusSlotText"
                 android:layout_width="wrap_content"
-                android:layout_height="@dimen/editor_top_btn_height"
+                android:layout_height="match_parent"
                 android:layout_gravity="center"
                 android:clickable="false"
                 android:ellipsize="end"
@@ -790,10 +789,10 @@
                 android:gravity="center"
                 android:maxLines="1"
                 android:singleLine="true"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
                 android:textColor="@color/editor_text_primary"
-                android:textSize="11.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold"
                 android:visibility="gone"
                 tools:text="+3 新照片"
@@ -812,7 +811,7 @@
                 android:layout_gravity="center"
                 android:background="@drawable/bg_editor_icon_btn"
                 android:contentDescription="@string/editor_undo"
-                android:padding="6dp"
+                android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_editor_undo_24"
                 app:tint="@color/editor_text_primary" />
@@ -821,7 +820,8 @@
         <FrameLayout
             android:id="@+id/btnRedoSlot"
             android:layout_width="@dimen/editor_top_btn_slot_size"
-            android:layout_height="@dimen/editor_top_btn_slot_size">
+            android:layout_height="@dimen/editor_top_btn_slot_size"
+            android:layout_marginStart="8dp">
 
             <ImageButton
                 android:id="@+id/btnRedo"
@@ -830,7 +830,7 @@
                 android:layout_gravity="center"
                 android:background="@drawable/bg_editor_icon_btn"
                 android:contentDescription="@string/editor_redo"
-                android:padding="6dp"
+                android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_editor_redo_24"
                 app:tint="@color/editor_text_primary" />
@@ -839,7 +839,8 @@
         <FrameLayout
             android:id="@+id/btnExportSlot"
             android:layout_width="@dimen/editor_top_btn_slot_size"
-            android:layout_height="@dimen/editor_top_btn_slot_size">
+            android:layout_height="@dimen/editor_top_btn_slot_size"
+            android:layout_marginStart="8dp">
 
             <ImageButton
                 android:id="@+id/btnExport"
@@ -848,7 +849,7 @@
                 android:layout_gravity="center"
                 android:background="@drawable/bg_editor_icon_btn"
                 android:contentDescription="@string/editor_export"
-                android:padding="6dp"
+                android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_editor_export_24"
                 app:tint="@color/editor_text_primary" />
@@ -856,8 +857,8 @@
             <ProgressBar
                 android:id="@+id/btnExportSpinner"
                 style="?android:attr/progressBarStyleSmall"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
                 android:layout_gravity="center"
                 android:indeterminate="true"
                 android:indeterminateTint="@color/editor_accent_blue"
@@ -867,7 +868,8 @@
         <FrameLayout
             android:id="@+id/btnCompareSlot"
             android:layout_width="@dimen/editor_top_btn_slot_size"
-            android:layout_height="@dimen/editor_top_btn_slot_size">
+            android:layout_height="@dimen/editor_top_btn_slot_size"
+            android:layout_marginStart="8dp">
 
             <ImageButton
                 android:id="@+id/btnCompare"
@@ -876,7 +878,7 @@
                 android:layout_gravity="center"
                 android:background="@drawable/bg_editor_icon_btn"
                 android:contentDescription="@string/editor_compare"
-                android:padding="6dp"
+                android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_editor_compare_24"
                 app:tint="@color/editor_text_primary" />

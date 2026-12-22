@@ -107,7 +107,7 @@ class EditorWorkspaceControllerTest {
         assertEquals(EditorSizeTier.COMPACT, collapsed.tier)
         assertEquals(0f, collapsed.drawerWidth)
         assertEquals(752f, collapsed.canvasWidth)
-        assertEquals(324f, collapsed.canvasHeight)
+        assertEquals(316f, collapsed.canvasHeight)
         assertEquals(collapsed, host.layouts.last())
 
         controller.toggleDrawer()
@@ -127,7 +127,7 @@ class EditorWorkspaceControllerTest {
         assertEquals(56f, resized.railWidth)
         assertEquals(300f, resized.drawerWidth)
         assertEquals(668f, resized.canvasWidth)
-        assertEquals(604f, resized.canvasHeight)
+        assertEquals(596f, resized.canvasHeight)
         assertEquals(resized, host.layouts.last())
     }
 
@@ -146,13 +146,13 @@ class EditorWorkspaceControllerTest {
         assertEquals(48f, layout.railWidth)
         assertEquals(244f, layout.drawerWidth)
         assertEquals(476f, layout.canvasWidth)
-        assertEquals(284f, layout.canvasHeight)
+        assertEquals(276f, layout.canvasHeight)
         assertEquals(32f, layout.topBarRect.x)
         assertEquals(24f, layout.topBarRect.y)
         assertEquals(800f, layout.topBarRect.right)
-        assertEquals(60f, layout.topBarRect.bottom)
+        assertEquals(68f, layout.topBarRect.bottom)
         assertEquals(32f, layout.canvasRect.x)
-        assertEquals(60f, layout.canvasRect.y)
+        assertEquals(68f, layout.canvasRect.y)
         assertEquals(344f, layout.canvasRect.bottom)
     }
 
@@ -198,13 +198,13 @@ class EditorWorkspaceControllerTest {
         assertEquals(48f, degraded.railWidth)
         assertEquals(0f, degraded.drawerWidth)
         assertEquals(552f, degraded.canvasWidth)
-        assertEquals(264f, degraded.canvasHeight)
+        assertEquals(256f, degraded.canvasHeight)
 
         controller.updateWindowMetrics(500f, 260f)
         val singleCanvas = checkNotNull(controller.currentLayout)
         assertEquals(EditorLayoutMode.SINGLE_WINDOW, singleCanvas.mode)
         assertEquals(452f, singleCanvas.canvasWidth)
-        assertEquals(224f, singleCanvas.canvasHeight)
+        assertEquals(216f, singleCanvas.canvasHeight)
 
         controller.setDrawerExpanded(true)
         controller.updateWindowMetrics(500f, 260f)
@@ -349,8 +349,8 @@ class EditorWorkspaceControllerTest {
     private fun pointsWithin44dp(rect: android.graphics.Rect): List<Pair<Float, Float>> {
         val width = rect.width().toFloat()
         val height = rect.height().toFloat()
-        assertEquals("slot width must be 36dp", dp(36f), width, 0.5f)
-        assertEquals("slot height must be 36dp", dp(36f), height, 0.5f)
+        assertEquals("slot width must be 44dp", dp(44f), width, 0.5f)
+        assertEquals("slot height must be 44dp", dp(44f), height, 0.5f)
         return listOf(
             dp(1f) to dp(1f),
             width - dp(1f) to dp(1f),
