@@ -9,7 +9,6 @@ import cn.devcxl.photosync.ptp.protocol.PtpStatus
 import cn.devcxl.photosync.ptp.transport.PtpBody
 import cn.devcxl.photosync.ptp.transport.PtpTransport
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -23,7 +22,7 @@ class PtpSessionTest {
         val transport = ScriptedTransport(reply(PtpStatus.OK))
 
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
+        session.open()
 
         assertTrue(session.isOpen)
         assertEquals(1, session.transactionId)
@@ -31,102 +30,40 @@ class PtpSessionTest {
     }
 
     @Test
-    fun shouldCloseSessionAndReopen_whenTheCameraAlreadyHoldsOne() {
+    fun shouldAdoptTheExistingSession_whenTheCameraOpenedOneItself() {
         val transport = ScriptedTransport(
-            reply(PtpStatus.SESSION_ALREADY_OPEN),
-            reply(PtpStatus.OK),
-            reply(PtpStatus.OK),
+            reply(PtpStatus.SESSION_ALREADY_OPEN, params = intArrayOf(7)),
+            reply(PtpStatus.OK, transactionId = 1),
         )
 
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
+        session.open()
 
         assertTrue(session.isOpen)
-        assertEquals(
-            listOf(PtpOp.OPEN_SESSION, PtpOp.CLOSE_SESSION, PtpOp.OPEN_SESSION),
-            transport.commandCodes(),
-        )
-        // The retry starts a fresh transaction sequence.
         assertEquals(1, session.transactionId)
+        // No CloseSession: the camera's own tether session is reused as-is.
+        assertEquals(listOf(PtpOp.OPEN_SESSION), transport.commandCodes())
+        session.transact(PtpOp.GET_STORAGE_IDS)
+        assertEquals(2, session.transactionId)
     }
 
     @Test
-    fun shouldAdoptTheExistingSession_whenTheCameraDoesNotSupportCloseSession() {
+    fun shouldKeepTheExistingSessionAlive_whenItReportsSessionAlreadyOpenWithoutParams() {
         val transport = ScriptedTransport(reply(PtpStatus.SESSION_ALREADY_OPEN))
 
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = false)
+        session.open()
 
         assertTrue(session.isOpen)
         assertEquals(listOf(PtpOp.OPEN_SESSION), transport.commandCodes())
     }
 
     @Test
-    fun shouldAdoptTheExistingSession_whenReopeningStillReportsItOpen() {
-        val transport = ScriptedTransport(
-            reply(PtpStatus.SESSION_ALREADY_OPEN),
-            reply(PtpStatus.OK),
-            reply(PtpStatus.SESSION_ALREADY_OPEN),
-        )
-
-        val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
-
-        assertTrue(session.isOpen)
-    }
-
-    @Test
-    fun shouldAdoptTheExistingSession_whenCloseSessionIsRejected() {
-        val transport = ScriptedTransport(
-            reply(PtpStatus.SESSION_ALREADY_OPEN),
-            reply(PtpStatus.INVALID_TRANSACTION_ID),
-        )
-
-        val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
-
-        assertTrue(session.isOpen)
-        assertEquals(listOf(PtpOp.OPEN_SESSION, PtpOp.CLOSE_SESSION), transport.commandCodes())
-    }
-
-    @Test
-    fun shouldAdoptTheExistingSession_whenCloseReportsNotOpen() {
-        val transport = ScriptedTransport(
-            reply(PtpStatus.SESSION_ALREADY_OPEN),
-            reply(PtpStatus.SESSION_NOT_OPEN),
-            reply(PtpStatus.OK),
-        )
-
-        val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
-
-        assertTrue(session.isOpen)
-    }
-
-    @Test
-    fun shouldThrowSessionException_whenTheRetryIsRejected() {
-        val transport = ScriptedTransport(
-            reply(PtpStatus.SESSION_ALREADY_OPEN),
-            reply(PtpStatus.OK),
-            reply(PtpStatus.DEVICE_BUSY),
-        )
-
-        val session = PtpSession(transport)
-
-        val error = assertThrows(PtpSessionException::class.java) {
-            session.open(supportsCloseSession = true)
-        }
-
-        assertEquals(PtpStatus.DEVICE_BUSY, error.code)
-        assertFalse(session.isOpen)
-    }
-
-    @Test
-    fun shouldThrowSessionException_whenTheFirstOpenIsRejected() {
+    fun shouldThrowSessionException_whenTheOpenIsRejected() {
         val transport = ScriptedTransport(reply(PtpStatus.DEVICE_BUSY))
 
         assertThrows(PtpSessionException::class.java) {
-            PtpSession(transport).open(supportsCloseSession = true)
+            PtpSession(transport).open()
         }
     }
 
@@ -187,7 +124,7 @@ class PtpSessionTest {
             reply(PtpStatus.OK, transactionId = 99),
         )
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
+        session.open()
         session.beginData(PtpOp.GET_OBJECT, 7)
 
         assertThrows(PtpProtocolException::class.java) {
@@ -201,7 +138,7 @@ class PtpSessionTest {
             ScriptedTransport(reply(PtpStatus.OK), reply(PtpStatus.OK, transactionId = 1))
         )
         assertNull(session.inFlightTransactionId)
-        session.open(supportsCloseSession = true)
+        session.open()
         assertNull(session.inFlightTransactionId)
 
         session.transact(PtpOp.GET_STORAGE_IDS)

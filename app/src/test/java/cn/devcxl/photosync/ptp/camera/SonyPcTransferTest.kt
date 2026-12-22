@@ -78,7 +78,7 @@ class SonyPcTransferTest {
     fun shouldEmitOncePerReadyEdge_whenImageIdIsUnavailable() = runBlocking {
         val transport = SonyPcTestTransport(objectPayload = byteArrayOf(1), shootingFileInfo = 0x8000)
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
+        session.open()
         val channel = SonyEventChannel(session, 0x012c)
 
         assertEquals(1, channel.poll().size)
@@ -99,7 +99,7 @@ class SonyPcTransferTest {
             imageId = 1,
         )
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
+        session.open()
         val channel = SonyEventChannel(session, 0x012c)
 
         assertEquals(1, channel.poll().size)
@@ -155,7 +155,7 @@ class SonyPcTransferTest {
             imageId = 7L,
         )
         val session = PtpSession(transport)
-        session.open(supportsCloseSession = true)
+        session.open()
         val channel = SonyEventChannel(session, 0x012c)
 
         assertEquals(1, channel.poll().size)

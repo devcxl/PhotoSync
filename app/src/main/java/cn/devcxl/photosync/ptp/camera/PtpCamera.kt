@@ -99,7 +99,8 @@ internal class PtpCamera private constructor(
     }
 
     /**
-     * Opens a PTP session, including the recovery for a camera that still holds one.
+     * Opens a PTP session, including the compatibility path for a camera that already holds one
+     * (`SessionAlreadyOpen`, e.g. Panasonic DC-S5 in tether mode).
      *
      * A camera whose previous host process was killed may refuse the session takeover even after
      * the connect handshake; resetting the pipe once and retrying turns that dead-session refusal
@@ -108,14 +109,13 @@ internal class PtpCamera private constructor(
      * @throws cn.devcxl.photosync.ptp.protocol.PtpException when the camera refuses
      */
     internal suspend fun openSession() = locked {
-        val supportsCloseSession = deviceInfo?.supportsOperation(PtpOp.CLOSE_SESSION) ?: true
         try {
-            session.open(supportsCloseSession = supportsCloseSession)
+            session.open()
         } catch (e: PtpSessionException) {
             Timber.w(e, "OpenSession rejected; resetting the device and retrying once")
             session.abandon()
             transport.cancelAndResetDevice(null)
-            session.open(supportsCloseSession = supportsCloseSession)
+            session.open()
         }
         profile.onSessionStart(session, deviceInfo, diagnosticSink)
         Timber.i("PTP session opened on %s (%s)", modelName, profile.name)

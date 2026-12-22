@@ -140,7 +140,7 @@ class SonyProfileHandshakeTest {
             deviceInfoPayload = sonyDeviceInfoPayload("ZV-E10", "SN", intArrayOf(PtpOp.OPEN_SESSION))
         )
         val session = PtpSession(transport, store)
-        session.open(supportsCloseSession = false)
+        session.open()
 
         SonyProfile().onSessionStart(session, deviceInfo = null, diagnosticSink = store)
 

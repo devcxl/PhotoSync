@@ -40,13 +40,21 @@ internal class PtpSession(
     var inFlightTransactionId: Int? = null
         private set
 
-    /** Opens the session, recovering from a camera that still holds one (`SessionAlreadyOpen`). */
-    fun open(supportsCloseSession: Boolean) {
+    /**
+     * Opens the session.
+     *
+     * `SessionAlreadyOpen` (`0x201E`) means the camera already holds a usable session, typically
+     * because the body opens one itself in tether mode (Panasonic DC-S5) or the transport was
+     * left open. Adopt it directly instead of closing and reopening: that is what libgphoto2
+     * does, and closing the body's own session can drop it out of tether mode. The USB interface
+     * is exclusively claimed and [PtpCameraInitializer] already reset the device, so the open
+     * session belongs to this connection.
+     */
+    fun open() {
         check(!isOpen) { "A PTP session is already open" }
         val opened = exchange(PtpOp.OPEN_SESSION, intArrayOf(NEW_SESSION_ID), allowClosed = true)
         when (opened.code) {
-            PtpStatus.OK -> activate()
-            PtpStatus.SESSION_ALREADY_OPEN -> recoverFromOpenSession(supportsCloseSession)
+            PtpStatus.OK, PtpStatus.SESSION_ALREADY_OPEN -> activate()
             else -> throw PtpSessionException(opened.code, "OpenSession rejected")
         }
     }
@@ -214,24 +222,6 @@ internal class PtpSession(
             declaredBytes = stream.declaredBytes,
             actualBytes = actualBytesRead
         )
-    }
-
-    private fun recoverFromOpenSession(supportsCloseSession: Boolean) {
-        if (!supportsCloseSession) {
-            activate()
-            return
-        }
-        val closed = exchange(PtpOp.CLOSE_SESSION, IntArray(0), allowClosed = true)
-        if (closed.code != PtpStatus.OK && closed.code != PtpStatus.SESSION_NOT_OPEN) {
-            activate()
-            return
-        }
-        transactionId = 0
-        val retried = exchange(PtpOp.OPEN_SESSION, intArrayOf(NEW_SESSION_ID), allowClosed = true)
-        when (retried.code) {
-            PtpStatus.OK, PtpStatus.SESSION_ALREADY_OPEN -> activate()
-            else -> throw PtpSessionException(retried.code, "OpenSession retry rejected")
-        }
     }
 
     private fun activate() {
