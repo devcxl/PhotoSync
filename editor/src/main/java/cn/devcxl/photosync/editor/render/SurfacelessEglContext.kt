@@ -1,4 +1,4 @@
-package cn.devcxl.photosync.editor.export
+package cn.devcxl.photosync.editor.render
 
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -11,7 +11,6 @@ import android.opengl.GLES20
 
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.render.SharedEglDisplay
 
 /**
  * Headless EGL context for the bake exporter and the offscreen preview renderer.

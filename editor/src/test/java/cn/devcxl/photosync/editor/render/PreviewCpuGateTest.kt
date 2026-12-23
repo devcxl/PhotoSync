@@ -17,7 +17,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-import cn.devcxl.photosync.editor.export.BakeConcurrencyGate
 
 /**
  * Seam under test: [PreviewCpuGate] — CPU preview fallbacks must be bounded per format, a RAW preview

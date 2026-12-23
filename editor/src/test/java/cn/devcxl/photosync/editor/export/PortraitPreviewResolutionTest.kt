@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.export
 
+import cn.devcxl.photosync.editor.render.BakePortraitSupport
+
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame

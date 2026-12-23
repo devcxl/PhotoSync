@@ -37,22 +37,13 @@ import cn.devcxl.photosync.editor.vision.DefaultRawDenoiseEngine
 import cn.devcxl.photosync.editor.render.CloudLayerBlender
 import cn.devcxl.photosync.editor.render.CloudLayerLoad
 import cn.devcxl.photosync.editor.render.InpaintOverlay
+import cn.devcxl.photosync.editor.render.BakeConcurrencyGate
+import cn.devcxl.photosync.editor.render.BakePortraitSupport
 import cn.devcxl.photosync.editor.render.SkyPreparer
+import cn.devcxl.photosync.editor.render.SurfacelessEglContext
 import cn.devcxl.photosync.editor.render.SubjectCompositeLoader
 import cn.devcxl.photosync.editor.render.SubjectRenderContract
 import cn.devcxl.photosync.editor.render.SubjectRenderPlan
-
-/**
- * Process-wide concurrency gate for the full-resolution bake pipeline.
- *
- * A RAW bake holds a decoded `RGB16` source plus band FBOs; two of them at once would double the
- * peak memory and can push a 50MP export past the 512MB budget. JPEG bakes are independent and are
- * not serialized.
- */
-object BakeConcurrencyGate {
-    /** Serializes RAW bakes; JPEG bakes never acquire it. */
-    val rawBakeMutex = Mutex()
-}
 
 /**
  * Full-resolution non-destructive bake: 1024px Pre-pass, three-tier source residency, column-band

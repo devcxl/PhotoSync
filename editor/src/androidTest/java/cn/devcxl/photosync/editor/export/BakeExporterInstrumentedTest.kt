@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.export
 
+import cn.devcxl.photosync.editor.render.SurfacelessEglContext
+
 import java.io.File
 
 import android.content.Context

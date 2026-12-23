@@ -3,7 +3,6 @@ package cn.devcxl.photosync.editor.render
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-import cn.devcxl.photosync.editor.export.BakeConcurrencyGate
 
 /**
  * Bounded concurrency for the CPU preview fallback.

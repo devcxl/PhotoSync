@@ -14,7 +14,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
-import cn.devcxl.photosync.editor.export.BakeConcurrencyGate
 
 /**
  * Single-entry cache for the decode of the most recently opened photo's [EditorSource].

@@ -17,7 +17,6 @@ import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.Lut3dSamples
 import cn.devcxl.photosync.editor.domain.WarpDisplacementField
-import cn.devcxl.photosync.editor.export.SurfacelessEglContext
 
 /**
  * Everything one offscreen preview render needs.

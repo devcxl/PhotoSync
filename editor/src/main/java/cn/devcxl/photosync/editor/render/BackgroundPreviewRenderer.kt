@@ -21,8 +21,6 @@ import cn.devcxl.photosync.editor.domain.LiquifyMesh
 import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
 import cn.devcxl.photosync.editor.domain.LiquifyRef
 import cn.devcxl.photosync.editor.domain.Lut3dSamples
-import cn.devcxl.photosync.editor.export.BakeConcurrencyGate
-import cn.devcxl.photosync.editor.export.BakePortraitSupport
 import cn.devcxl.photosync.editor.lut.CubeLutStore
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.vision.DefaultRawDenoiseEngine
