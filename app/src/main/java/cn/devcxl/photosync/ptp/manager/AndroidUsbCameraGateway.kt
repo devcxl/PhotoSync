@@ -13,7 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
-import cn.devcxl.photosync.App
 import cn.devcxl.photosync.ptp.camera.CameraSyncEngine
 import cn.devcxl.photosync.ptp.camera.ImportedHandleStore
 import cn.devcxl.photosync.ptp.camera.PtpCamera
@@ -67,7 +66,7 @@ internal class AndroidUsbCameraGateway(
         val permissionIntent = PendingIntent.getBroadcast(
             appContext,
             device.deviceId,
-            Intent(App.ACTION_USB_PERMISSION),
+            Intent(ACTION_USB_PERMISSION),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         usbManager.requestPermission(device, permissionIntent)
@@ -87,7 +86,7 @@ internal class AndroidUsbCameraGateway(
         val device = deviceFor(deviceId)
             ?: throw IllegalStateException("USB device ${deviceId.deviceName} is no longer attached")
         val camera = PtpCamera.connect(usbManager, device, ioDispatcher, diagnosticSink)
-        camera.importedHandleStore = SyncDeviceHandleStore(device, ioDispatcher)
+        camera.importedHandleStore = SyncDeviceHandleStore(device, ioDispatcher, appContext)
         return PtpCameraSession(camera, deviceId)
     }
 
@@ -121,15 +120,16 @@ internal class AndroidUsbCameraGateway(
     private class SyncDeviceHandleStore(
         private val device: UsbDevice,
         private val ioDispatcher: CoroutineDispatcher,
+        private val context: Context,
     ) : ImportedHandleStore {
         override suspend fun load(): List<Int>? = withContext(ioDispatcher) {
-            val manager = SyncDeviceManager(device)
+            val manager = SyncDeviceManager(device, context)
             val record = manager.getSyncDevice(device)
             if (record?.syncAt == null) null else manager.getIdList(record)
         }
 
         override suspend fun save(handles: List<Int>) = withContext(ioDispatcher) {
-            val manager = SyncDeviceManager(device)
+            val manager = SyncDeviceManager(device, context)
             manager.updateDeviceInfo()
             manager.updateIdList(handles)
         }

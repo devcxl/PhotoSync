@@ -249,12 +249,12 @@ internal object SkyPreparer {
         asset: SkyAssetPixels?
     ): SkyRelightStats {
         val proxy = SkySourceProxy.of(source) ?: return SkyRelightStats.NEUTRAL
-        val original = SkyRelightMath.originalSkyMean(proxy, mask) ?: return SkyRelightStats.NEUTRAL
+        val original = SkyRelightSampling.originalSkyMean(proxy, mask) ?: return SkyRelightStats.NEUTRAL
         val replacement = if (procedural != null) {
             ProceduralSky.meanLinear(procedural)
         } else {
             val pixels = asset ?: return SkyRelightStats.NEUTRAL
-            SkyRelightMath.imageMean(SubjectImage(pixels.width, pixels.height, pixels.argb))
+            SkyRelightSampling.imageMean(SubjectImage(pixels.width, pixels.height, pixels.argb))
         }
         return SkyRelightMath.compute(original, replacement)
     }

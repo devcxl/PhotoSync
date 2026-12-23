@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Seam under test: [InpaintBatchPlanner] — the budget slicing and the workload estimate.

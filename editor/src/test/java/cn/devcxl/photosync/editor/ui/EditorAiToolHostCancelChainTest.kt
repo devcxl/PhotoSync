@@ -200,7 +200,7 @@ class EditorAiToolHostCancelChainTest {
             undoController = EditorUndoController(EditGraph()),
             previewSession = previewSession,
             scope = scope,
-            liquifySession = LiquifySession(LiquifyMeshStore(filesDir)),
+            liquifySession = LiquifySession(LiquifyMeshStore(filesDir)::read),
             analysisProvider = { null },
             onCanvasTransform = { _: CanvasTransform -> },
             onGraphChanged = {},

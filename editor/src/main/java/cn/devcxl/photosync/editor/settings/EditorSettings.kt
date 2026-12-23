@@ -5,8 +5,6 @@ import java.util.Locale
 import android.content.Context
 import android.content.SharedPreferences
 
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
-import cn.devcxl.photosync.editor.vision.OrtSessionRuntimeConfig
 
 /** Editor preview long edge presets, with the sky preview edge derived from the same choice. */
 enum class PreviewMaxEdge(val maxEdgePx: Int, val skyPreviewMaxEdgePx: Int) {

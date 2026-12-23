@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.contract.EditorHostRegistry
+import cn.devcxl.photosync.editor.vision.OrtSessionHost
 import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
@@ -51,7 +51,7 @@ import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
 import cn.devcxl.photosync.editor.vision.AiModelInstallException
 import cn.devcxl.photosync.editor.vision.AiModelInstallUi
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.InpaintVariant
 import cn.devcxl.photosync.editor.vision.InpaintVariantDetector
 import cn.devcxl.photosync.editor.vision.MiGanFailureReason
@@ -118,7 +118,7 @@ internal class EditorInpaintController(
      * A shared manager is never closed here: its own tiered idle release, memory-pressure hook and
      * single-flight model switch are what keep one native session alive across both AI tools.
      */
-    private val sharedSessions = EditorHostRegistry.ortSessionManager
+    private val sharedSessions = OrtSessionHost.sessionManager
     private val sessions = sharedSessions ?: OrtSessionManager(
         tier = settings.resolveMemoryTier(context)
     )

@@ -184,7 +184,7 @@ class EditorActivity : AppCompatActivity(),
         onBackPressedDispatcher.addCallback(this, workspaceBackCallback)
         workspaceController = EditorWorkspaceController(
             binding = binding,
-            host = EditorHostRegistry.workspaceHostOverride ?: ActivityWorkspaceHost(),
+            host = EditorWorkspaceHost.hostOverride ?: ActivityWorkspaceHost(),
             statusSlot = statusSlot,
             editLock = editLock
         )
@@ -261,7 +261,7 @@ class EditorActivity : AppCompatActivity(),
 
     private fun initCoordinators() {
         val meshStore = LiquifyMeshStore(filesDir)
-        liquifySession = LiquifySession(meshStore)
+        liquifySession = LiquifySession(meshStore::read)
         previewSession = EditorPreviewSession(
             renderer = renderer,
             cacheDir = cacheDir,

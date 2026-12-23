@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive

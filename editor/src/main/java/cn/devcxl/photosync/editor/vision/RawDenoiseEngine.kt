@@ -1,8 +1,9 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
+
 import java.io.File
 
-import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.wrapper.LinearRawBuffer
 
 /**
@@ -41,7 +42,7 @@ internal interface RawDenoiseEngine {
  * The production [RawDenoiseEngine], backed by [RawDenoiser].
  *
  * The session manager is looked up lazily on every run so an editor host that wires
- * [EditorHostRegistry.ortSessionManager] after the first paint still shares exactly one native
+ * [OrtSessionHost.sessionManager] after the first paint still shares exactly one native
  * session. Without a host injection, a private manager owned by the engine is the fallback — the
  * same rule every other editor AI tool follows.
  */
@@ -56,7 +57,7 @@ internal class DefaultRawDenoiseEngine(
     private val privateSessions by lazy { OrtSessionManager(tier = tier) }
     private val denoiser: RawDenoiser
         get() = RawDenoiser(
-            sessionManager = EditorHostRegistry.ortSessionManager ?: privateSessions,
+            sessionManager = OrtSessionHost.sessionManager ?: privateSessions,
             models = downloads
         )
 

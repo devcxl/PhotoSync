@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.ui.workspace
 
+import cn.devcxl.photosync.editor.vision.OrtSessionHost
+
 import java.io.InputStream
 
 import android.content.res.Configuration
@@ -62,7 +64,7 @@ class EditorWorkspaceControllerTest {
     fun shouldInflateRealLandscapeLayoutAndBindFakeHost_withoutStartingGlOrModels() {
         val editStoreBefore = EditorHostRegistry.editStore
         val gallerySinkBefore = EditorHostRegistry.gallerySink
-        val ortBefore = EditorHostRegistry.ortSessionManager
+        val ortBefore = OrtSessionHost.sessionManager
 
         assertEquals(
             Configuration.ORIENTATION_LANDSCAPE,
@@ -80,7 +82,7 @@ class EditorWorkspaceControllerTest {
         assertNotNull(binding.categoryRail)
         assertEquals(editStoreBefore, EditorHostRegistry.editStore)
         assertEquals(gallerySinkBefore, EditorHostRegistry.gallerySink)
-        assertEquals(ortBefore, EditorHostRegistry.ortSessionManager)
+        assertEquals(ortBefore, OrtSessionHost.sessionManager)
         assertEquals(0, host.modelImports)
     }
 
@@ -439,15 +441,15 @@ class EditorWorkspaceControllerTest {
 
     @Test
     fun shouldKeepProductionWorkspaceHostDefaultUnset_andAllowTestOverride() {
-        val original = EditorHostRegistry.workspaceHostOverride
+        val original = EditorWorkspaceHost.hostOverride
         try {
-            assertNull(EditorHostRegistry.workspaceHostOverride)
+            assertNull(EditorWorkspaceHost.hostOverride)
 
-            EditorHostRegistry.workspaceHostOverride = host
+            EditorWorkspaceHost.hostOverride = host
 
-            assertSame(host, EditorHostRegistry.workspaceHostOverride)
+            assertSame(host, EditorWorkspaceHost.hostOverride)
         } finally {
-            EditorHostRegistry.workspaceHostOverride = original
+            EditorWorkspaceHost.hostOverride = original
         }
     }
 

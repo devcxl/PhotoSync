@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.OrtSessionRuntimeConfig
+
 import java.io.File
 
 import ai.onnxruntime.OrtEnvironment

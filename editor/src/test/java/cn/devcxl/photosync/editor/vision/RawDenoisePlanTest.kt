@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue

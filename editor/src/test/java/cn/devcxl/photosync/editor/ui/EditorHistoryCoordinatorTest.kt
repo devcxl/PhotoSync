@@ -21,7 +21,7 @@ class EditorHistoryCoordinatorTest {
     @Test
     fun shouldUndoAndRedoChronologicallyAcrossParamAndLiquifySteps_whenToolsAreInterleaved() {
         val undoController = EditorUndoController()
-        val session = LiquifySession(LiquifyMeshStore(File("/tmp/opencode/unused_history_test")))
+        val session = LiquifySession(LiquifyMeshStore(File("/tmp/opencode/unused_history_test"))::read)
         var meshPublishedCount = 0
         val coordinator = EditorHistoryCoordinator(
             photoId = 42L,
@@ -88,7 +88,7 @@ class EditorHistoryCoordinatorTest {
     @Test
     fun shouldRestoreParametersAndLiquifyTogether_whenUndoingOneFullReset() {
         val undoController = EditorUndoController()
-        val session = LiquifySession(LiquifyMeshStore(File("/tmp/opencode/unused_history_test")))
+        val session = LiquifySession(LiquifyMeshStore(File("/tmp/opencode/unused_history_test"))::read)
         val coordinator = EditorHistoryCoordinator(
             photoId = 42L,
             undoController = undoController,
@@ -125,7 +125,7 @@ class EditorHistoryCoordinatorTest {
     @Test
     fun shouldReportNoChange_whenRequestingAFullResetOnAnOriginalPhoto() {
         val undoController = EditorUndoController()
-        val session = LiquifySession(LiquifyMeshStore(File("/tmp/opencode/unused_history_test")))
+        val session = LiquifySession(LiquifyMeshStore(File("/tmp/opencode/unused_history_test"))::read)
         val coordinator = EditorHistoryCoordinator(
             photoId = 42L,
             undoController = undoController,

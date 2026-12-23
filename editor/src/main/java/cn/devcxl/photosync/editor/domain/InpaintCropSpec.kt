@@ -1,7 +1,7 @@
 package cn.devcxl.photosync.editor.domain
 
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Geometry and execution budget of one inpainting run (spec §6.3 and §7.3).

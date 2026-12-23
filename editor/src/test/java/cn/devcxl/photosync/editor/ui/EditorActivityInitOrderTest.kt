@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.ui
 
+import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceHost
+
 import java.io.File
 
 import org.junit.Assert.assertFalse
@@ -22,7 +24,7 @@ import cn.devcxl.photosync.editor.ui.workspace.EditorWorkspaceController
  * Regression for the production [EditorActivity] initialization order: the first
  * [EditorWorkspaceController.bind] layout pass calls back into the activity's workspace host,
  * which reaches [EditorActivity.onCompareChanged] and the render/gesture coordinators. Launching
- * the real activity through Robolectric with the production host (`workspaceHostOverride == null`)
+ * the real activity through Robolectric with the production host (`hostOverride == null`)
  * exercises the same bind callback that previously crashed on an uninitialized `lateinit`.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -35,8 +37,8 @@ class EditorActivityInitOrderTest {
     @Test
     fun shouldInitializeWorkspaceDependenciesBeforeBind_whenRealEditorActivityCreates() {
         val application = RuntimeEnvironment.getApplication()
-        val originalOverride = EditorHostRegistry.workspaceHostOverride
-        EditorHostRegistry.workspaceHostOverride = null
+        val originalOverride = EditorWorkspaceHost.hostOverride
+        EditorWorkspaceHost.hostOverride = null
         val source = File(temporaryFolder.root, "missing.jpg")
         val intent = EditorActivity.createIntent(
             application,
@@ -63,7 +65,7 @@ class EditorActivityInitOrderTest {
             assertTrue("overlaySync must be initialized", isInitialized(activity, "overlaySync"))
         } finally {
             if (created) controller.destroy()
-            EditorHostRegistry.workspaceHostOverride = originalOverride
+            EditorWorkspaceHost.hostOverride = originalOverride
         }
     }
 

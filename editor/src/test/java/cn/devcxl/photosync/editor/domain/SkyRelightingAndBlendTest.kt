@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.domain
 
+import cn.devcxl.photosync.editor.render.SkyRelightSampling
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,7 +77,7 @@ class SkyRelightingAndBlendTest {
             coverageRatio = 0.5f
         )
 
-        val mean = checkNotNull(SkyRelightMath.originalSkyMean(image, mask))
+        val mean = checkNotNull(SkyRelightSampling.originalSkyMean(image, mask))
 
         val expected = ExposureShaderMath.decodeSrgb(64 / 255.0f)
         assertEquals(expected, mean[0], 0.02f)

@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
+
 /**
  * Geometry of one RAW denoise tiling (spec §6.3).
  *

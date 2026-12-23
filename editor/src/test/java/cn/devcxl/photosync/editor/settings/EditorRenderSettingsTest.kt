@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-import cn.devcxl.photosync.editor.vision.OrtSessionRuntimeConfig
+import cn.devcxl.photosync.editor.settings.OrtSessionRuntimeConfig
 
 /**
  * Seam under test: [EditorRenderSettings] — the one coherent snapshot every editor session builds

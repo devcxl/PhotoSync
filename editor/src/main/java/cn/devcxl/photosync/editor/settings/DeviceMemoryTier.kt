@@ -1,4 +1,4 @@
-package cn.devcxl.photosync.editor.vision
+package cn.devcxl.photosync.editor.settings
 
 import android.app.ActivityManager
 import android.content.Context

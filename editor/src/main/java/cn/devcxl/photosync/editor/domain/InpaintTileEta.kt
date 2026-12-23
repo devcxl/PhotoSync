@@ -1,6 +1,6 @@
 package cn.devcxl.photosync.editor.domain
 
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Workload estimate of one inpaint confirmation (spec §7.5).

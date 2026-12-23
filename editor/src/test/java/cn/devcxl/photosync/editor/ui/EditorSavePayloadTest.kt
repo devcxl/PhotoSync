@@ -71,7 +71,7 @@ class EditorSavePayloadTest {
         store.failWith = IllegalStateException("database is gone")
         val cleared = coordinator.captureSnapshot(
             graph = toneGraph(),
-            liquify = LiquifySession(meshStore),
+            liquify = LiquifySession(meshStore::read),
             portrait = null,
             hasSource = true
         )
@@ -133,7 +133,7 @@ class EditorSavePayloadTest {
 
         val identity = coordinator.captureSnapshot(
             graph = EditGraph(),
-            liquify = LiquifySession(meshStore),
+            liquify = LiquifySession(meshStore::read),
             portrait = null,
             hasSource = true
         )

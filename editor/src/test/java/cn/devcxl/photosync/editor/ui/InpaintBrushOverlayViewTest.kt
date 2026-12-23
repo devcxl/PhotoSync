@@ -19,7 +19,7 @@ import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.widgets.InpaintBrushOverlayView
 import cn.devcxl.photosync.editor.ui.widgets.InpaintPanelView
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Seam under test: the two P2 brush views. Robolectric dispatches real `MotionEvent`s so the

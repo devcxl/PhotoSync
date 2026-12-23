@@ -1,7 +1,5 @@
 package cn.devcxl.photosync.editor.domain
 
-import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
-
 /**
  * Session state of the liquify tool: the live displacement mesh, its brush settings and its
  * 50-step undo history.
@@ -16,7 +14,7 @@ import cn.devcxl.photosync.editor.storage.LiquifyMeshStore
  * running save is writing.
  */
 internal class LiquifySession(
-    private val store: LiquifyMeshStore,
+    private val readMesh: (LiquifyRef) -> LiquifyMesh?,
     private val history: LiquifyHistory = LiquifyHistory()
 ) {
 
@@ -163,7 +161,7 @@ internal class LiquifySession(
         mesh = LiquifyMesh.empty()
         revision++
         if (ref == null) return false
-        val loaded = store.read(ref) ?: return false
+        val loaded = readMesh(ref) ?: return false
         mesh = loaded
         revision++
         return true

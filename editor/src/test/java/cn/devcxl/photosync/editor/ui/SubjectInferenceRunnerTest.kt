@@ -42,7 +42,7 @@ import cn.devcxl.photosync.editor.storage.AiAssetRef
 import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.ui.panels.AiInferenceBarController
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.ModnetInference
 import cn.devcxl.photosync.editor.vision.ModnetSubjectSegmenter
 import cn.devcxl.photosync.editor.vision.OrtSessionFactory

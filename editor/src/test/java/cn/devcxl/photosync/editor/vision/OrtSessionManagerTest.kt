@@ -1,5 +1,9 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.OrtSessionRuntimeConfig
+
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
+
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch

@@ -48,7 +48,7 @@ import cn.devcxl.photosync.editor.ui.gesture.EditorTool
 import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlot
 import cn.devcxl.photosync.editor.ui.workspace.EditorStatusSlotContent
 import cn.devcxl.photosync.editor.ui.panels.InpaintBrushController
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Seam under test: safe cancellation of every canvas gesture on resize, with second-finger
@@ -177,7 +177,7 @@ class CanvasResizeGestureCancelTest {
     @Test
     fun shouldRollBackLiquifyUncommittedStrokeAndKeepCommittedGridSettingsAndUndo_whenCancelled() {
         val store = LiquifyMeshStore(File("build/liquify-resize-unused"))
-        val session = LiquifySession(store)
+        val session = LiquifySession(store::read)
         session.updateSettings { LiquifyBrushSettings(mode = LiquifyBrushSettings().mode, sizeNorm = 0.1f, strength = 0.7f) }
         val settingsBefore = session.settings
         val overlay = LiquifyBrushOverlayView(RuntimeEnvironment.getApplication()).apply {
@@ -353,7 +353,7 @@ class CanvasResizeGestureCancelTest {
         )
         val binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
         val undoController = EditorUndoController()
-        val session = LiquifySession(LiquifyMeshStore(File("build/liquify-compare-unused")))
+        val session = LiquifySession(LiquifyMeshStore(File("build/liquify-compare-unused"))::read)
         val history = EditorHistoryCoordinator(
             photoId = 1L,
             undoController = undoController,

@@ -68,7 +68,7 @@ import cn.devcxl.photosync.editor.ui.panels.EditorToolCatalog
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 import cn.devcxl.photosync.editor.ui.widgets.CurveChannel
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**

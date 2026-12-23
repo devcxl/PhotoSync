@@ -153,4 +153,16 @@ interface EditorWorkspaceHost {
      * Done save spinner. Configuration changes never call this hook.
      */
     fun onEditorDestroyed() {}
+
+    companion object {
+        /**
+         * Optional replacement for the editor workspace host.
+         *
+         * Production leaves this `null`, so `EditorActivity` assembles its coordinator-backed host
+         * adapter. Tests may install a fake [EditorWorkspaceHost] here and must restore the previous
+         * value when finished.
+         */
+        @Volatile
+        var hostOverride: EditorWorkspaceHost? = null
+    }
 }

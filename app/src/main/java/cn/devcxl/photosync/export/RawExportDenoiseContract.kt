@@ -6,7 +6,7 @@ import android.net.Uri
 
 import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
 import cn.devcxl.photosync.editor.settings.RawDenoiseIsoThreshold
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.wrapper.LinearRawBuffer
 
 /**

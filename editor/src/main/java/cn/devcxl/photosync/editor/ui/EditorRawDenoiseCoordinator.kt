@@ -19,7 +19,7 @@ import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.HalfFloatBits
 import cn.devcxl.photosync.editor.render.EditorSource
 import cn.devcxl.photosync.editor.vision.AiModelCatalog
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.RawDenoiseConditioning
 import cn.devcxl.photosync.editor.vision.RawDenoiseEngine
 import cn.devcxl.photosync.editor.vision.RawDenoiseFailure

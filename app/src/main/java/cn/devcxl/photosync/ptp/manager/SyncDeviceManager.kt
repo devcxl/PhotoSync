@@ -1,7 +1,7 @@
 package cn.devcxl.photosync.ptp.manager
 
+import android.content.Context
 import android.hardware.usb.UsbDevice
-import cn.devcxl.photosync.App
 import cn.devcxl.photosync.data.AppDatabase
 import cn.devcxl.photosync.data.entity.SyncDevice
 import cn.devcxl.photosync.ptp.detect.CameraDetector
@@ -12,9 +12,9 @@ import java.util.Date
  * !!! Not thread safe !!!
  * @author devcxl
  */
-class SyncDeviceManager(private var device: UsbDevice) {
+class SyncDeviceManager(private var device: UsbDevice, context: Context) {
 
-    private val dao = AppDatabase.getInstance(App.get()).syncDeviceDao()
+    private val dao = AppDatabase.getInstance(context.applicationContext).syncDeviceDao()
 
     fun updateDeviceInfo(): SyncDevice? {
         val uuid = getUUIDFromDevice(device)

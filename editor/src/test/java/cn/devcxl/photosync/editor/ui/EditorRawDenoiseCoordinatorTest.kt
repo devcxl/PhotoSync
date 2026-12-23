@@ -23,7 +23,7 @@ import kotlinx.coroutines.cancel
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.RawDenoiseOps
 import cn.devcxl.photosync.editor.render.EditorSource
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.RawDenoiseEngine
 import cn.devcxl.photosync.editor.vision.RawDenoiseFailure
 import cn.devcxl.photosync.editor.vision.RawDenoisePlan

@@ -329,7 +329,7 @@ class EditorDestroyCleanupTest {
             )
             val snapshot = coordinator.captureSnapshot(
                 graph = toneGraph(),
-                liquify = LiquifySession(meshStore),
+                liquify = LiquifySession(meshStore::read),
                 portrait = null,
                 hasSource = true
             )
@@ -368,7 +368,7 @@ class EditorDestroyCleanupTest {
             )
             val duringSnapshot = duringCoordinator.captureSnapshot(
                 graph = toneGraph(),
-                liquify = LiquifySession(LiquifyMeshStore(root)),
+                liquify = LiquifySession(LiquifyMeshStore(root)::read),
                 portrait = null,
                 hasSource = true
             )

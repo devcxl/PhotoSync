@@ -33,7 +33,7 @@ import cn.devcxl.photosync.editor.vision.AiModelDownloadManager
 import cn.devcxl.photosync.editor.vision.AiModelFailureUiCopy
 import cn.devcxl.photosync.editor.vision.AiModelProbeOutcome
 import cn.devcxl.photosync.editor.vision.AiModelSpec
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.MediaPipeDelegatePolicy
 import cn.devcxl.photosync.editor.vision.OnnxRuntimeInfo
 import cn.devcxl.photosync.editor.render.GlCapabilityRegistry

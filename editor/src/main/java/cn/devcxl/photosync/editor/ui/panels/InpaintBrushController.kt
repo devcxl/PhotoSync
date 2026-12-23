@@ -23,7 +23,7 @@ import cn.devcxl.photosync.editor.ui.InpaintStrokeProjection
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.widgets.InpaintBrushOverlayView
 import cn.devcxl.photosync.editor.ui.widgets.InpaintPanelView
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Coordinates the inpainting brush overlay, its panel and the asynchronous removal run.

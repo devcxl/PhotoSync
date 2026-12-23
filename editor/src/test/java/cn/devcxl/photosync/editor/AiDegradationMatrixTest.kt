@@ -27,7 +27,7 @@ import cn.devcxl.photosync.editor.export.BakeSubjectSupport
 import cn.devcxl.photosync.editor.render.GlCapabilities
 import cn.devcxl.photosync.editor.render.GlDriverInfo
 import cn.devcxl.photosync.editor.render.SubjectComposite
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.OrtSessionFailureReason
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
 import cn.devcxl.photosync.editor.vision.OrtSessionUnavailableException

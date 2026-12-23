@@ -26,7 +26,7 @@ import cn.devcxl.photosync.editor.contract.ExifTagWriter
 import cn.devcxl.photosync.editor.contract.GallerySink
 import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
 import cn.devcxl.photosync.editor.settings.RawDenoiseIsoThreshold
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.RawDenoiseFailure
 import cn.devcxl.photosync.editor.vision.RawDenoiseResult
 import cn.devcxl.photosync.editor.vision.RawDenoiseSpec

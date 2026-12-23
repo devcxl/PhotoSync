@@ -72,7 +72,7 @@ class EditorSaveCoordinatorTest {
 
         val snapshot = coordinator.captureSnapshot(
             graph = toneGraph(),
-            liquify = LiquifySession(meshStore),
+            liquify = LiquifySession(meshStore::read),
             portrait = null,
             hasSource = true
         )

@@ -29,7 +29,7 @@ import cn.devcxl.photosync.editor.domain.InpaintTileEta
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.gesture.CanvasTransform
 import cn.devcxl.photosync.editor.ui.panels.InpaintBrushController
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Seam under test: [InpaintBrushController] — the brush state machine around the removal run.

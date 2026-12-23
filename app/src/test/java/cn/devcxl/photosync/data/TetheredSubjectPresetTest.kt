@@ -22,7 +22,7 @@ import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.domain.SubjectOps
 import cn.devcxl.photosync.editor.domain.ToneOps
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.render.ModnetTetheredSubjectPresetPreparer
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
 import cn.devcxl.photosync.editor.vision.SubjectMask

@@ -1,5 +1,7 @@
 package cn.devcxl.photosync
 
+import cn.devcxl.photosync.editor.vision.OrtSessionHost
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -27,7 +29,7 @@ class AppStartupRobolectricTest {
 
         assertNotNull("edit store must be wired at startup", EditorHostRegistry.editStore)
         assertNotNull("gallery sink must be wired at startup", EditorHostRegistry.gallerySink)
-        assertNotNull("ORT session owner must be wired at startup", EditorHostRegistry.ortSessionManager)
+        assertNotNull("ORT session owner must be wired at startup", OrtSessionHost.sessionManager)
         assertEquals(
             "controller construction must not require native libraries",
             UsbPtpConnectionState.Idle,

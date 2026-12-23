@@ -21,7 +21,7 @@ import cn.devcxl.photosync.editor.domain.InpaintPixelRect
 import cn.devcxl.photosync.editor.domain.InpaintTilePatch
 import cn.devcxl.photosync.editor.domain.InpaintTilePlan
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 import cn.devcxl.photosync.editor.vision.InpaintDecodedPatch
 import cn.devcxl.photosync.editor.vision.InpaintPatchDecoder
 import cn.devcxl.photosync.editor.vision.InpaintPatchEncoder

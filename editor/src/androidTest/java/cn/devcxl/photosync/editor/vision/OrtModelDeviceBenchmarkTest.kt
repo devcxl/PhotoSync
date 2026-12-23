@@ -1,5 +1,7 @@
 package cn.devcxl.photosync.editor.vision
 
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
+
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale

@@ -42,7 +42,7 @@ internal fun toneGraph(): EditGraph = EditGraph().copy(tone = ToneOps(exposure =
 internal fun strokedLiquifySession(
     meshStore: LiquifyMeshStore,
     dragTo: Float = 0.55f
-): LiquifySession = LiquifySession(meshStore).apply {
+): LiquifySession = LiquifySession(meshStore::read).apply {
     beginStroke()
     pushStroke(Uv(0.4f, 0.5f), Uv(dragTo, 0.5f), radiusNorm = 0.1f, frameAspect = 1.5f)
     commitStroke()

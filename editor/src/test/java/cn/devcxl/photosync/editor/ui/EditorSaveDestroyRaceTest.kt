@@ -165,7 +165,7 @@ class EditorSaveDestroyRaceTest {
     private fun snapshot(coordinator: EditorSaveCoordinator): EditorSaveSnapshot =
         coordinator.captureSnapshot(
             graph = toneGraph(),
-            liquify = LiquifySession(LiquifyMeshStore(root)),
+            liquify = LiquifySession(LiquifyMeshStore(root)::read),
             portrait = null,
             hasSource = true
         )

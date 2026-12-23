@@ -23,7 +23,7 @@ import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
 import cn.devcxl.photosync.editor.domain.SubjectOps
 import cn.devcxl.photosync.editor.render.SubjectComposite
 import cn.devcxl.photosync.editor.settings.EditorSettings
-import cn.devcxl.photosync.editor.vision.DeviceMemoryTier
+import cn.devcxl.photosync.editor.settings.DeviceMemoryTier
 
 /**
  * Runs the asynchronous half of `AI -> 主体`: model installation, MODNet inference and the commit of

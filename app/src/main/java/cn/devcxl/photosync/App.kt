@@ -44,13 +44,15 @@ import cn.devcxl.photosync.editor.render.RecentEditorSourceCache
 import cn.devcxl.photosync.editor.render.TetheredSkyPresetPreparer
 import cn.devcxl.photosync.editor.render.TetheredSubjectPresetPreparer
 import cn.devcxl.photosync.editor.settings.EditorSettings
+import cn.devcxl.photosync.editor.vision.OrtSessionHost
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
-import cn.devcxl.photosync.editor.vision.OrtSessionRuntimeConfig
+import cn.devcxl.photosync.editor.settings.OrtSessionRuntimeConfig
 import cn.devcxl.photosync.editor.vision.SkyMask
 import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.export.MediaStoreGallerySink
 import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
 import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
+import cn.devcxl.photosync.ptp.manager.ACTION_USB_PERMISSION
 import cn.devcxl.photosync.ptp.manager.UsbCameraGateway
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
 import cn.devcxl.photosync.receiver.UsbPermissionReceiver
@@ -156,7 +158,7 @@ class App : Application() {
      *
      * Construction is deliberately cheap: no model is loaded and no scheduler thread is started
      * until the first AI tool calls `withSession`. `App.onCreate` injects the instance into
-     * [EditorHostRegistry] so every editor tool reuses one manager instead of creating its own.
+     * [OrtSessionHost] so every editor tool reuses one manager instead of creating its own.
      *
      * The policy closure re-reads [EditorSettings] before every inference, so a tier override,
      * thread-count or idle-release change applies to the next AI action without a restart.
@@ -203,7 +205,6 @@ class App : Application() {
 
     companion object {
         private var instance: App? = null
-        const val ACTION_USB_PERMISSION = "cn.devcxl.photosync.USB_PERMISSION"
         private const val TETHERED_EVENT_BUFFER = 16
 
         /** Preferences file the editor's `LiveTetherPreset` lives in. */
@@ -234,7 +235,7 @@ class App : Application() {
         EditorHostRegistry.tetheredPhotoEvents = syncedPhotoEvents
         // Inject the singleton before any editor tool is constructed. Touching the lazy value only
         // builds the lightweight wrapper; the manager loads no model until its first withSession.
-        EditorHostRegistry.ortSessionManager = ortSessionManager
+        OrtSessionHost.sessionManager = ortSessionManager
         applicationScope.launch {
             File(cacheDir, TetheredPhotoIngestor.STAGING_DIR_NAME).deleteRecursively()
             seedPresets(editStore)
