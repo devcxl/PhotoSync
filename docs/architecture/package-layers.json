@@ -1,0 +1,101 @@
+{
+  "modules": ["app", "editor", "libraw"],
+  "rootPackage": "cn.devcxl.photosync",
+  "layers": [
+    {
+      "level": 0,
+      "name": "基础原语与协议",
+      "packages": [
+        "cn.devcxl.photosync.wrapper",
+        "cn.devcxl.photosync.utils",
+        "cn.devcxl.photosync.data.entity",
+        "cn.devcxl.photosync.ptp.protocol",
+        "cn.devcxl.photosync.ptp.detect",
+        "cn.devcxl.photosync.ptp.interfaces"
+      ]
+    },
+    {
+      "level": 1,
+      "name": "配置契约",
+      "packages": [
+        "cn.devcxl.photosync.editor.settings",
+        "cn.devcxl.photosync.data.settings"
+      ]
+    },
+    {
+      "level": 2,
+      "name": "领域模型与诊断",
+      "packages": [
+        "cn.devcxl.photosync.editor.domain",
+        "cn.devcxl.photosync.ptp.diagnostics"
+      ]
+    },
+    {
+      "level": 3,
+      "name": "编辑器基础服务与 PTP 传输",
+      "packages": [
+        "cn.devcxl.photosync.editor.storage",
+        "cn.devcxl.photosync.editor.lut",
+        "cn.devcxl.photosync.editor.contract",
+        "cn.devcxl.photosync.ptp.transport"
+      ]
+    },
+    {
+      "level": 4,
+      "name": "视觉推理与 PTP 会话",
+      "packages": [
+        "cn.devcxl.photosync.editor.vision",
+        "cn.devcxl.photosync.ptp.camera",
+        "cn.devcxl.photosync.ptp.camera.vendor"
+      ]
+    },
+    {
+      "level": 5,
+      "name": "云端编辑",
+      "packages": [
+        "cn.devcxl.photosync.editor.cloud"
+      ]
+    },
+    {
+      "level": 6,
+      "name": "编辑器渲染",
+      "packages": [
+        "cn.devcxl.photosync.editor.render"
+      ]
+    },
+    {
+      "level": 7,
+      "name": "导出与数据编排",
+      "packages": [
+        "cn.devcxl.photosync.editor.export",
+        "cn.devcxl.photosync.data"
+      ]
+    },
+    {
+      "level": 8,
+      "name": "编辑器 UI 与应用服务",
+      "packages": [
+        "cn.devcxl.photosync.editor.ui",
+        "cn.devcxl.photosync.editor.ui.gesture",
+        "cn.devcxl.photosync.editor.ui.panels",
+        "cn.devcxl.photosync.editor.ui.widgets",
+        "cn.devcxl.photosync.editor.ui.workspace",
+        "cn.devcxl.photosync.export",
+        "cn.devcxl.photosync.ptp.manager"
+      ]
+    },
+    {
+      "level": 9,
+      "name": "应用外壳",
+      "packages": [
+        "cn.devcxl.photosync",
+        "cn.devcxl.photosync.activity",
+        "cn.devcxl.photosync.adapter",
+        "cn.devcxl.photosync.gallery",
+        "cn.devcxl.photosync.receiver",
+        "cn.devcxl.photosync.settings",
+        "cn.devcxl.photosync.tethered"
+      ]
+    }
+  ]
+}
