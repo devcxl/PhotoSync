@@ -14,7 +14,8 @@
     <string name="settings_group_ai">AI Tools</string>
     <string name="settings_group_cloud">Cloud Enhancement</string>
     <string name="settings_group_storage">Storage &amp; Cache</string>
-    <string name="settings_group_about">About &amp; Diagnostics</string>
+    <string name="settings_group_about">About</string>
+    <string name="settings_group_diagnostics">Diagnostics</string>
 
     <!-- Settings hub summaries: preferences and constants only, never a disk measurement -->
     <string name="settings_hub_tether_summary">Auto-advance %1$s · Delete link %2$s · Screen-on %3$s</string>
@@ -24,7 +25,8 @@
     <string name="settings_hub_ai_denoise_auto">RAW denoise Auto ≥%1$d · %2$d%%</string>
     <string name="settings_hub_ai_denoise_always">RAW denoise Always · %1$d%%</string>
     <string name="settings_hub_storage_summary">Usage measured after opening</string>
-    <string name="settings_hub_about_summary">v%1$s · ORT %2$s</string>
+    <string name="settings_hub_about_summary">v%1$s</string>
+    <string name="settings_hub_diagnostics_summary">Device environment · Effective settings · Connection logs</string>
 
     <!-- Tethering and gallery -->
     <string name="settings_auto_follow">Auto-advance to new photos</string>
@@ -125,36 +127,45 @@
     <string name="settings_sky_import_success">Sky asset imported</string>
     <string name="settings_sky_import_failed">Sky import failed: pick a readable JPEG image</string>
 
-    <!-- About and diagnostics -->
+
+    <!-- About -->
+    <string name="settings_about_license_title">Open-source licenses</string>
+    <string name="settings_about_license_summary">Third-party notices and MIT license</string>
+    <string name="settings_about_license_load_failed">Could not load the license text</string>
+    <string name="settings_about_project_title">Project homepage</string>
+    <string name="settings_about_project_value">https://github.com/devcxl/PhotoSync</string>
+    <string name="settings_about_project_no_browser">No browser available to open the project homepage</string>
+
+    <!-- Diagnostics -->
     <string name="settings_about_version">App version</string>
     <string name="settings_about_version_value">%1$s (%2$d)</string>
-    <string name="settings_about_ram_total">Physical RAM</string>
-    <string name="settings_about_ram_tier">Device RAM tier</string>
-    <string name="settings_about_gles_device">Device GLES level</string>
-    <string name="settings_about_gles_renderer">Preview renderer capability</string>
-    <string name="settings_about_ort_version">ONNX Runtime version</string>
-    <string name="settings_about_gpu_blacklist">MediaPipe GPU fallback</string>
-    <string name="settings_about_models">On-demand AI models</string>
-    <string name="settings_about_models_usage">Models use %1$s</string>
-    <string name="settings_about_model_row">%1$s · %2$s · %3$s · %4$s</string>
-    <string name="settings_about_network_title">Network permission notes</string>
-    <string name="settings_about_ptp_diag_title">USB/PTP connection diagnostics</string>
-    <string name="settings_about_ptp_diag_status_empty">No connection logs recorded yet</string>
-    <string name="settings_about_ptp_diag_status_usage">Recorded logs: %1$s (rolling 512 KB cap)</string>
-    <string name="settings_about_ptp_diag_save">Save .zip</string>
-    <string name="settings_about_ptp_diag_share">Share</string>
-    <string name="settings_about_ptp_diag_clear">Clear</string>
-    <string name="settings_about_ptp_diag_clear_title">Clear connection diagnostic logs</string>
-    <string name="settings_about_ptp_diag_clear_message">Removes every local USB/PTP diagnostic log file and rotates the serial-number fingerprint salt. Synced photos and settings are untouched. Continue?</string>
-    <string name="settings_about_ptp_diag_cleared">Diagnostic logs cleared</string>
-    <string name="settings_about_ptp_diag_share_chooser">Share USB/PTP diagnostic report</string>
-    <string name="settings_about_ptp_diag_share_no_app">No app available to share archives; use Save .zip instead</string>
-    <string name="settings_about_ptp_diag_privacy_hint">Sanitized before write: excludes raw serial numbers, photo filenames, card labels and local paths. Exports live environment and mounted USB topology even with no history.</string>
-    <string name="settings_about_ptp_diag_saved">Diagnostic report saved</string>
-    <string name="settings_about_ptp_diag_export_failed">Could not prepare the diagnostic report; try again later</string>
-    <string name="settings_about_network_value">Requests %1$s (pulled in by the MediaPipe dependency, see TD-4). Used only when you explicitly download a model or enable cloud enhancement; everything else runs fully offline.</string>
-    <string name="settings_about_network_none">No network permission requested; every feature runs offline.</string>
-    <string name="settings_about_effective">Effective settings</string>
+    <string name="settings_diagnostics_ram_total">Physical RAM</string>
+    <string name="settings_diagnostics_ram_tier">Device RAM tier</string>
+    <string name="settings_diagnostics_gles_device">Device GLES level</string>
+    <string name="settings_diagnostics_gles_renderer">Preview renderer capability</string>
+    <string name="settings_diagnostics_ort_version">ONNX Runtime version</string>
+    <string name="settings_diagnostics_gpu_blacklist">MediaPipe GPU fallback</string>
+    <string name="settings_diagnostics_models">On-demand AI models</string>
+    <string name="settings_diagnostics_models_usage">Models use %1$s</string>
+    <string name="settings_diagnostics_model_row">%1$s · %2$s · %3$s · %4$s</string>
+    <string name="settings_diagnostics_network_title">Network permission notes</string>
+    <string name="settings_diagnostics_ptp_diag_title">USB/PTP connection diagnostics</string>
+    <string name="settings_diagnostics_ptp_diag_status_empty">No connection logs recorded yet</string>
+    <string name="settings_diagnostics_ptp_diag_status_usage">Recorded logs: %1$s (rolling 512 KB cap)</string>
+    <string name="settings_diagnostics_ptp_diag_save">Save .zip</string>
+    <string name="settings_diagnostics_ptp_diag_share">Share</string>
+    <string name="settings_diagnostics_ptp_diag_clear">Clear</string>
+    <string name="settings_diagnostics_ptp_diag_clear_title">Clear connection diagnostic logs</string>
+    <string name="settings_diagnostics_ptp_diag_clear_message">Removes every local USB/PTP diagnostic log file and rotates the serial-number fingerprint salt. Synced photos and settings are untouched. Continue?</string>
+    <string name="settings_diagnostics_ptp_diag_cleared">Diagnostic logs cleared</string>
+    <string name="settings_diagnostics_ptp_diag_share_chooser">Share USB/PTP diagnostic report</string>
+    <string name="settings_diagnostics_ptp_diag_share_no_app">No app available to share archives; use Save .zip instead</string>
+    <string name="settings_diagnostics_ptp_diag_privacy_hint">Sanitized before write: excludes raw serial numbers, photo filenames, card labels and local paths. Exports live environment and mounted USB topology even with no history.</string>
+    <string name="settings_diagnostics_ptp_diag_saved">Diagnostic report saved</string>
+    <string name="settings_diagnostics_ptp_diag_export_failed">Could not prepare the diagnostic report; try again later</string>
+    <string name="settings_diagnostics_network_value">Requests %1$s (pulled in by the MediaPipe dependency, see TD-4). Used only when you explicitly download a model or enable cloud enhancement; everything else runs fully offline.</string>
+    <string name="settings_diagnostics_network_none">No network permission requested; every feature runs offline.</string>
+    <string name="settings_diagnostics_effective">Effective settings</string>
     <string name="settings_about_version_unknown">Unknown</string>
     <string name="settings_ram_tier_value">%1$s (%2$s)</string>
     <string name="settings_ram_tier_override_value">%1$s (%2$s; auto-detected %3$s)</string>

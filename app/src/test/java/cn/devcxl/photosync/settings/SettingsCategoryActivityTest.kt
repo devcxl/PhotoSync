@@ -359,72 +359,64 @@ class SettingsCategoryActivityTest {
 
     @Test
     fun shouldRenderTheCompleteDiagnostics_whenTheAboutPageIsOpened() {
-        val activity = launch(SettingsCategory.ABOUT).get()
+        val activity = launch(SettingsCategory.DIAGNOSTICS).get()
 
-        assertEquals(
-            activity.getString(
-                R.string.settings_about_version_value,
-                packagedVersionName(),
-                packagedVersionCode()
-            ),
-            text(activity, R.id.settingsAboutVersionValue)
-        )
-        assertEquals("1.22.0", text(activity, R.id.settingsAboutOrtVersionValue))
-        assertNotPlaceholder(activity, R.id.settingsAboutRamTotalValue)
-        assertNotPlaceholder(activity, R.id.settingsAboutRamTierValue)
-        assertNotPlaceholder(activity, R.id.settingsAboutGlesDeviceValue)
-        assertNotPlaceholder(activity, R.id.settingsAboutGlesRendererValue)
-        assertNotPlaceholder(activity, R.id.settingsAboutGpuBlacklistValue)
-        assertNotPlaceholder(activity, R.id.settingsAboutNetworkValue)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectivePreview)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveUndo)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveAi)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveBrush)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveRawDenoiseMode)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveRawDenoiseIso)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveRawDenoiseStrength)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveTether)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveTier)
-        assertNotPlaceholder(activity, R.id.settingsAboutEffectiveLivePreset)
+        assertEquals("1.22.0", text(activity, R.id.settingsDiagnosticsOrtVersionValue))
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsRamTotalValue)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsRamTierValue)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsGlesDeviceValue)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsGlesRendererValue)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsGpuBlacklistValue)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsNetworkValue)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectivePreview)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveUndo)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveAi)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveBrush)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveRawDenoiseMode)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveRawDenoiseIso)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveRawDenoiseStrength)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveTether)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveTier)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsEffectiveLivePreset)
 
         assertEquals(
             activity.getString(
                 R.string.settings_effective_raw_denoise_mode,
                 activity.getString(R.string.settings_value_denoise_auto)
             ),
-            text(activity, R.id.settingsAboutEffectiveRawDenoiseMode)
+            text(activity, R.id.settingsDiagnosticsEffectiveRawDenoiseMode)
         )
         assertEquals(
             activity.getString(
                 R.string.settings_effective_raw_denoise_iso,
                 activity.getString(R.string.settings_value_iso, 1600)
             ),
-            text(activity, R.id.settingsAboutEffectiveRawDenoiseIso)
+            text(activity, R.id.settingsDiagnosticsEffectiveRawDenoiseIso)
         )
         assertEquals(
             activity.getString(R.string.settings_effective_raw_denoise_strength, 70),
-            text(activity, R.id.settingsAboutEffectiveRawDenoiseStrength)
+            text(activity, R.id.settingsDiagnosticsEffectiveRawDenoiseStrength)
         )
 
         awaitCondition {
-            activity.findViewById<LinearLayout>(R.id.settingsAboutModelsList).childCount ==
+            activity.findViewById<LinearLayout>(R.id.settingsDiagnosticsModelsList).childCount ==
                 AiModelCatalog.onDemandModels.size
         }
-        val firstRow = activity.findViewById<LinearLayout>(R.id.settingsAboutModelsList)
+        val firstRow = activity.findViewById<LinearLayout>(R.id.settingsDiagnosticsModelsList)
             .getChildAt(0) as TextView
         assertTrue(
             "an uninstalled model must be reported as such",
             firstRow.text.contains(activity.getString(R.string.ai_models_status_not_installed))
         )
-        assertNotPlaceholder(activity, R.id.settingsAboutModelsUsage)
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsModelsUsage)
     }
 
     @Test
     fun shouldLaunchSafZipExport_whenSaveDiagnosticReportIsClicked() {
-        val activity = launch(SettingsCategory.ABOUT).get()
+        val activity = launch(SettingsCategory.DIAGNOSTICS).get()
 
-        assertNotPlaceholder(activity, R.id.settingsAboutPtpDiagPrivacyHint)
-        activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
+        assertNotPlaceholder(activity, R.id.settingsDiagnosticsPtpDiagPrivacyHint)
+        activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagSaveButton).performClick()
         idleMainLooper()
 
         val requested = shadowOf(activity).nextStartedActivityForResult?.intent
@@ -441,10 +433,10 @@ class SettingsCategoryActivityTest {
 
     @Test
     fun shouldWriteValidSanitizedZipBundle_whenSafCreateDocumentReturnsTargetUri() {
-        val activity = launch(SettingsCategory.ABOUT).get()
+        val activity = launch(SettingsCategory.DIAGNOSTICS).get()
         val outFile = File(context.cacheDir, "test-export-report.zip").apply { delete() }
 
-        activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).performClick()
+        activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagSaveButton).performClick()
         idleMainLooper()
         val started = checkNotNull(shadowOf(activity).nextStartedActivityForResult) {
             "CreateDocument request must be launched"
@@ -470,9 +462,9 @@ class SettingsCategoryActivityTest {
             mkdirs()
         }
         val stale = File(shareDir, "stale-old-report.zip").apply { writeText("old") }
-        val activity = launch(SettingsCategory.ABOUT).get()
+        val activity = launch(SettingsCategory.DIAGNOSTICS).get()
 
-        activity.findViewById<View>(R.id.settingsAboutPtpDiagShareButton).performClick()
+        activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagShareButton).performClick()
 
         var chooser: Intent? = null
         awaitCondition {
@@ -505,19 +497,19 @@ class SettingsCategoryActivityTest {
     @Test
     fun shouldDisableDiagnosticClearAndShowEmptySummary_whenNoDiagnosticLogsExist() {
         File(context.cacheDir, "ptp_diagnostics").deleteRecursively()
-        val activity = launch(SettingsCategory.ABOUT).get()
+        val activity = launch(SettingsCategory.DIAGNOSTICS).get()
 
         awaitText(
             activity,
-            R.id.settingsAboutPtpDiagStatus,
-            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+            R.id.settingsDiagnosticsPtpDiagStatus,
+            activity.getString(R.string.settings_diagnostics_ptp_diag_status_empty)
         )
         assertFalse(
             "Clear button must be disabled when no diagnostic log files exist",
-            activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled
+            activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagClearButton).isEnabled
         )
-        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagSaveButton).isEnabled)
-        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagShareButton).isEnabled)
+        assertTrue(activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagSaveButton).isEnabled)
+        assertTrue(activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagShareButton).isEnabled)
     }
 
     @Test
@@ -533,25 +525,25 @@ class SettingsCategoryActivityTest {
         val beforeFingerprint = cn.devcxl.photosync.ptp.diagnostics.DiagnosticSanitizer(saltStore)
             .fingerprintSerial("BODY-SN-777")
 
-        val activity = launch(SettingsCategory.ABOUT).get()
+        val activity = launch(SettingsCategory.DIAGNOSTICS).get()
         val expectedUsage = activity.getString(
-            R.string.settings_about_ptp_diag_status_usage,
+            R.string.settings_diagnostics_ptp_diag_status_usage,
             StorageUsageReporter.formatBytes(logFile.length())
         )
-        awaitText(activity, R.id.settingsAboutPtpDiagStatus, expectedUsage)
-        assertTrue(activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled)
+        awaitText(activity, R.id.settingsDiagnosticsPtpDiagStatus, expectedUsage)
+        assertTrue(activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagClearButton).isEnabled)
 
-        activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).performClick()
+        activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagClearButton).performClick()
         val dialog = awaitDialog()
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         idleMainLooper()
 
         awaitText(
             activity,
-            R.id.settingsAboutPtpDiagStatus,
-            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+            R.id.settingsDiagnosticsPtpDiagStatus,
+            activity.getString(R.string.settings_diagnostics_ptp_diag_status_empty)
         )
-        assertFalse(activity.findViewById<View>(R.id.settingsAboutPtpDiagClearButton).isEnabled)
+        assertFalse(activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagClearButton).isEnabled)
         assertTrue(
             "Rolling diagnostic files must be deleted after clearing",
             diagDir.listFiles().orEmpty().isEmpty()
@@ -561,6 +553,62 @@ class SettingsCategoryActivityTest {
         assertTrue(
             "Clearing diagnostic logs must rotate the installation serial salt",
             beforeFingerprint != afterFingerprint
+        )
+    }
+
+    @Test
+    fun shouldRenderOnlyAboutContent_whenAboutPageIsOpened() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        assertEquals(
+            activity.getString(
+                R.string.settings_about_version_value,
+                packagedVersionName(),
+                packagedVersionCode()
+            ),
+            text(activity, R.id.settingsAboutVersionValue)
+        )
+        assertEquals(activity.getString(R.string.app_name), text(activity, R.id.settingsAboutAppNameValue))
+        assertNotNull(activity.findViewById<View>(R.id.settingsAboutLicenseRow))
+        assertEquals(
+            activity.getString(R.string.settings_about_project_value),
+            text(activity, R.id.settingsAboutProjectValue)
+        )
+        assertNull(
+            "the About page must not host diagnostics controls",
+            activity.findViewById<View>(R.id.settingsDiagnosticsPtpDiagSaveButton)
+        )
+        assertNull(activity.findViewById<View>(R.id.settingsDiagnosticsOrtVersionValue))
+    }
+
+    @Test
+    fun shouldShowBundledLicenseText_whenLicenseRowIsClicked() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+        activity.findViewById<View>(R.id.settingsAboutLicenseRow).performClick()
+
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        awaitCondition {
+            idleMainLooper()
+            dialog = ShadowDialog.getLatestDialog() as? androidx.appcompat.app.AlertDialog
+            dialog?.isShowing == true
+        }
+        val text = dialog!!.findViewById<TextView>(R.id.settingsAboutLicenseText)?.text?.toString().orEmpty()
+        assertTrue("license dialog must include third-party notices", text.contains("LibRaw"))
+        assertTrue("license dialog must include the MIT license", text.contains("MIT License"))
+    }
+
+    @Test
+    fun shouldOpenProjectHomepage_whenProjectRowIsClicked() {
+        val activity = launch(SettingsCategory.ABOUT).get()
+
+        activity.findViewById<View>(R.id.settingsAboutProjectRow).performClick()
+
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull(started)
+        assertEquals(Intent.ACTION_VIEW, started.action)
+        assertEquals(
+            "https://github.com/devcxl/PhotoSync",
+            started.data?.toString()
         )
     }
 
@@ -610,6 +658,7 @@ class SettingsCategoryActivityTest {
         SettingsCategory.EDITOR to R.id.settingsPreviewResolutionValue,
         SettingsCategory.AI to R.id.settingsAiModelsRow,
         SettingsCategory.STORAGE to R.id.settingsStorageTotalValue,
+        SettingsCategory.DIAGNOSTICS to R.id.settingsDiagnosticsOrtVersionValue,
         SettingsCategory.ABOUT to R.id.settingsAboutVersionValue
     )
 

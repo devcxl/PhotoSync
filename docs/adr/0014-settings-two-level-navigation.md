@@ -164,3 +164,7 @@ internal interface SettingsSection {
 - `docs/dev/plans/archive/settings-nav-and-raw-denoise/spec.md` §1.1、§4（`SettingsCategory` 词条）、§5、§11.1 #1–#4、§12
 - `docs/dev/plans/archive/settings-nav-and-raw-denoise/issues/01-n1-settings-two-level-navigation.md`
 - `docs/adr/0010-unified-settings-store-and-entry.md`
+
+## 修订（2026-12-26）
+
+一级设置页由 6 行调整为 7 行：新增独立「诊断」分类 `SettingsCategory.DIAGNOSTICS`（顺序位于存储与缓存之后、关于之前），原「关于与诊断」收敛为纯「关于」（`ABOUT`）。诊断页承接全部技术环境事实、当前生效设置、按需 AI 模型、联网权限与 USB/PTP 诊断日志（纯搬迁，不新增采集）；关于页只保留应用名称与版本、应用内查看开源许可（`THIRD_PARTY_NOTICES.md` 与 `LICENSE`，构建期从仓库根注入 assets）及 GitHub 项目主页链接。一级摘要约束不变：关于仅显示 `v<versionName>`，诊断显示固定文案「设备环境 · 生效设置 · 连接日志」，仍为零磁盘 I/O、不探模型。

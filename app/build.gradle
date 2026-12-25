@@ -91,6 +91,19 @@ android {
     }
 }
 
+// Bundle repository-root legal documents into assets at build time so the About page reads a
+// single source of truth without hand-maintained copies in app/src/main.
+def aboutAssetsDir = layout.buildDirectory.dir("generated/aboutAssets")
+def syncAboutAssets = tasks.register("syncAboutAssets", Copy) {
+    from(rootProject.file("THIRD_PARTY_NOTICES.md"))
+    from(rootProject.file("LICENSE"))
+    into(aboutAssetsDir)
+}
+android.sourceSets.main.assets.srcDir(aboutAssetsDir)
+tasks.matching { it.name == "preBuild" || (it.name.startsWith("merge") && it.name.endsWith("Assets")) }.configureEach {
+    dependsOn(syncAboutAssets)
+}
+
 dependencies {
     implementation project(':editor')
     implementation project(':libraw')

@@ -40,7 +40,7 @@ import cn.devcxl.photosync.editor.vision.AiModelSpec
 /**
  * Seam under test: [SettingsActivity] as the level-one hub.
  *
- * The hub is an index, not a settings page: six rows, a one-line summary per row, no disk
+ * The hub is an index, not a settings page: seven rows, a one-line summary per row, no disk
  * measurement, no model probe, no SAF import launcher and no settings write. Everything else lives on
  * a level-two page, so this class proves only the summarising and the routing; group rendering,
  * measurement and imports are covered by [SettingsCategoryActivityTest].
@@ -125,8 +125,12 @@ class SettingsActivityTest {
             summary(activity, SettingsHubEntry.STORAGE)
         )
         assertEquals(
-            activity.getString(R.string.settings_hub_about_summary, packagedVersionName(), "1.22.0"),
+            activity.getString(R.string.settings_hub_about_summary, packagedVersionName()),
             summary(activity, SettingsHubEntry.ABOUT)
+        )
+        assertEquals(
+            activity.getString(R.string.settings_hub_diagnostics_summary),
+            summary(activity, SettingsHubEntry.DIAGNOSTICS)
         )
     }
 

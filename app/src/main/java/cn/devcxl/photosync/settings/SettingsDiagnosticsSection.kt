@@ -10,7 +10,6 @@ import android.widget.TextView
 
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.lifecycleScope
 
 import kotlinx.coroutines.CoroutineDispatcher
@@ -24,7 +23,7 @@ import timber.log.Timber
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.StorageUsageReporter
 import cn.devcxl.photosync.data.settings.AppSettings
-import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
+import cn.devcxl.photosync.databinding.SettingsGroupDiagnosticsBinding
 import cn.devcxl.photosync.editor.settings.AiTierOverride
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.settings.EditorSettingsSnapshot
@@ -40,12 +39,12 @@ import cn.devcxl.photosync.editor.render.GlCapabilityRegistry
 import cn.devcxl.photosync.editor.render.GlCapabilityReport
 
 /**
- * "About & diagnostics" group: renders cached device/model/settings facts without modifying any
+ * "Diagnostics" group (SettingsCategory.DIAGNOSTICS): renders cached device/model/settings facts without modifying any
  * preference keys, and hosts the USB/PTP diagnostic report save/share/clear actions (ADR 0016).
  */
 internal class SettingsDiagnosticsSection(
     private val activity: AppCompatActivity,
-    private val binding: SettingsGroupAboutBinding,
+    private val binding: SettingsGroupDiagnosticsBinding,
     private val editorSettings: EditorSettings,
     private val appSettings: AppSettings,
     onSaveDiagnosticArchiveRequested: (suggestedFileName: String) -> Unit = {},
@@ -85,7 +84,6 @@ internal class SettingsDiagnosticsSection(
     }
 
     private fun renderStaticFacts() {
-        renderVersion()
         renderMemory()
         renderGl()
         renderOrt()
@@ -102,31 +100,14 @@ internal class SettingsDiagnosticsSection(
         }
     }
 
-    private fun renderVersion() {
-        val info = try {
-            activity.packageManager.getPackageInfo(activity.packageName, 0)
-        } catch (error: PackageManager.NameNotFoundException) {
-            Timber.w(error, "Package info unavailable for the settings diagnostics header")
-            null
-        }
-        val versionName = info?.versionName?.takeIf { it.isNotBlank() }
-            ?: activity.getString(R.string.settings_about_version_unknown)
-        val versionCode = info?.let { PackageInfoCompat.getLongVersionCode(it) } ?: 0L
-        binding.settingsAboutVersionValue.text = activity.getString(
-            R.string.settings_about_version_value,
-            versionName,
-            versionCode
-        )
-    }
-
     private fun renderMemory() {
         val totalMem = totalMemoryBytes()
-        binding.settingsAboutRamTotalValue.text = StorageUsageReporter.formatBytes(totalMem)
+        binding.settingsDiagnosticsRamTotalValue.text = StorageUsageReporter.formatBytes(totalMem)
         val detected = DeviceMemoryTier.fromTotalMemoryBytes(totalMem)
         val effective = editorSettings.resolveMemoryTier(detected)
         val detectedLabel = tierLabel(detected)
         val effectiveLabel = tierLabel(effective)
-        binding.settingsAboutRamTierValue.text = if (editorSettings.tierOverride == AiTierOverride.AUTO) {
+        binding.settingsDiagnosticsRamTierValue.text = if (editorSettings.tierOverride == AiTierOverride.AUTO) {
             activity.getString(
                 R.string.settings_ram_tier_value,
                 effectiveLabel,
@@ -149,9 +130,9 @@ internal class SettingsDiagnosticsSection(
 
     private fun renderGl() {
         val policy = MediaPipeDelegatePolicy(activity)
-        binding.settingsAboutGlesDeviceValue.text = describeGlEs(policy.glEsVersion)
+        binding.settingsDiagnosticsGlesDeviceValue.text = describeGlEs(policy.glEsVersion)
         val report = GlCapabilityRegistry.lastReport
-        binding.settingsAboutGlesRendererValue.text =
+        binding.settingsDiagnosticsGlesRendererValue.text =
             if (report == null) activity.getString(R.string.settings_gles_unknown) else describeGlReport(report)
     }
 
@@ -183,14 +164,14 @@ internal class SettingsDiagnosticsSection(
     }
 
     private fun renderOrt() {
-        binding.settingsAboutOrtVersionValue.text = OnnxRuntimeInfo.VERSION
+        binding.settingsDiagnosticsOrtVersionValue.text = OnnxRuntimeInfo.VERSION
             .takeIf { it.isNotBlank() }
             ?: activity.getString(R.string.settings_about_version_unknown)
     }
 
     private fun renderGpuFallback() {
         val blacklisted = MediaPipeDelegatePolicy(activity).isGpuBlacklisted
-        binding.settingsAboutGpuBlacklistValue.setText(
+        binding.settingsDiagnosticsGpuBlacklistValue.setText(
             if (blacklisted) {
                 R.string.settings_gpu_blacklisted_yes
             } else {
@@ -212,22 +193,22 @@ internal class SettingsDiagnosticsSection(
         val network = requested.filter {
             it == Manifest.permission.INTERNET || it == Manifest.permission.ACCESS_NETWORK_STATE
         }
-        binding.settingsAboutNetworkValue.text = if (network.isEmpty()) {
-            activity.getString(R.string.settings_about_network_none)
+        binding.settingsDiagnosticsNetworkValue.text = if (network.isEmpty()) {
+            activity.getString(R.string.settings_diagnostics_network_none)
         } else {
             activity.getString(
-                R.string.settings_about_network_value,
+                R.string.settings_diagnostics_network_value,
                 network.joinToString(" / ") { it.substringAfterLast('.') }
             )
         }
     }
 
     private fun renderModels(snapshot: AiModelUsageSnapshot) {
-        binding.settingsAboutModelsUsage.text = activity.getString(
-            R.string.settings_about_models_usage,
+        binding.settingsDiagnosticsModelsUsage.text = activity.getString(
+            R.string.settings_diagnostics_models_usage,
             StorageUsageReporter.formatBytes(snapshot.totalBytes)
         )
-        val list = binding.settingsAboutModelsList
+        val list = binding.settingsDiagnosticsModelsList
         list.removeAllViews()
         AiModelCatalog.onDemandModels.forEach { spec ->
             list.addView(modelRow(spec, snapshot.models[spec.id]))
@@ -252,7 +233,7 @@ internal class SettingsDiagnosticsSection(
         }
         return TextView(activity).apply {
             text = activity.getString(
-                R.string.settings_about_model_row,
+                R.string.settings_diagnostics_model_row,
                 activity.getString(AiModelSettingsText.nameRes(spec)),
                 AiModelSettingsText.formatBytes(activity, sizeBytes),
                 status,
@@ -279,37 +260,37 @@ internal class SettingsDiagnosticsSection(
     private fun renderEffectiveSettings() {
         val editor = editorSettings.snapshot()
         val app = appSettings.snapshot()
-        binding.settingsAboutEffectivePreview.text = activity.getString(
+        binding.settingsDiagnosticsEffectivePreview.text = activity.getString(
             R.string.settings_effective_preview,
             editor.previewMaxEdge.maxEdgePx,
             editor.exportJpegQuality,
             editor.previewCacheJpegQuality
         )
-        binding.settingsAboutEffectiveUndo.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveUndo.text = activity.getString(
             R.string.settings_effective_undo,
             editor.undoDepth,
             editor.intraOpThreads
         )
-        binding.settingsAboutEffectiveAi.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveAi.text = activity.getString(
             R.string.settings_effective_ai,
             SettingsOptionLabels.idleRelease(activity, editor.idleRelease),
             SettingsOptionLabels.inpaintMode(activity, editor.inpaintDefaultMode)
         )
-        binding.settingsAboutEffectiveBrush.text =
+        binding.settingsDiagnosticsEffectiveBrush.text =
             activity.getString(R.string.settings_effective_brush, editor.inpaintBrushPx)
         renderEffectiveRawDenoise(editor)
-        binding.settingsAboutEffectiveTether.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveTether.text = activity.getString(
             R.string.settings_effective_tether,
             SettingsOptionLabels.onOff(activity, app.autoFollowEnabled),
             SettingsOptionLabels.onOff(activity, app.deleteOnCamera),
             SettingsOptionLabels.onOff(activity, app.keepScreenOn)
         )
-        binding.settingsAboutEffectiveTier.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveTier.text = activity.getString(
             R.string.settings_effective_tier,
             SettingsOptionLabels.tierOverride(activity, editor.tierOverride),
             tierLabel(editorSettings.resolveMemoryTier(deviceTier()))
         )
-        binding.settingsAboutEffectiveLivePreset.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveLivePreset.text = activity.getString(
             R.string.settings_effective_live_preset,
             SettingsOptionLabels.onOff(activity, app.livePresetEnabled),
             SettingsOptionLabels.onOff(activity, app.livePresetApplyAi)
@@ -318,15 +299,15 @@ internal class SettingsDiagnosticsSection(
 
     /** Renders the three RAW direct-export denoise facts of the effective-settings block. */
     private fun renderEffectiveRawDenoise(editor: EditorSettingsSnapshot) {
-        binding.settingsAboutEffectiveRawDenoiseMode.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveRawDenoiseMode.text = activity.getString(
             R.string.settings_effective_raw_denoise_mode,
             SettingsOptionLabels.rawDenoiseExportMode(activity, editor.rawDenoiseExportMode)
         )
-        binding.settingsAboutEffectiveRawDenoiseIso.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveRawDenoiseIso.text = activity.getString(
             R.string.settings_effective_raw_denoise_iso,
             SettingsOptionLabels.rawDenoiseIsoThreshold(activity, editor.rawDenoiseIsoThreshold)
         )
-        binding.settingsAboutEffectiveRawDenoiseStrength.text = activity.getString(
+        binding.settingsDiagnosticsEffectiveRawDenoiseStrength.text = activity.getString(
             R.string.settings_effective_raw_denoise_strength,
             editor.rawDenoiseStrength
         )

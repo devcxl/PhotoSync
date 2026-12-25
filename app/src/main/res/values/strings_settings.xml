@@ -14,7 +14,8 @@
     <string name="settings_group_ai">AI 工具</string>
     <string name="settings_group_cloud">云端增强</string>
     <string name="settings_group_storage">存储与缓存</string>
-    <string name="settings_group_about">关于与诊断</string>
+    <string name="settings_group_about">关于</string>
+    <string name="settings_group_diagnostics">诊断</string>
 
     <!-- Settings hub summaries: preferences and constants only, never a disk measurement -->
     <string name="settings_hub_tether_summary">自动跳转 %1$s · 删除联动 %2$s · 常亮 %3$s</string>
@@ -24,7 +25,8 @@
     <string name="settings_hub_ai_denoise_auto">RAW 降噪 高感自动 ≥%1$d · %2$d%%</string>
     <string name="settings_hub_ai_denoise_always">RAW 降噪 始终开启 · %1$d%%</string>
     <string name="settings_hub_storage_summary">进入后统计占用</string>
-    <string name="settings_hub_about_summary">v%1$s · ORT %2$s</string>
+    <string name="settings_hub_about_summary">v%1$s</string>
+    <string name="settings_hub_diagnostics_summary">设备环境 · 生效设置 · 连接日志</string>
 
     <!-- Tethering and gallery -->
     <string name="settings_auto_follow">新照片自动跳转</string>
@@ -125,36 +127,45 @@
     <string name="settings_sky_import_success">天空素材已导入</string>
     <string name="settings_sky_import_failed">天空素材导入失败：请选择可读取的 JPEG 图片</string>
 
-    <!-- About and diagnostics -->
+
+    <!-- About -->
+    <string name="settings_about_license_title">开源许可</string>
+    <string name="settings_about_license_summary">第三方组件声明与应用 MIT 许可证</string>
+    <string name="settings_about_license_load_failed">无法读取许可文本</string>
+    <string name="settings_about_project_title">项目主页</string>
+    <string name="settings_about_project_value">https://github.com/devcxl/PhotoSync</string>
+    <string name="settings_about_project_no_browser">未找到可打开项目主页的浏览器</string>
+
+    <!-- Diagnostics -->
     <string name="settings_about_version">应用版本</string>
     <string name="settings_about_version_value">%1$s（%2$d）</string>
-    <string name="settings_about_ram_total">物理内存</string>
-    <string name="settings_about_ram_tier">设备 RAM 档位</string>
-    <string name="settings_about_gles_device">设备 GLES 级别</string>
-    <string name="settings_about_gles_renderer">预览渲染器能力</string>
-    <string name="settings_about_ort_version">ONNX Runtime 版本</string>
-    <string name="settings_about_gpu_blacklist">MediaPipe GPU 降级</string>
-    <string name="settings_about_models">按需 AI 模型</string>
-    <string name="settings_about_models_usage">模型占用 %1$s</string>
-    <string name="settings_about_model_row">%1$s · %2$s · %3$s · %4$s</string>
-    <string name="settings_about_network_title">联网权限说明</string>
-    <string name="settings_about_ptp_diag_title">USB/PTP 连接诊断</string>
-    <string name="settings_about_ptp_diag_status_empty">暂无历史连接日志</string>
-    <string name="settings_about_ptp_diag_status_usage">已记录连接日志 %1$s（上限 512 KB 滚动保留）</string>
-    <string name="settings_about_ptp_diag_save">另存为 .zip</string>
-    <string name="settings_about_ptp_diag_share">分享</string>
-    <string name="settings_about_ptp_diag_clear">清空</string>
-    <string name="settings_about_ptp_diag_clear_title">清空连接诊断日志</string>
-    <string name="settings_about_ptp_diag_clear_message">将删除本机保存的全部 USB/PTP 诊断日志并重置序列号脱敏指纹，不影响已同步的照片或任何设置。是否继续？</string>
-    <string name="settings_about_ptp_diag_cleared">诊断日志已清空</string>
-    <string name="settings_about_ptp_diag_share_chooser">分享 USB/PTP 诊断报告</string>
-    <string name="settings_about_ptp_diag_share_no_app">未找到可接收压缩包的应用，请使用「另存为」</string>
-    <string name="settings_about_ptp_diag_privacy_hint">已自动脱敏：不含机身序列号明文、照片文件名、SD 卡卷标与本地路径；暂无历史记录时仍会附带当前环境与已挂载 USB 拓扑。</string>
-    <string name="settings_about_ptp_diag_saved">诊断报告已保存</string>
-    <string name="settings_about_ptp_diag_export_failed">保存或分享诊断报告失败，请稍后重试</string>
-    <string name="settings_about_network_value">已申请 %1$s（由 MediaPipe 依赖引入，见 TD-4）。仅在你主动下载模型或启用云端增强时用于联网，其余功能完全离线运行。</string>
-    <string name="settings_about_network_none">未申请网络权限；全部功能离线运行。</string>
-    <string name="settings_about_effective">当前生效设置</string>
+    <string name="settings_diagnostics_ram_total">物理内存</string>
+    <string name="settings_diagnostics_ram_tier">设备 RAM 档位</string>
+    <string name="settings_diagnostics_gles_device">设备 GLES 级别</string>
+    <string name="settings_diagnostics_gles_renderer">预览渲染器能力</string>
+    <string name="settings_diagnostics_ort_version">ONNX Runtime 版本</string>
+    <string name="settings_diagnostics_gpu_blacklist">MediaPipe GPU 降级</string>
+    <string name="settings_diagnostics_models">按需 AI 模型</string>
+    <string name="settings_diagnostics_models_usage">模型占用 %1$s</string>
+    <string name="settings_diagnostics_model_row">%1$s · %2$s · %3$s · %4$s</string>
+    <string name="settings_diagnostics_network_title">联网权限说明</string>
+    <string name="settings_diagnostics_ptp_diag_title">USB/PTP 连接诊断</string>
+    <string name="settings_diagnostics_ptp_diag_status_empty">暂无历史连接日志</string>
+    <string name="settings_diagnostics_ptp_diag_status_usage">已记录连接日志 %1$s（上限 512 KB 滚动保留）</string>
+    <string name="settings_diagnostics_ptp_diag_save">另存为 .zip</string>
+    <string name="settings_diagnostics_ptp_diag_share">分享</string>
+    <string name="settings_diagnostics_ptp_diag_clear">清空</string>
+    <string name="settings_diagnostics_ptp_diag_clear_title">清空连接诊断日志</string>
+    <string name="settings_diagnostics_ptp_diag_clear_message">将删除本机保存的全部 USB/PTP 诊断日志并重置序列号脱敏指纹，不影响已同步的照片或任何设置。是否继续？</string>
+    <string name="settings_diagnostics_ptp_diag_cleared">诊断日志已清空</string>
+    <string name="settings_diagnostics_ptp_diag_share_chooser">分享 USB/PTP 诊断报告</string>
+    <string name="settings_diagnostics_ptp_diag_share_no_app">未找到可接收压缩包的应用，请使用「另存为」</string>
+    <string name="settings_diagnostics_ptp_diag_privacy_hint">已自动脱敏：不含机身序列号明文、照片文件名、SD 卡卷标与本地路径；暂无历史记录时仍会附带当前环境与已挂载 USB 拓扑。</string>
+    <string name="settings_diagnostics_ptp_diag_saved">诊断报告已保存</string>
+    <string name="settings_diagnostics_ptp_diag_export_failed">保存或分享诊断报告失败，请稍后重试</string>
+    <string name="settings_diagnostics_network_value">已申请 %1$s（由 MediaPipe 依赖引入，见 TD-4）。仅在你主动下载模型或启用云端增强时用于联网，其余功能完全离线运行。</string>
+    <string name="settings_diagnostics_network_none">未申请网络权限；全部功能离线运行。</string>
+    <string name="settings_diagnostics_effective">当前生效设置</string>
     <string name="settings_about_version_unknown">未知</string>
     <string name="settings_ram_tier_value">%1$s（%2$s）</string>
     <string name="settings_ram_tier_override_value">%1$s（%2$s；自动判定为 %3$s）</string>

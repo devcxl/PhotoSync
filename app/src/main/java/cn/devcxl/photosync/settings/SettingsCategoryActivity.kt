@@ -13,6 +13,7 @@ import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.ActivitySettingsCategoryBinding
 import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
+import cn.devcxl.photosync.databinding.SettingsGroupDiagnosticsBinding
 import cn.devcxl.photosync.databinding.SettingsGroupAiBinding
 import cn.devcxl.photosync.databinding.SettingsGroupEditorBinding
 import cn.devcxl.photosync.databinding.SettingsGroupStorageBinding
@@ -116,14 +117,21 @@ class SettingsCategoryActivity : AppCompatActivity() {
             binding = SettingsGroupStorageBinding.bind(inflateGroup(R.layout.settings_group_storage))
         )
 
-        SettingsCategory.ABOUT -> SettingsDiagnosticsSection(
+        SettingsCategory.DIAGNOSTICS -> SettingsDiagnosticsSection(
             activity = this,
-            binding = SettingsGroupAboutBinding.bind(inflateGroup(R.layout.settings_group_about)),
+            binding = SettingsGroupDiagnosticsBinding.bind(
+                inflateGroup(R.layout.settings_group_diagnostics)
+            ),
             editorSettings = editorSettings,
             appSettings = appSettings,
             onSaveDiagnosticArchiveRequested = { suggestedFileName ->
                 diagnosticExportLauncher.launch(suggestedFileName)
             }
+        )
+
+        SettingsCategory.ABOUT -> SettingsAboutSection(
+            activity = this,
+            binding = SettingsGroupAboutBinding.bind(inflateGroup(R.layout.settings_group_about))
         )
     }
 
