@@ -66,6 +66,10 @@ _Avoid_: 修图历史、滤镜配置、图层文件
 一组预定义的可复用的 EditGraph 参数组合，应用后用户仍可继续微调各项滑杆，区别于固态的 3D LUT 查找表文件。
 _Avoid_: 滤镜包、样式模板
 
+**PromptTemplate（提示词模板）**:
+面向 AI 整图修图（以图修图 / 风格化迁移或适度修改）的可复用全局提示词资产，只含名称（≤60 字符）与提示词正文（≤8000 字符）；不绑定服务商、模型或密钥，也区别于独立实体 `Preset`（预设可携带一条模板引用）。模板按稳定 ID 存储于独立 `SharedPreferences` 文件 `photosync_cloud_prompt_templates`。
+_Avoid_: 预设、滤镜包、提示词历史
+
 **LiveTetherPreset（联机自动预设）**:
 在 USB 同步期间激活的一份参数预设；每张新照片从相机同步入库时自动绑定该预设并生成编辑预览，实现联机拍摄边拍边看成片观感。激活状态持久化于 `SharedPreferences` 键 `pref_live_tether_preset_id`，`PhotoEntity` 与绑定后的 `PhotoEditEntity` 在同一 Room 事务内提交。预设携带主体/换天参数时，低端档（≤4 GB RAM）或模型未下载会在入库串行队列中静默降级为仅套传统调色，不阻塞 USB 同步。
 _Avoid_: 默认滤镜、相机机内风格

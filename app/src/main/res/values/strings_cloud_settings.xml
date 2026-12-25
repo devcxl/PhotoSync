@@ -126,4 +126,32 @@
     <string name="cloud_delete_title">删除配置</string>
     <string name="cloud_delete_message">确定删除「%1$s」吗？已加密保存的密钥也会一并删除。</string>
     <string name="cloud_delete_confirm">删除</string>
+
+    <!-- Prompt templates -->
+    <string name="cloud_prompt_templates_entry_title">提示词模板库</string>
+    <string name="cloud_prompt_templates_entry_summary">%1$d 个模板 · 名称 + 提示词正文</string>
+    <string name="cloud_prompt_templates_title">提示词模板库</string>
+    <string name="cloud_prompt_templates_back">返回</string>
+    <string name="cloud_prompt_templates_empty_title">还没有提示词模板</string>
+    <string name="cloud_prompt_templates_empty_hint">新建一条 AI 修图提示词，在编辑器 AI 改图里即可选择套用。</string>
+    <string name="cloud_prompt_templates_new">新建模板</string>
+    <string name="cloud_prompt_templates_delete">删除</string>
+    <string name="cloud_prompt_templates_referenced">被预设引用</string>
+    <string name="cloud_prompt_templates_delete_failed">删除模板失败，请稍后重试</string>
+    <string name="cloud_prompt_template_delete_blocked_title">无法删除模板</string>
+    <string name="cloud_prompt_template_delete_blocked_message">模板「%1$s」正被 %2$d 个预设引用（%3$s）。请先在预设中解绑或改选其他模板，再删除该模板。</string>
+    <string name="cloud_prompt_template_editor_title_new">新建模板</string>
+    <string name="cloud_prompt_template_editor_title_edit">编辑模板</string>
+    <string name="cloud_prompt_template_save">保存</string>
+    <string name="cloud_prompt_template_field_name">名称</string>
+    <string name="cloud_prompt_template_field_prompt">提示词正文</string>
+    <string name="cloud_prompt_template_name_hint">例：日系胶片人像</string>
+    <string name="cloud_prompt_template_prompt_hint">描述希望 AI 如何修改这张照片</string>
+    <string name="cloud_prompt_template_counter">%1$d/%2$d</string>
+    <string name="cloud_prompt_template_error_name_required">请填写模板名称</string>
+    <string name="cloud_prompt_template_error_name_too_long">模板名称最多 60 个字符</string>
+    <string name="cloud_prompt_template_error_prompt_required">请填写提示词正文</string>
+    <string name="cloud_prompt_template_error_prompt_too_long">提示词正文最多 8000 个字符</string>
+    <string name="cloud_prompt_template_save_failed">模板保存失败，请检查存储空间</string>
+    <string name="cloud_prompt_template_load_failed">模板不存在或无法读取</string>
 </resources>
