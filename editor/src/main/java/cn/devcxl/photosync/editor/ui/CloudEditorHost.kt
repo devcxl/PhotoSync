@@ -2,6 +2,7 @@ package cn.devcxl.photosync.editor.ui
 
 import android.graphics.Bitmap
 
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
@@ -96,4 +97,14 @@ internal interface CloudPanelPort {
 
     /** Routes the panel's user intents to [listener]. */
     fun bindListener(listener: CloudPanelListener)
+
+    /**
+     * Opens the full-height template picker with [templates].
+     *
+     * @param selectedTemplateId Id highlighted as the current selection, or `null`.
+     */
+    fun showTemplatePicker(templates: List<PromptTemplate>, selectedTemplateId: String?)
+
+    /** Closes the template picker when it is open. */
+    fun dismissTemplatePicker() = Unit
 }

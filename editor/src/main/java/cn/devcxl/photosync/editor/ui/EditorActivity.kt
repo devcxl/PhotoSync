@@ -26,7 +26,6 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.EditorLaunchArgs
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -692,10 +691,6 @@ class EditorActivity : AppCompatActivity(),
         if (::workspaceController.isInitialized) {
             workspaceController.updateCategoryModifiedStates(states)
         }
-    }
-
-    override fun onCloudModeRestored(mode: CloudEditMode) {
-        if (::aiTools.isInitialized) aiTools.restoreCloudMode(mode)
     }
 
     override fun onPreviewDragStarted() = gestureHost.onDragStarted()

@@ -2,7 +2,6 @@ package cn.devcxl.photosync.editor.ui.workspace
 
 import android.os.Bundle
 
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.domain.LiquifyBrushMode
 import cn.devcxl.photosync.editor.settings.InpaintQualityMode
 import cn.devcxl.photosync.editor.ui.InpaintBrushMode
@@ -84,7 +83,6 @@ internal object EditorStateStore {
     private const val FIELD_PRESET_CONFIRM_STATE = "preset_confirm_state"
     private const val FIELD_SKY_SELECTION = "sky_selection"
     private const val FIELD_SKY_CONFIRM_STATE = "sky_confirm_state"
-    private const val FIELD_CLOUD_MODE = "cloud_mode"
 
     private const val KEY_SEPARATOR = ":"
     private const val NO_PHOTO_ID = -1L
@@ -260,9 +258,6 @@ internal object EditorStateStore {
         sanitizeText(selection.skyConfirmState)?.let {
             bundle.putString(FIELD_SKY_CONFIRM_STATE, it)
         }
-        sanitizeEnum(selection.cloudMode, CloudEditMode.entries.map { it.name })?.let {
-            bundle.putString(FIELD_CLOUD_MODE, it)
-        }
         return bundle
     }
 
@@ -287,9 +282,7 @@ internal object EditorStateStore {
             presetActionRow = sanitizeText(bundle.optString(FIELD_PRESET_ACTION_ROW)),
             presetConfirmState = sanitizeText(bundle.optString(FIELD_PRESET_CONFIRM_STATE)),
             skySelection = sanitizeText(bundle.optString(FIELD_SKY_SELECTION)),
-            skyConfirmState = sanitizeText(bundle.optString(FIELD_SKY_CONFIRM_STATE)),
-            cloudMode = bundle.optString(FIELD_CLOUD_MODE)
-                ?.takeIf { name -> CloudEditMode.entries.any { it.name == name } }
+            skyConfirmState = sanitizeText(bundle.optString(FIELD_SKY_CONFIRM_STATE))
         )
     }
 

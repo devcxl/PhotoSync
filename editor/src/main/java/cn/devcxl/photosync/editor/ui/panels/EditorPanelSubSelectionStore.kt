@@ -30,8 +30,7 @@ internal data class EditorPanelSubSelection(
     val presetActionRow: String? = null,
     val presetConfirmState: String? = null,
     val skySelection: String? = null,
-    val skyConfirmState: String? = null,
-    val cloudMode: String? = null
+    val skyConfirmState: String? = null
 )
 
 /**

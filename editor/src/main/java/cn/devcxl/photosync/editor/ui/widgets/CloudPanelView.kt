@@ -1,48 +1,59 @@
 package cn.devcxl.photosync.editor.ui.widgets
 
+import android.app.Dialog
 import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.AttributeSet
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 
+import androidx.core.view.isVisible
+
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
+import cn.devcxl.photosync.editor.databinding.DialogCloudTemplatePickerBinding
+import cn.devcxl.photosync.editor.databinding.ItemCloudTemplatePickerBinding
 import cn.devcxl.photosync.editor.ui.CloudPanelPort
-import cn.devcxl.photosync.editor.ui.panels.PanelChipFactory
+import cn.devcxl.photosync.editor.ui.widgets.CloudPanelView.Companion.MAX_PROMPT_LENGTH
 
 /**
- * Everything the cloud panel needs to render one frame of controller state.
+ * Everything the AI 改图 panel needs to render one frame of controller state.
  *
- * @property mode Selected request shape.
- * @property prompt Current prompt text, restored when the panel is rebound.
+ * @property prompt Current prompt draft, restored when the panel is rebound.
+ * @property templateName Display name of the applied template, or `null` when none is applied.
+ * @property templateModified True when the prompt diverged from the applied template's body.
  * @property hasLayer True when the graph already contains a `CloudEditLayer`.
  * @property opacity Current layer opacity in `0..100`.
- * @property featherPx Blend-mask feather in `0..32` upload pixels for the next local request.
- * @property supportsMask True when the selected request shape carries a local mask.
- * @property softMaskWarning True when the selected provider only supports advisory masks.
  */
 internal data class CloudPanelState(
-    val mode: CloudEditMode,
     val prompt: String,
+    val templateName: String?,
+    val templateModified: Boolean,
     val hasLayer: Boolean,
-    val opacity: Int,
-    val featherPx: Int,
-    val supportsMask: Boolean,
-    val softMaskWarning: Boolean
+    val opacity: Int
 )
 
 /** User intents raised by [CloudPanelView]. */
 internal interface CloudPanelListener {
 
-    /** The user switched the request shape. */
-    fun onCloudModeSelected(mode: CloudEditMode)
+    /** The user asked to open the prompt template picker. */
+    fun onCloudTemplatePickerClicked()
+
+    /** The user picked a template in the picker. */
+    fun onCloudTemplateSelected(templateId: String)
+
+    /** The user cleared the applied template while keeping the prompt text. */
+    fun onCloudTemplateCleared()
 
     /** The prompt text changed. */
     fun onCloudPromptChanged(text: String)
@@ -56,21 +67,17 @@ internal interface CloudPanelListener {
     /** The user released the opacity slider; this is the undoable commit. */
     fun onCloudOpacityCommitted(opacity: Int)
 
-    /** The local-mask feather changed; the next generation request carries the new radius. */
-    fun onCloudFeatherChanged(featherPx: Int)
-
     /** The user asked to remove the current cloud layer. */
     fun onCloudRemoveLayerClicked()
 }
 
 /**
- * Tier-1 panel of `AI -> 云端`.
+ * Tier-1 panel of `AI -> AI 改图`: whole-image cloud editing with an optional prompt template.
  *
- * A pure presentation binder: it never writes the `EditGraph` or talks to the network. Mode chips,
- * prompt edits, generation, the opacity slider and layer removal are forwarded through
- * [CloudPanelListener], while [renderCloudPanel] repaints from controller state. The Gemini
- * advisory sits next to the generate button so a local repaint never hides the loose-boundary
- * warning.
+ * A pure presentation binder: it never writes the `EditGraph` or talks to the network. Template
+ * picking, prompt edits, generation, the opacity slider and layer removal are forwarded through
+ * [CloudPanelListener], while [renderCloudPanel] repaints from controller state. The template
+ * picker is a full-height bottom sheet listing only name and prompt summary of each template.
  */
 internal class CloudPanelView @JvmOverloads constructor(
     context: Context,
@@ -80,107 +87,133 @@ internal class CloudPanelView @JvmOverloads constructor(
     /** Intent callbacks; assigned by the controller during integration. */
     var listener: CloudPanelListener? = null
 
-    /** Last request shape rendered by the cloud controller, for session memory. */
-    var lastRenderedMode: CloudEditMode? = null
-        private set
-
-    private val modeChips = linkedMapOf<CloudEditMode, TextView>()
+    private val templatePickerButton: TextView
+    private val templateSourceText: TextView
+    private val templateClearButton: TextView
     private val promptInput: EditText
-    private val modeRow: ViewGroup
-    private val softMaskWarning: TextView
-    private val providerHint: TextView
+    private val promptCount: TextView
     private val generateButton: TextView
     private val layerControls: LinearLayout
     private val opacitySeek: SeekBar
     private val opacityValue: TextView
-    private val featherRow: LinearLayout
-    private val featherSeek: SeekBar
-    private val featherValue: TextView
     private val removeLayerButton: TextView
+    private var pickerDialog: Dialog? = null
     private var binding = false
 
     init {
         orientation = VERTICAL
         visibility = GONE
         LayoutInflater.from(context).inflate(R.layout.editor_cloud_panel, this, true)
+        templatePickerButton = findViewById(R.id.cloudTemplatePickerButton)
+        templateSourceText = findViewById(R.id.cloudTemplateSourceText)
+        templateClearButton = findViewById(R.id.cloudTemplateClearButton)
         promptInput = findViewById(R.id.cloudPromptInput)
-        modeRow = findViewById(R.id.cloudModeRow)
-        softMaskWarning = findViewById(R.id.cloudSoftMaskWarning)
-        providerHint = findViewById(R.id.cloudProviderHint)
+        promptCount = findViewById(R.id.cloudPromptCount)
         generateButton = findViewById(R.id.cloudGenerateButton)
         layerControls = findViewById(R.id.cloudLayerControls)
         opacitySeek = findViewById(R.id.cloudOpacitySeek)
         opacityValue = findViewById(R.id.cloudOpacityValue)
-        featherRow = findViewById(R.id.cloudFeatherRow)
-        featherSeek = findViewById(R.id.cloudFeatherSeek)
-        featherValue = findViewById(R.id.cloudFeatherValue)
         removeLayerButton = findViewById(R.id.cloudRemoveLayerButton)
-        buildModeChips()
         bindActions()
+        updatePromptCount()
     }
 
     override fun bindListener(listener: CloudPanelListener) {
         this.listener = listener
     }
 
-    /**
-     * Restores the highlighted mode chip from saved state without invoking [listener].
-     *
-     * The cloud controller receives the same mode through the panel host so its next render keeps
-     * this selection. Prompt text and layer controls remain untouched (input drafts are not
-     * restored after process death).
-     */
-    fun restoreModeSelection(mode: CloudEditMode) {
-        lastRenderedMode = mode
-        modeChips.forEach { (candidate, chip) ->
-            PanelChipFactory.applySelection(context, chip, candidate == mode)
-            chip.alpha = if (candidate == mode) 1.0f else 0.75f
-        }
-    }
-
     override fun renderCloudPanel(state: CloudPanelState) {
         binding = true
-        restoreModeSelection(state.mode)
         if (promptInput.text.toString() != state.prompt) promptInput.setText(state.prompt)
-        softMaskWarning.visibility = if (state.softMaskWarning) View.VISIBLE else View.GONE
-        providerHint.visibility = if (state.hasLayer) View.GONE else View.VISIBLE
-        layerControls.visibility = if (state.hasLayer) View.VISIBLE else View.GONE
-        featherRow.visibility = if (state.supportsMask) View.VISIBLE else View.GONE
-        opacitySeek.progress = state.opacity.coerceIn(0, 100)
-        opacityValue.text = context.getString(R.string.editor_cloud_opacity_value, state.opacity)
-        featherSeek.progress = state.featherPx.coerceIn(0, MAX_FEATHER_PX)
-        featherValue.text = context.getString(R.string.editor_cloud_feather_value, state.featherPx)
+        updatePromptCount()
+        if (state.templateName != null) {
+            templatePickerButton.text = context.getString(
+                R.string.editor_cloud_template_change,
+                state.templateName
+            )
+            templateSourceText.text = context.getString(
+                if (state.templateModified) {
+                    R.string.editor_cloud_template_source_modified
+                } else {
+                    R.string.editor_cloud_template_source
+                },
+                state.templateName
+            )
+            templateClearButton.isVisible = true
+        } else {
+            templatePickerButton.setText(R.string.editor_cloud_template_choose)
+            templateSourceText.setText(R.string.editor_cloud_template_none)
+            templateClearButton.isVisible = false
+        }
+        layerControls.isVisible = state.hasLayer
+        val opacity = state.opacity.coerceIn(0, 100)
+        opacitySeek.progress = opacity
+        opacityValue.text = context.getString(R.string.editor_cloud_opacity_value, opacity)
         binding = false
     }
 
-    private fun buildModeChips() {
-        val labels = listOf(
-            CloudEditMode.WHOLE_IMAGE to R.string.editor_cloud_mode_whole,
-            CloudEditMode.PAINTED_MASK to R.string.editor_cloud_mode_painted,
-            CloudEditMode.SUBJECT_BACKGROUND to R.string.editor_cloud_mode_background
-        )
-        val density = resources.displayMetrics.density
-        labels.forEach { (mode, labelRes) ->
-            val chip = PanelChipFactory.create(
-                context = context,
-                labelRes = labelRes,
-                heightPx = (30 * density).toInt(),
-                textSizeSp = 12.0f,
-                paddingPx = (12 * density).toInt()
+    override fun showTemplatePicker(templates: List<PromptTemplate>, selectedTemplateId: String?) {
+        dismissTemplatePicker()
+        val dialog = Dialog(context)
+        val content = DialogCloudTemplatePickerBinding.inflate(LayoutInflater.from(context))
+        dialog.setContentView(content.root)
+        content.cloudTemplatePickerClose.setOnClickListener { dialog.dismiss() }
+        content.cloudTemplatePickerEmpty.isVisible = templates.isEmpty()
+        content.cloudTemplatePickerList.isVisible = templates.isNotEmpty()
+        val inflater = LayoutInflater.from(context)
+        for (template in templates) {
+            val row = ItemCloudTemplatePickerBinding.inflate(
+                inflater,
+                content.cloudTemplatePickerList,
+                true
             )
-            chip.setOnClickListener { listener?.onCloudModeSelected(mode) }
-            modeChips[mode] = chip
-            modeRow.addView(chip)
+            row.cloudTemplatePickerName.text = template.name
+            row.cloudTemplatePickerPrompt.text = template.prompt
+            val selected = template.id == selectedTemplateId
+            row.root.isSelected = selected
+            row.root.setBackgroundResource(
+                if (selected) R.drawable.bg_editor_chip_selected else R.drawable.bg_editor_card
+            )
+            row.root.setOnClickListener {
+                listener?.onCloudTemplateSelected(template.id)
+                dialog.dismiss()
+            }
         }
+        dialog.setOnDismissListener {
+            if (pickerDialog === dialog) pickerDialog = null
+        }
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT
+            )
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        pickerDialog = dialog
+    }
+
+    override fun dismissTemplatePicker() {
+        pickerDialog?.dismiss()
+        pickerDialog = null
+    }
+
+    override fun onDetachedFromWindow() {
+        dismissTemplatePicker()
+        super.onDetachedFromWindow()
     }
 
     private fun bindActions() {
+        templatePickerButton.setOnClickListener { listener?.onCloudTemplatePickerClicked() }
+        templateClearButton.setOnClickListener { listener?.onCloudTemplateCleared() }
         promptInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
 
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = Unit
 
             override fun afterTextChanged(text: Editable?) {
+                updatePromptCount()
                 if (!binding) listener?.onCloudPromptChanged(text?.toString().orEmpty())
             }
         })
@@ -199,21 +232,18 @@ internal class CloudPanelView @JvmOverloads constructor(
                 listener?.onCloudOpacityCommitted(seekBar.progress)
             }
         })
-        featherSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (!fromUser || binding) return
-                featherValue.text = context.getString(R.string.editor_cloud_feather_value, progress)
-                listener?.onCloudFeatherChanged(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
-        })
     }
 
-    private companion object {
-        /** Upper bound of the persisted blend-mask feather in upload pixels. */
-        const val MAX_FEATHER_PX = 32
+    private fun updatePromptCount() {
+        promptCount.text = context.getString(
+            R.string.editor_cloud_prompt_counter,
+            promptInput.text?.length ?: 0,
+            MAX_PROMPT_LENGTH
+        )
+    }
+
+    companion object {
+        /** Maximum prompt length shown in the counter and enforced by the input filter. */
+        const val MAX_PROMPT_LENGTH = 8000
     }
 }
