@@ -17,8 +17,12 @@ import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.CloudConsentStore
+import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
+import cn.devcxl.photosync.editor.cloud.ConfigStoreTetherCloudGate
 import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
+import cn.devcxl.photosync.editor.cloud.TetherCloudGate
 import cn.devcxl.photosync.editor.contract.EditStore
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.UserPresetRecord
@@ -55,7 +59,10 @@ internal class PresetPanelBinder(
     private val host: Host,
     private val modalRequester: EditorModalRequester? = null,
     private val isEditLocked: () -> Boolean = { false },
-    private val onControlsChanged: () -> Unit = {}
+    private val onControlsChanged: () -> Unit = {},
+    private val cloudConsent: CloudConsentStore = CloudConsentStore(context),
+    private val tetherCloudGate: TetherCloudGate =
+        ConfigStoreTetherCloudGate(CloudProviderConfigStore(context))
 ) {
 
     /** Callbacks the activity implements when a preset changes the graph. */
@@ -86,6 +93,7 @@ internal class PresetPanelBinder(
     private var cachedPresets: List<UserPresetRecord> = emptyList()
     private var pendingActionState: PresetActionState? = null
     private var templateApplyJob: Job? = null
+    private var liveToggleJob: Job? = null
     private val templateStore: PromptTemplateStore by lazy { PromptTemplateStore(context) }
 
     private val panel = PresetPanelView(
@@ -278,15 +286,54 @@ internal class PresetPanelBinder(
         if (isEditLocked()) return false
         val currentStore = store ?: return false
         val isLive = currentStore.getLiveTetherPresetId() == preset.id
-        val next = if (isLive) null else preset.id
-        currentStore.setLiveTetherPresetId(next)
-        val messageRes = if (next == null) {
-            R.string.editor_preset_live_off
-        } else {
-            R.string.editor_preset_live_on
+        if (isLive) {
+            liveToggleJob?.cancel()
+            liveToggleJob = null
+            currentStore.setLiveTetherPresetId(null)
+            feedback.show(R.string.editor_preset_live_off)
+            return true
         }
-        feedback.show(messageRes)
+        if (preset.cloudTemplateId == null) {
+            liveToggleJob?.cancel()
+            liveToggleJob = null
+            currentStore.setLiveTetherPresetId(preset.id)
+            feedback.show(R.string.editor_preset_live_on)
+            return true
+        }
+        liveToggleJob?.cancel()
+        liveToggleJob = owner.lifecycleScope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                runCatching { tetherCloudGate.isReady() }.getOrDefault(false)
+            }
+            if (!ready) {
+                feedback.show(R.string.editor_preset_live_requires_cloud)
+                return@launch
+            }
+            if (cloudConsent.isAutoTetherAccepted()) {
+                enableCloudLivePreset(currentStore, preset)
+                return@launch
+            }
+            val requester = modalRequester
+            if (requester == null) {
+                Timber.w("Live cloud preset consent skipped: no modal arbiter requester installed")
+                return@launch
+            }
+            requester.request(
+                EditorModalRequest.CloudAutoTetherConsent(
+                    onAccept = {
+                        cloudConsent.acceptAutoTether()
+                        enableCloudLivePreset(currentStore, preset)
+                    },
+                    trigger = binding.presetPanel.presetActionLive
+                )
+            )
+        }
         return true
+    }
+
+    private fun enableCloudLivePreset(currentStore: EditStore, preset: UserPresetRecord) {
+        currentStore.setLiveTetherPresetId(preset.id)
+        feedback.show(R.string.editor_preset_live_on)
     }
 
     private fun requestRename(preset: UserPresetRecord, trigger: View): Boolean {

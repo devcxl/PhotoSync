@@ -40,7 +40,7 @@ import java.io.InputStream
  * Seam under test: [AndroidEditorModalPresenter] with real AppCompat AlertDialogs in Robolectric.
  * Verifies the naming modal's single-line input, landscape IME adjustResize window policy,
  * centered window, compact visible layout, input retention across configuration changes, and
- * cancellation semantics of the four approved modals without starting GL or AI engines.
+ * cancellation semantics of the approved modals without starting GL or AI engines.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "land-mdpi")
@@ -175,6 +175,66 @@ class EditorModalPresenterTest {
         assertEquals(0, accepted)
         assertEquals(2, dismissed)
         assertFalse(second.isShowing)
+    }
+
+    @Test
+    fun shouldConfirmOrCancelCloudAutoTetherConsentExactlyOnce() {
+        var accepted = 0
+        var cancelled = 0
+        var dismissed = 0
+        presenter.show(
+            EditorModalRequest.CloudAutoTetherConsent(
+                onAccept = { accepted++ },
+                onCancel = { cancelled++ }
+            ),
+            onDismissed = { dismissed++ }
+        )
+        val first = ShadowDialog.getLatestDialog() as AlertDialog
+        assertEquals(
+            context.getString(R.string.editor_cloud_auto_tether_title),
+            (first.findViewById<android.widget.TextView>(androidx.appcompat.R.id.alertTitle))
+                ?.text?.toString()
+        )
+        val message = first.findViewById<android.widget.TextView>(android.R.id.message)
+            ?.text?.toString().orEmpty()
+        assertTrue(message.contains("EXIF"))
+        assertTrue(message.contains("2048"))
+        first.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, accepted)
+        assertEquals(0, cancelled)
+        assertEquals(1, dismissed)
+        assertFalse(first.isShowing)
+
+        presenter.show(
+            EditorModalRequest.CloudAutoTetherConsent(
+                onAccept = { accepted++ },
+                onCancel = { cancelled++ }
+            ),
+            onDismissed = { dismissed++ }
+        )
+        val second = ShadowDialog.getLatestDialog() as AlertDialog
+        second.getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, accepted)
+        assertEquals(1, cancelled)
+        assertEquals(2, dismissed)
+        assertFalse(second.isShowing)
+
+        val handle = presenter.show(
+            EditorModalRequest.CloudAutoTetherConsent(
+                onAccept = { accepted++ },
+                onCancel = { cancelled++ }
+            ),
+            onDismissed = { dismissed++ }
+        )
+        val third = ShadowDialog.getLatestDialog() as AlertDialog
+        handle.dismiss()
+        ShadowLooper.idleMainLooper()
+        assertEquals(1, accepted)
+        assertEquals(2, cancelled)
+        assertEquals(3, dismissed)
+        assertFalse(third.isShowing)
     }
 
     @Test
@@ -331,6 +391,12 @@ class EditorModalPresenterTest {
                     onDownload = { downloaded++ },
                     onImport = { imported++ },
                     onDismiss = {}
+                )
+            },
+            {
+                EditorModalRequest.CloudAutoTetherConsent(
+                    onAccept = { accepted++ },
+                    onCancel = { cancelled++ }
                 )
             }
         )

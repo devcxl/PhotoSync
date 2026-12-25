@@ -21,6 +21,10 @@
     <string name="editor_cloud_opacity_value">%1$d%%</string>
     <string name="editor_cloud_remove_layer">移除云端层</string>
 
+    <string name="editor_cloud_auto_tether_title">开启联机自动 AI 修图？</string>
+    <string name="editor_cloud_auto_tether_message">开启后，新同步进库的照片将不经逐张确认，自动发往当前配置的云端服务商执行 AI 改图，可能持续产生费用。上传前会剥离全部 EXIF / GPS 元数据并缩至长边不超过 2048 px。你可以随时取消联机预设或关闭云端增强总开关。</string>
+    <string name="editor_cloud_auto_tether_accept">我已了解，开启自动发送</string>
+
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">首次使用云端生成式编辑</string>
     <string name="editor_cloud_consent_message">照片将在剥离全部 EXIF / GPS 元数据并缩至长边不超过 2048 px 后，直接发往你自行配置的 BYOK 端点（OpenAI / Gemini / 自建 ComfyUI）。PhotoSync 不经手、不存储你的照片或 API Key；请求可能产生端点提供方的费用。</string>

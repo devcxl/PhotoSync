@@ -36,7 +36,7 @@ import cn.devcxl.photosync.editor.vision.AiModelCatalog
 
 /**
  * Seam under test: [EditorWorkspaceController] + [EditorModalArbiter] + fake presenter/host/IME on
- * the real landscape layout. Covers ticket #77: the four allowed application modals share one slot,
+ * the real landscape layout. Covers ticket #77: the approved application modals share one slot,
  * later requests are ignored (not queued/stacked), modal opening cancels gestures and compare,
  * blocks background input with a scrim without recomputing layout, Back priority and focus restore,
  * configuration retention, and the never-restore-after-process-death policy.
@@ -86,7 +86,7 @@ class EditorModalArbitrationTest {
     }
 
     @Test
-    fun shouldAllowOnlyTheFourApprovedKindsThroughOneSlot_andReopenAfterClose() {
+    fun shouldAllowOnlyTheApprovedKindsThroughOneSlot_andReopenAfterClose() {
         controller.bind()
         controller.updateWindowMetrics(800f, 360f)
 
@@ -95,7 +95,8 @@ class EditorModalArbitrationTest {
                 EditorModalKind.CLOUD_CONSENT,
                 EditorModalKind.CLOUD_GEOMETRY_CONFLICT,
                 EditorModalKind.PRESET_NAME_INPUT,
-                EditorModalKind.AI_MODEL_INSTALL
+                EditorModalKind.AI_MODEL_INSTALL,
+                EditorModalKind.CLOUD_AUTO_TETHER_CONSENT
             ),
             EditorModalKind.values().toList()
         )
@@ -112,7 +113,8 @@ class EditorModalArbitrationTest {
                 spec = AiModelCatalog.MODNET_PORTRAIT,
                 onDownload = {},
                 onImport = {}
-            )
+            ),
+            EditorModalRequest.CloudAutoTetherConsent(onAccept = {}, onCancel = {})
         )
 
         requests.forEach { request ->
@@ -128,7 +130,7 @@ class EditorModalArbitrationTest {
             assertNull(controller.activeModalKind)
             assertEquals(View.GONE, binding.editorModalScrim.visibility)
         }
-        assertEquals(4, presenter.requests.size)
+        assertEquals(5, presenter.requests.size)
     }
 
     @Test

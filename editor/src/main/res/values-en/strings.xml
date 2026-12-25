@@ -237,6 +237,7 @@
     <string name="editor_preset_ai_badge" translatable="false">AI</string>
     <string name="editor_preset_applied_template_missing">Applied preset \"%1$s\", but its AI edit template no longer exists</string>
     <string name="editor_preset_live_on">Live Tether Preset enabled for new synced photos</string>
+    <string name="editor_preset_live_requires_cloud">Enable the cloud master switch and configure a valid provider in Settings → Cloud enhancement first</string>
     <string name="editor_preset_live_off">Live Tether Preset turned off</string>
     <string name="editor_preset_applied">Applied preset \"%1$s\"</string>
     <string name="editor_preset_cleared">Restored the original look</string>

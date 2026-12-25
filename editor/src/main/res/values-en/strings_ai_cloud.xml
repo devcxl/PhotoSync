@@ -21,6 +21,10 @@
     <string name="editor_cloud_opacity_value">%1$d%%</string>
     <string name="editor_cloud_remove_layer">Remove cloud layer</string>
 
+    <string name="editor_cloud_auto_tether_title">Enable automatic AI editing while tethering?</string>
+    <string name="editor_cloud_auto_tether_message">When enabled, newly synced photos are sent to your currently configured cloud provider for AI editing automatically without per-photo confirmation, which may incur ongoing charges. Uploads strip all EXIF / GPS metadata and scale the long edge to at most 2048 px. You can cancel the live preset or turn off the cloud master switch at any time.</string>
+    <string name="editor_cloud_auto_tether_accept">I understand, enable automatic sending</string>
+
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">First cloud-generated edit</string>
     <string name="editor_cloud_consent_message">The photo is stripped of all EXIF / GPS metadata and scaled so its long edge is at most 2048 px before it is sent directly to the BYOK endpoint you configured (OpenAI / Gemini / self-hosted ComfyUI). PhotoSync never sees or stores your photo or API key; the endpoint provider may charge for the request.</string>

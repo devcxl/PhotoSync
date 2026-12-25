@@ -245,6 +245,7 @@
     <string name="editor_preset_ai_badge" translatable="false">AI</string>
     <string name="editor_preset_applied_template_missing">已套用预设「%1$s」，但 AI 改图模板已不存在</string>
     <string name="editor_preset_live_on">已设为联机预设：新同步照片自动套用</string>
+    <string name="editor_preset_live_requires_cloud">请先在 设置 → 云端增强 开启云端总开关并配置可用的服务商</string>
     <string name="editor_preset_live_off">已取消联机预设</string>
     <string name="editor_preset_applied">已套用预设「%1$s」</string>
     <string name="editor_preset_cleared">已恢复原始外观</string>

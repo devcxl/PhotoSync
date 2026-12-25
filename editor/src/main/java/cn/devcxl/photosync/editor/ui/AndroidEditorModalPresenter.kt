@@ -19,7 +19,7 @@ import cn.devcxl.photosync.editor.ui.workspace.EditorModalRequest
 /**
  * Production [EditorModalPresenter] backed by the existing editor AlertDialogs.
  *
- * Only the four approved application modals are handled here; all of them dismiss through the
+ * Only the approved application modals are handled here; all of them dismiss through the
  * arbiter's single slot, and every dialog keeps its existing wording and callback semantics.
  * Each presentation wraps its callbacks so repeated dismiss/cancel notifications from the platform
  * dialog (which arrive asynchronously via the main looper) never double-fire business callbacks.
@@ -47,6 +47,8 @@ internal class AndroidEditorModalPresenter(
             is EditorModalRequest.CloudGeometryConflict -> showGeometryConflict(request, onDismissed)
             is EditorModalRequest.PresetNameInput -> showPresetNameInput(request, onDismissed)
             is EditorModalRequest.AiModelInstall -> showAiModelInstall(request, onDismissed)
+            is EditorModalRequest.CloudAutoTetherConsent ->
+                showCloudAutoTetherConsent(request, onDismissed)
         }
     }
 
@@ -111,6 +113,37 @@ internal class AndroidEditorModalPresenter(
             context = context,
             onRemoveLayer = {
                 request.onRemoveLayer()
+                callbacks.dismissOnce()
+            },
+            onCancel = {
+                callbacks.cancelOnce { request.onCancel() }
+                callbacks.dismissOnce()
+            },
+            onDismiss = { callbacks.dismissOnce() }
+        )
+        center(dialog)
+        registerSession(sessionRef, ActiveModal(dialog, callbacks))
+        return dialogHandle(callbacks) {
+            if (callbacks.isDismissed) return@dialogHandle
+            callbacks.cancelOnce { request.onCancel() }
+            callbacks.dismissOnce()
+            if (dialog.isShowing) dialog.cancel()
+        }
+    }
+
+    private fun showCloudAutoTetherConsent(
+        request: EditorModalRequest.CloudAutoTetherConsent,
+        onDismissed: () -> Unit
+    ): EditorModalHandle {
+        val sessionRef = arrayOfNulls<ActiveModal>(1)
+        val callbacks = SessionCallbacks {
+            clearSession(sessionRef)
+            onDismissed()
+        }
+        val dialog = CloudDialogs.showAutoTetherConsent(
+            context = context,
+            onAccept = {
+                request.onAccept()
                 callbacks.dismissOnce()
             },
             onCancel = {
