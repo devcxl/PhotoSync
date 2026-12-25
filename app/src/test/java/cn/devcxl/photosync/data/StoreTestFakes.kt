@@ -58,12 +58,29 @@ internal class FakeUserPresetDao : UserPresetDao {
         publish()
     }
 
-    override suspend fun updateUserRow(id: String, name: String, graphJson: String, lutPath: String?) {
+    override suspend fun updateUserRow(
+        id: String,
+        name: String,
+        graphJson: String,
+        lutPath: String?,
+        cloudTemplateId: String?
+    ) {
         val existing = presets[id] ?: return
         if (existing.isBuiltin) return
-        presets[id] = existing.copy(name = name, graphSubsetJson = graphJson, lutFilePath = lutPath)
+        presets[id] = existing.copy(
+            name = name,
+            graphSubsetJson = graphJson,
+            lutFilePath = lutPath,
+            cloudTemplateId = cloudTemplateId
+        )
         publish()
     }
+
+    override suspend fun namesByCloudTemplateId(templateId: String): List<String> =
+        presets.values
+            .filter { !it.isBuiltin && it.cloudTemplateId == templateId }
+            .sortedBy { it.createdAt }
+            .map { it.name }
 
     override suspend fun updateBuiltinName(id: String, name: String) {
         val existing = presets[id] ?: return

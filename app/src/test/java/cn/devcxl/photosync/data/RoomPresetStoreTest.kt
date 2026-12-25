@@ -178,4 +178,108 @@ class RoomPresetStoreTest {
         assertNull(store.getLiveTetherPresetId())
         assertNull(prefs.values[RoomEditStore.PREF_LIVE_TETHER_PRESET_ID])
     }
+
+    @Test
+    fun shouldRoundTripCloudTemplateId_whenSavingAndUpdatingUserPreset() = runBlocking {
+        val store = store()
+
+        store.savePreset(
+            UserPresetRecord(
+                id = "user_ai",
+                name = "Portrait AI",
+                graphSubsetJson = "{\"schema\":2}",
+                cloudTemplateId = "tpl_portrait"
+            )
+        )
+        assertEquals("tpl_portrait", store.getPreset("user_ai")?.cloudTemplateId)
+
+        store.savePreset(
+            UserPresetRecord(
+                id = "user_ai",
+                name = "Portrait AI v2",
+                graphSubsetJson = "{\"schema\":2}",
+                cloudTemplateId = "tpl_landscape"
+            )
+        )
+        assertEquals("tpl_landscape", store.getPreset("user_ai")?.cloudTemplateId)
+
+        store.savePreset(
+            UserPresetRecord(
+                id = "user_ai",
+                name = "Portrait AI v3",
+                graphSubsetJson = "{\"schema\":2}",
+                cloudTemplateId = null
+            )
+        )
+        assertNull(store.getPreset("user_ai")?.cloudTemplateId)
+        assertEquals("Portrait AI v3", store.getPreset("user_ai")?.name)
+    }
+
+    @Test
+    fun shouldKeepBuiltinPresetsFreeOfCloudTemplates_whenSeeding() = runBlocking {
+        val store = store()
+
+        store.seedBuiltinPresets()
+
+        val builtins = store.listPresets().filter { it.isBuiltin }
+        assertEquals(5, builtins.size)
+        assertTrue(builtins.all { it.cloudTemplateId == null })
+    }
+
+    @Test
+    fun shouldListOnlyUserPresetNames_whenQueryingTemplateReferences() = runBlocking {
+        val store = store()
+        store.seedBuiltinPresets()
+        store.savePreset(
+            UserPresetRecord(
+                id = "user_a",
+                name = "Warm portrait",
+                graphSubsetJson = "{\"schema\":2}",
+                cloudTemplateId = "tpl_warm",
+                createdAt = 100L
+            )
+        )
+        store.savePreset(
+            UserPresetRecord(
+                id = "user_b",
+                name = "Cool portrait",
+                graphSubsetJson = "{\"schema\":2}",
+                cloudTemplateId = "tpl_warm",
+                createdAt = 200L
+            )
+        )
+        store.savePreset(
+            UserPresetRecord(
+                id = "user_c",
+                name = "Landscape look",
+                graphSubsetJson = "{\"schema\":2}",
+                cloudTemplateId = "tpl_sky"
+            )
+        )
+
+        assertEquals(
+            listOf("Warm portrait", "Cool portrait"),
+            store.presetsReferencingCloudTemplate("tpl_warm")
+        )
+        assertEquals(emptyList<String>(), store.presetsReferencingCloudTemplate("tpl_missing"))
+    }
+
+    @Test
+    fun shouldNotSaveCloudTemplateOnBuiltinRows_whenPresetRecordClaimsBuiltin() = runBlocking {
+        val store = store()
+        store.seedBuiltinPresets()
+
+        store.savePreset(
+            UserPresetRecord(
+                id = "builtin_ai_user",
+                name = "AI builtin",
+                graphSubsetJson = "{\"schema\":2}",
+                isBuiltin = true,
+                cloudTemplateId = "tpl_a"
+            )
+        )
+
+        assertNull(store.getPreset("builtin_ai_user")?.cloudTemplateId)
+        assertEquals(emptyList<String>(), store.presetsReferencingCloudTemplate("tpl_a"))
+    }
 }

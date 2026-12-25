@@ -242,6 +242,8 @@
     <string name="editor_hint_confirm">确定</string>
     <string name="editor_hint_cancel">取消</string>
     <string name="editor_preset_live_badge" translatable="false">⚡</string>
+    <string name="editor_preset_ai_badge" translatable="false">AI</string>
+    <string name="editor_preset_applied_template_missing">已套用预设「%1$s」，但 AI 改图模板已不存在</string>
     <string name="editor_preset_live_on">已设为联机预设：新同步照片自动套用</string>
     <string name="editor_preset_live_off">已取消联机预设</string>
     <string name="editor_preset_applied">已套用预设「%1$s」</string>

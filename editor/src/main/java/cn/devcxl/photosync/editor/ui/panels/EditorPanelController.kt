@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -130,6 +131,14 @@ internal class EditorPanelController(
          */
         fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) = Unit
 
+        /** Id of the prompt template currently selected in the AI 改图 panel, or `null`. */
+        fun selectedCloudTemplateId(): String? = null
+
+        /** Selects [template] in the AI 改图 panel and fills its current prompt body. */
+        fun applyCloudTemplate(template: PromptTemplate) = Unit
+
+        /** Clears the AI 改图 template marker when a preset reset restores the original. */
+        fun clearCloudTemplate() = Unit
     }
 
     /** Hook invoked after drawer content changes so the workspace can re-apply the edit lock. */
@@ -271,6 +280,13 @@ internal class EditorPanelController(
                 if (cleared) refresh()
                 return cleared
             }
+
+            override fun selectedCloudTemplateId(): String? = host.selectedCloudTemplateId()
+
+            override fun applyCloudTemplate(template: PromptTemplate) =
+                host.applyCloudTemplate(template)
+
+            override fun clearCloudTemplate() = host.clearCloudTemplate()
         },
         modalRequester = modalRequester,
         isEditLocked = { editLock.isLocked },

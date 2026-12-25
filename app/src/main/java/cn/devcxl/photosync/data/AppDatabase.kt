@@ -30,7 +30,7 @@ import cn.devcxl.photosync.data.entity.UserPresetEntity
         PhotoEditEntity::class,
         UserPresetEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -113,6 +113,28 @@ abstract class AppDatabase : RoomDatabase() {
         internal val MIGRATION_9_11 = retireGphoto2Migration(9)
         internal val MIGRATION_10_11 = retireGphoto2Migration(10)
 
+        /** Adds the nullable cloud prompt-template reference to user presets (idempotent). */
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "user_presets", "cloud_template_id")) {
+                    db.execSQL(
+                        "ALTER TABLE `user_presets` ADD COLUMN `cloud_template_id` TEXT"
+                    )
+                }
+            }
+        }
+
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                if (nameIndex < 0) return false
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(nameIndex) == column) return true
+                }
+            }
+            return false
+        }
+
         internal val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_2_3,
             MIGRATION_3_4,
@@ -123,6 +145,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_8_11,
             MIGRATION_9_11,
             MIGRATION_10_11,
+            MIGRATION_11_12,
         )
 
         @JvmStatic

@@ -55,6 +55,8 @@ import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 import cn.devcxl.photosync.ptp.manager.ACTION_USB_PERMISSION
 import cn.devcxl.photosync.ptp.manager.UsbCameraGateway
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
+import cn.devcxl.photosync.settings.PromptTemplateReferenceLookup
+import cn.devcxl.photosync.settings.PromptTemplateReferences
 import cn.devcxl.photosync.receiver.UsbPermissionReceiver
 import cn.devcxl.photosync.receiver.UsbReceiver
 import cn.devcxl.photosync.utils.ExtensionUtils
@@ -231,6 +233,9 @@ class App : Application() {
             livePresetEnabled = { appSettings.livePresetEnabled }
         )
         EditorHostRegistry.editStore = editStore
+        PromptTemplateReferences.lookup = PromptTemplateReferenceLookup { templateId ->
+            editStore.presetsReferencingCloudTemplate(templateId)
+        }
         EditorHostRegistry.gallerySink = MediaStoreGallerySink(contentResolver)
         EditorHostRegistry.tetheredPhotoEvents = syncedPhotoEvents
         // Inject the singleton before any editor tool is constructed. Touching the lazy value only
