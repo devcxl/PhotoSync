@@ -57,6 +57,7 @@ import cn.devcxl.photosync.data.PhotoDao
 import cn.devcxl.photosync.data.entity.PhotoEntity
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.ActivityMainBinding
+import cn.devcxl.photosync.editor.cloud.TetherCloudFailureState
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.EditorLaunchArgs
 import cn.devcxl.photosync.editor.contract.PhotoEditRecord
@@ -725,6 +726,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                TetherCloudFailureState.failedPhotoIds.collect {
+                    renderPhotoChrome()
+                }
+            }
+        }
     }
 
     private fun renderNewPhotoBanner() {
@@ -881,8 +889,10 @@ class MainActivity : AppCompatActivity() {
 
         val exported = isPhotoExported(item.uriString)
         val edited = isPhotoMarkedEdited(item, editedPhotoMap)
+        val aiFailed = TetherCloudFailureState.isFailed(item.id)
         binding.photoEditedBadge.visibility = if (edited) View.VISIBLE else View.GONE
         binding.photoExportedBadge.visibility = if (exported) View.VISIBLE else View.GONE
+        binding.photoAiFailedBadge.visibility = if (aiFailed) View.VISIBLE else View.GONE
         if (binding.exportButtonSpinner.visibility != View.VISIBLE) {
             if (exported) {
                 binding.exportButton.setBackgroundResource(R.drawable.bg_glass_icon_btn_exported)

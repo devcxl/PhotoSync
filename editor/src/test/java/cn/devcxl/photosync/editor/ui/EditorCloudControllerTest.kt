@@ -28,6 +28,7 @@ import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudConsentStore
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
+import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudEditProvider
@@ -533,6 +534,32 @@ class EditorCloudControllerTest {
     }
 
     @Test
+    fun shouldNotifyHost_whenAManualCloudEditIsApplied() {
+        consent.accept()
+        var applied = 0
+        val controller = controller(onCloudEditApplied = { applied++ })
+        controller.onCloudPromptChanged("make it warm")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(1, applied)
+    }
+
+    @Test
+    fun shouldNotNotifyHost_whenAManualCloudEditFails() {
+        consent.accept()
+        executor = FakeExecutor(CloudEditOutcome.Failed(CloudEditError.Server(500)))
+        var applied = 0
+        val controller = controller(onCloudEditApplied = { applied++ })
+        controller.onCloudPromptChanged("make it warm")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(0, applied)
+        assertNull(undoController.currentGraph.cloudLayer)
+    }
+
+    @Test
     fun shouldAllowSavingTheTemplateIdAndCurrentPrompt_whenTemplateIsApplied() {
         val template = PromptTemplate("tpl_a", "Portrait", "Make it warm")
         val controller = controller()
@@ -578,7 +605,9 @@ class EditorCloudControllerTest {
         return controller
     }
 
-    private fun controller(): EditorCloudController = EditorCloudController(
+    private fun controller(
+        onCloudEditApplied: () -> Unit = {}
+    ): EditorCloudController = EditorCloudController(
         scope = scope,
         host = host,
         panel = panel,
@@ -588,7 +617,8 @@ class EditorCloudControllerTest {
         consent = consent,
         templateSource = CloudTemplateSource { templates },
         templateDispatcher = Dispatchers.Unconfined,
-        frameDispatcher = Dispatchers.Unconfined
+        frameDispatcher = Dispatchers.Unconfined,
+        onCloudEditApplied = onCloudEditApplied
     )
 
     private fun layer(geometry: GeometryOps): CloudEditLayerRef = CloudEditLayerRef(

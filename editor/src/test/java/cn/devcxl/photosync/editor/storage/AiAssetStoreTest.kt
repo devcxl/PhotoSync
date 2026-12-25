@@ -185,6 +185,18 @@ class AiAssetStoreTest {
     }
 
     @Test
+    fun shouldDeleteOnlyTheSpecifiedAssetAndRejectEscapingPaths() {
+        val first = checkNotNull(store().write(7L, AiAssetKind.CLOUD_LAYER, byteArrayOf(1, 2, 3)))
+        val second = checkNotNull(store().write(7L, AiAssetKind.CLOUD_LAYER, byteArrayOf(4, 5, 6)))
+
+        assertTrue(store().delete(first.relativePath))
+        assertNull(store().read(first))
+        assertArrayEquals(byteArrayOf(4, 5, 6), store().read(second))
+        assertFalse(store().delete("../escape.png"))
+        assertTrue(store().delete(first.relativePath))
+    }
+
+    @Test
     fun shouldCollectEveryReferencedPath_whenListingAGraphsAssetReferences() {
         val graph = EditGraph(
             subject = SubjectOps(maskRef = "edits/7/subject_mask_a.png"),

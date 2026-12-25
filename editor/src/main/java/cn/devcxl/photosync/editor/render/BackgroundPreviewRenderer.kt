@@ -5,6 +5,7 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.SystemClock
 
 import kotlinx.coroutines.CancellationException
@@ -142,6 +143,57 @@ object BackgroundPreviewRenderer {
         } catch (cancelled: CancellationException) {
             produced.get()?.delete()
             throw cancelled
+        }
+    }
+
+    /**
+     * Renders the Post-Pass A upload frame the automatic tethered cloud edit sends.
+     *
+     * Shares the session portrait/liquify warp resolution of [renderToDir] so the uploaded frame
+     * matches the local preview composition, while Pass B/C/D local preset parameters stay on device
+     * and grade the returned cloud layer afterwards instead of being baked in twice.
+     *
+     * @return A new bitmap owned by the caller, or `null` when the source cannot be decoded or the
+     *   render fails.
+     */
+    suspend fun renderCloudUploadFrame(
+        context: Context,
+        filesDir: File,
+        sourcePath: String,
+        isRaw: Boolean,
+        graph: EditGraph
+    ): Bitmap? {
+        if (sourcePath.isBlank()) return null
+        val lease = try {
+            RecentEditorSourceCache.shared.acquire(
+                sourcePath = sourcePath,
+                isRaw = isRaw,
+                preferLinear = true
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: RuntimeException) {
+            Timber.w(error, "Cloud upload frame source decode failed")
+            null
+        } ?: run {
+            Timber.w("Cloud upload frame source could not be decoded")
+            return null
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val portrait = resolvePortrait(context, filesDir, sourcePath, isRaw, graph, lease.source)
+                PostPassAFrameRenderer.render(lease.source, graph, portrait.warpField, inpaint = null)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (oom: OutOfMemoryError) {
+            Timber.e(oom, "Cloud upload frame render ran out of memory")
+            null
+        } catch (error: RuntimeException) {
+            Timber.e(error, "Cloud upload frame render failed")
+            null
+        } finally {
+            lease.close()
         }
     }
 

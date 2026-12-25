@@ -59,7 +59,9 @@ internal class EditorCloudController(
     /** Dispatcher that reads the prompt template catalogue; overridable in unit tests. */
     private val templateDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** Dispatcher that renders the Post-Pass A upload frame; overridable in unit tests. */
-    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Called after a manual cloud edit commits, so the gallery can clear its failure marker. */
+    private val onCloudEditApplied: () -> Unit = {}
 ) : CloudPanelListener {
 
     init {
@@ -301,6 +303,7 @@ internal class EditorCloudController(
                     return
                 }
                 commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
+                onCloudEditApplied()
                 host.showFeedback(R.string.editor_cloud_applied)
             }
             is CloudEditOutcome.Failed -> {

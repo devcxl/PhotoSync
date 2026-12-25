@@ -14,6 +14,7 @@ import cn.devcxl.photosync.editor.cloud.ConfigStoreCloudProviderSource
 import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
 import cn.devcxl.photosync.editor.cloud.PromptTemplateStoreSource
+import cn.devcxl.photosync.editor.cloud.TetherCloudFailureState
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -225,7 +226,8 @@ internal object EditorCloudBindings {
             providers = providers,
             executor = CloudEditService(context, photoId, providers),
             consent = consent,
-            templateSource = PromptTemplateStoreSource(PromptTemplateStore(context))
+            templateSource = PromptTemplateStoreSource(PromptTemplateStore(context)),
+            onCloudEditApplied = { TetherCloudFailureState.clear(photoId) }
         )
     }
 }

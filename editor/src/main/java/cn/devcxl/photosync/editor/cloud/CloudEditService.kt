@@ -28,7 +28,9 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
  *   (background editable, foreground preserved).
  *
  * ## Guarantees
- * - no request is built before the one-time consent flag is accepted;
+ * - no request is built before the consent flag for the entry path is accepted (the one-time
+ *   manual disclosure for the editor, or the dedicated auto-tether acknowledgement for
+ *   [forAutoTether]);
  * - every upload is re-encoded from pixels by [CloudUploadSanitizer], so EXIF, GPS and thumbnails
  *   cannot leave the device;
  * - the provider response is decoded defensively and committed through [AiAssetStore], which
@@ -46,7 +48,8 @@ class CloudEditService internal constructor(
     private val uploads: CloudUploadSanitizer,
     private val assets: AiAssetStore,
     private val maskDirectory: File,
-    private val codec: CloudLayerCodec = CloudLayerCodec()
+    private val codec: CloudLayerCodec = CloudLayerCodec(),
+    private val requireManualConsent: Boolean = true
 ) : CloudEditExecutor {
 
     /** Creates a service backed by the app cache and `filesDir/edits`. */
@@ -68,7 +71,12 @@ class CloudEditService internal constructor(
         onStage: (CloudJobStage) -> Unit
     ): CloudEditOutcome = withContext(Dispatchers.IO) {
         if (!providers.isCloudEnabled()) return@withContext CloudEditOutcome.ProviderUnavailable
-        if (!consent.isAccepted()) return@withContext CloudEditOutcome.ConsentRequired
+        val consentAccepted = if (requireManualConsent) {
+            consent.isAccepted()
+        } else {
+            consent.isAutoTetherAccepted()
+        }
+        if (!consentAccepted) return@withContext CloudEditOutcome.ConsentRequired
         validate(command)?.let { return@withContext CloudEditOutcome.InvalidInput(it) }
         val provider = providers.createProvider().getOrElse { error ->
             Timber.i("Cloud edit unavailable: %s", error.javaClass.simpleName)
@@ -274,11 +282,32 @@ class CloudEditService internal constructor(
         val featherPx: Float
     )
 
-    private companion object {
+    companion object {
+        /**
+         * Creates a service for the automatic tethered path.
+         *
+         * Automatic tether sending is gated by the dedicated auto-tether acknowledgement in
+         * [CloudConsentStore] when a photo is queued and again before each request, so the manual-send
+         * consent flag must not block it. Every upload still goes through [CloudUploadSanitizer].
+         */
+        fun forAutoTether(
+            context: Context,
+            photoId: Long,
+            providers: CloudProviderSource
+        ): CloudEditService = CloudEditService(
+            photoId = photoId,
+            providers = providers,
+            consent = CloudConsentStore(context),
+            uploads = CloudUploadSanitizer(context),
+            assets = AiAssetStore(context.filesDir),
+            maskDirectory = File(context.cacheDir, MASK_DIR_NAME),
+            requireManualConsent = false
+        )
+
         /** One upload mask staging folder under `cacheDir`. */
-        const val MASK_DIR_NAME = "cloud_masks"
+        private const val MASK_DIR_NAME = "cloud_masks"
 
         /** A freshly generated layer is fully applied; the user may lower it with the slider. */
-        const val DEFAULT_OPACITY = 100
+        private const val DEFAULT_OPACITY = 100
     }
 }

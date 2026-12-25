@@ -193,6 +193,23 @@ public class AiAssetStore(private val filesDir: File) {
     }
 
     /**
+     * Deletes one payload by its `edits/...` relative path.
+     *
+     * Used when a freshly published payload is discarded before any edit row references it. Paths
+     * outside `edits/` are rejected without touching the filesystem.
+     *
+     * @return True when the file no longer exists, false when the path is rejected or deletion failed.
+     */
+    fun delete(relativePath: String): Boolean {
+        val file = resolve(relativePath) ?: return false
+        if (!file.exists()) return true
+        if (!file.isFile) return false
+        val deleted = file.delete()
+        if (!deleted) Timber.w("AI asset could not be deleted")
+        return deleted
+    }
+
+    /**
      * Removes the whole `edits/<photoId>/` directory, including every liquify mesh and AI payload.
      *
      * @return True when the directory no longer exists after the call.
