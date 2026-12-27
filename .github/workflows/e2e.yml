@@ -124,8 +124,9 @@ jobs:
                     disable-animations: true
                     # android-emulator-runner executes each script line in its own `sh -c`,
                     # so the whole command must stay on one line (no `\` continuation or multiline if).
+                    # Pre-confirm immersive mode so the system cling cannot steal window focus from Espresso.
                     script: |
-                        set +e; if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.suite }}" = "emulator-smoke" ]; then CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest"; else CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"; fi; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class="$CLASSES"; status=$?; adb logcat -d > emulator-logcat.txt || true; exit $status
+                        set +e; adb shell settings put secure immersive_mode_confirmations confirmed; if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.suite }}" = "emulator-smoke" ]; then CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest"; else CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"; fi; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class="$CLASSES"; status=$?; adb logcat -d > emulator-logcat.txt || true; exit $status
 
             -   name: Upload emulator artifacts
                 if: always()
@@ -229,8 +230,9 @@ jobs:
                     disable-animations: true
                     # android-emulator-runner executes each script line in its own `sh -c`,
                     # so the whole command must stay on one line (no `\` continuation).
+                    # Pre-confirm immersive mode so the system cling cannot steal window focus from Espresso.
                     script: |
-                        set +e; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class=cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest; status=$?; adb logcat -d > emulator-api24-logcat.txt || true; exit $status
+                        set +e; adb shell settings put secure immersive_mode_confirmations confirmed; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class=cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest; status=$?; adb logcat -d > emulator-api24-logcat.txt || true; exit $status
 
             -   name: Upload API 24 artifacts
                 if: always()
@@ -344,8 +346,9 @@ jobs:
                     disable-animations: true
                     # android-emulator-runner executes each script line in its own `sh -c`,
                     # so the whole command must stay on one line (no `\` continuation).
+                    # Pre-confirm immersive mode so the system cling cannot steal window focus from Espresso.
                     script: |
-                        set +e; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"; status=$?; adb logcat -d > emulator-${{ matrix.api }}-${{ matrix.profile }}-logcat.txt || true; exit $status
+                        set +e; adb shell settings put secure immersive_mode_confirmations confirmed; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"; status=$?; adb logcat -d > emulator-${{ matrix.api }}-${{ matrix.profile }}-logcat.txt || true; exit $status
 
             -   name: Upload emulator artifacts
                 if: always()
