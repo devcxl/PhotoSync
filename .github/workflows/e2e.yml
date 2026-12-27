@@ -122,18 +122,10 @@ jobs:
                     force-avd-creation: false
                     emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
                     disable-animations: true
+                    # android-emulator-runner executes each script line in its own `sh -c`,
+                    # so the whole command must stay on one line (no `\` continuation or multiline if).
                     script: |
-                        set +e
-                        if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.suite }}" = "emulator-smoke" ]; then
-                          CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest"
-                        else
-                          CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"
-                        fi
-                        ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain \
-                          -Pandroid.testInstrumentationRunnerArguments.class="$CLASSES"
-                        status=$?
-                        adb logcat -d > emulator-logcat.txt || true
-                        exit $status
+                        set +e; if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.suite }}" = "emulator-smoke" ]; then CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest"; else CLASSES="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"; fi; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class="$CLASSES"; status=$?; adb logcat -d > emulator-logcat.txt || true; exit $status
 
             -   name: Upload emulator artifacts
                 if: always()
@@ -235,13 +227,10 @@ jobs:
                     force-avd-creation: false
                     emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
                     disable-animations: true
+                    # android-emulator-runner executes each script line in its own `sh -c`,
+                    # so the whole command must stay on one line (no `\` continuation).
                     script: |
-                        set +e
-                        ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain \
-                          -Pandroid.testInstrumentationRunnerArguments.class=cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest
-                        status=$?
-                        adb logcat -d > emulator-api24-logcat.txt || true
-                        exit $status
+                        set +e; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class=cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest; status=$?; adb logcat -d > emulator-api24-logcat.txt || true; exit $status
 
             -   name: Upload API 24 artifacts
                 if: always()
@@ -353,13 +342,10 @@ jobs:
                     force-avd-creation: false
                     emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
                     disable-animations: true
+                    # android-emulator-runner executes each script line in its own `sh -c`,
+                    # so the whole command must stay on one line (no `\` continuation).
                     script: |
-                        set +e
-                        ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain \
-                          -Pandroid.testInstrumentationRunnerArguments.class="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"
-                        status=$?
-                        adb logcat -d > emulator-${{ matrix.api }}-${{ matrix.profile }}-logcat.txt || true
-                        exit $status
+                        set +e; ./gradlew --no-daemon :app:connectedDebugAndroidTest --console=plain -Pandroid.testInstrumentationRunnerArguments.class="cn.devcxl.photosync.e2e.PhotoSyncUiJourneyTest,cn.devcxl.photosync.data.AppDatabaseMigration3To4Test,cn.devcxl.photosync.ExampleInstrumentedTest"; status=$?; adb logcat -d > emulator-${{ matrix.api }}-${{ matrix.profile }}-logcat.txt || true; exit $status
 
             -   name: Upload emulator artifacts
                 if: always()
