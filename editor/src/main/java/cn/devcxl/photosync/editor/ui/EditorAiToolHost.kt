@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditorUndoController
@@ -199,10 +199,6 @@ internal class EditorAiToolHost(
         if (!released) skyController.restore(graph)
     }
 
-    /** Restores the cloud panel's request shape after process recreation. */
-    fun restoreCloudMode(mode: CloudEditMode) {
-        if (!released) cloud.restoreMode(mode)
-    }
 
     /** Routes a sky chip tap. */
     fun requestSkySelected(sky: SkyOps) {
@@ -259,6 +255,19 @@ internal class EditorAiToolHost(
      */
     fun ensureSkyMaskForPreset(graph: EditGraph) {
         if (!released) skyController.ensureMaskForPreset(graph)
+    }
+
+    /** Id of the prompt template currently selected in the AI 改图 panel, or `null`. */
+    fun selectedCloudTemplateId(): String? = if (released) null else cloud.selectedTemplateId()
+
+    /** Selects [template] in the AI 改图 panel and fills its current prompt body. */
+    fun applyCloudTemplate(template: PromptTemplate) {
+        if (!released) cloud.applyTemplate(template)
+    }
+
+    /** Clears the AI 改图 template marker while keeping any prompt draft. */
+    fun clearCloudTemplate() {
+        if (!released) cloud.clearTemplateSelection()
     }
 
     /** True when the P4 cloud switch is on; read off the main thread during [refreshCloudAvailability]. */

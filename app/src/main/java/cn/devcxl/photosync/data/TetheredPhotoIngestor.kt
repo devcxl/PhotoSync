@@ -97,7 +97,8 @@ sealed interface TetheredIngestResult {
  *
  * Order matters and is the whole point of this class:
  * 1. Read the active preset id (synchronous, `SharedPreferences`-backed).
- * 2. Decode its graph; a missing or identity preset means "plain import".
+ * 2. Decode its graph; a missing preset, or an identity preset without a cloud template, means
+ *    "plain import".
  * 3. When the preset carries a non-identity `SubjectOps`, optionally run the on-device MODNet
  *    preparation once. A low-memory device or a missing model degrades silently to the traditional
  *    grade — the USB queue never blocks and never drops the photo. The `tether_live_preset_apply_ai`
@@ -105,6 +106,8 @@ sealed interface TetheredIngestResult {
  * 4. Render the preview JPEG into an isolated per-ingest staging directory *before* the row exists.
  * 5. Commit the row, the edit and the staged subject mask together in one transaction.
  * 6. Clean up the staging directory and announce the photo id.
+ * 7. After the ingest mutex is released, enqueue the preset's cloud template (when present) for the
+ *    serial background cloud worker. A cloud-template-only preset commits ungraded and still queues.
  */
 class TetheredPhotoIngestor(
     private val editStore: EditStore,
@@ -118,7 +121,8 @@ class TetheredPhotoIngestor(
     private val renderPreviewWithAi:
         (suspend (String, Boolean, EditGraph, SubjectMask?, SkyMask?, File) -> File?)? = null,
     private val onIngested: (TetheredIngestResult) -> Unit = {},
-    private val livePresetApplyAi: () -> Boolean = { true }
+    private val livePresetApplyAi: () -> Boolean = { true },
+    private val cloudScheduler: TetheredCloudScheduler? = null
 ) {
 
     /**
@@ -129,6 +133,13 @@ class TetheredPhotoIngestor(
      * preview from stacking their peak memory next to a running one on a 4 GiB phone.
      */
     private val ingestMutex = Mutex()
+
+    /**
+     * Preserves the commit-order FIFO of cloud scheduling without holding [ingestMutex] while the
+     * scheduler checks eligibility and enqueues. Only the local, non-network enqueue runs inside;
+     * the cloud worker itself lives on its own scope.
+     */
+    private val cloudScheduleOrderMutex = Mutex()
 
     /**
      * Handles one completed download.
@@ -146,14 +157,20 @@ class TetheredPhotoIngestor(
         isJpeg: Boolean,
     ): TetheredIngestResult {
         if (!isRaw && !isJpeg) return TetheredIngestResult.Ignored
-        return ingestMutex.withLock { ingest(file, objectHandle, isRaw) }
+        return cloudScheduleOrderMutex.withLock {
+            val outcome = ingestMutex.withLock { ingest(file, objectHandle, isRaw) }
+            // Scheduling runs after ingestMutex is released: the local preview is already committed
+            // and the cloud worker is only enqueued, never awaited for a network round-trip.
+            outcome.pendingCloud?.let(::scheduleCloud)
+            outcome.result
+        }
     }
 
     private suspend fun ingest(
         file: File,
         objectHandle: Int?,
         isRaw: Boolean,
-    ): TetheredIngestResult {
+    ): IngestOutcome {
         val preset = resolveActivePreset()
         val prepared = preparePreset(file, isRaw, preset)
         val jobDir = File(stagingDir, "$STAGING_DIR_NAME/${UUID.randomUUID()}")
@@ -166,7 +183,7 @@ class TetheredPhotoIngestor(
                 objectHandle = objectHandle
             )
             val photoId = commitStaged(photo, staged, file, isRaw, prepared, jobDir)
-            finishIngest(photoId, staged, preset)
+            finishIngest(photoId, staged, preset, file, isRaw)
         } finally {
             jobDir.deleteRecursively()
         }
@@ -175,15 +192,17 @@ class TetheredPhotoIngestor(
     private fun finishIngest(
         photoId: Long?,
         staged: StagedPreview?,
-        preset: ActivePreset?
-    ): TetheredIngestResult {
+        preset: ActivePreset?,
+        file: File,
+        isRaw: Boolean
+    ): IngestOutcome {
         if (photoId == null) {
             staged?.preview?.delete()
-            return TetheredIngestResult.Ignored
+            return IngestOutcome(TetheredIngestResult.Ignored, pendingCloud = null)
         }
         if (photoId <= 0L) {
             staged?.preview?.delete()
-            return TetheredIngestResult.Duplicate
+            return IngestOutcome(TetheredIngestResult.Duplicate, pendingCloud = null)
         }
         val hasEdit = staged?.graphJson != null
         val result = TetheredIngestResult.Ingested(
@@ -192,7 +211,31 @@ class TetheredPhotoIngestor(
             hasEdit = hasEdit
         )
         onIngested(result)
-        return result
+        val templateId = preset?.cloudTemplateId
+        val pendingCloud = if (templateId != null) {
+            PendingCloudEdit(
+                photoId = photoId,
+                templateId = templateId,
+                sourcePath = file.absolutePath,
+                isRaw = isRaw
+            )
+        } else {
+            null
+        }
+        return IngestOutcome(result, pendingCloud)
+    }
+
+    private fun scheduleCloud(task: PendingCloudEdit) {
+        try {
+            cloudScheduler?.schedule(
+                photoId = task.photoId,
+                templateId = task.templateId,
+                sourcePath = task.sourcePath,
+                isRaw = task.isRaw
+            )
+        } catch (error: RuntimeException) {
+            Timber.e(error, "Tethered cloud auto edit could not be scheduled")
+        }
     }
 
     /**
@@ -255,7 +298,23 @@ class TetheredPhotoIngestor(
         null
     }
 
-    private data class ActivePreset(val presetId: String, val graphJson: String)
+    private data class ActivePreset(
+        val presetId: String,
+        val graphJson: String,
+        val cloudTemplateId: String? = null
+    )
+
+    private data class PendingCloudEdit(
+        val photoId: Long,
+        val templateId: String,
+        val sourcePath: String,
+        val isRaw: Boolean
+    )
+
+    private data class IngestOutcome(
+        val result: TetheredIngestResult,
+        val pendingCloud: PendingCloudEdit?
+    )
 
     /** The preset graph plus the optional staged AI masks of the new photo. */
     private data class PreparedPreset(
@@ -289,11 +348,16 @@ class TetheredPhotoIngestor(
             null
         }
         val graph = preset?.graphSubsetJson?.let { EditGraphJsonCodec.decode(it) }
-        if (preset == null || graph == null || graph.isIdentity()) {
+        val cloudTemplateId = preset?.cloudTemplateId?.takeIf { it.isNotBlank() }
+        if (preset == null || graph == null || (graph.isIdentity() && cloudTemplateId == null)) {
             Timber.w("LiveTetherPreset %s is unusable; importing ungraded", presetId)
             return null
         }
-        return ActivePreset(presetId = presetId, graphJson = EditGraphJsonCodec.encode(graph))
+        return ActivePreset(
+            presetId = presetId,
+            graphJson = EditGraphJsonCodec.encode(graph),
+            cloudTemplateId = cloudTemplateId
+        )
     }
 
     /**
@@ -311,6 +375,9 @@ class TetheredPhotoIngestor(
     ): PreparedPreset? {
         if (preset == null) return null
         val decoded = EditGraphJsonCodec.decode(preset.graphJson) ?: return null
+        // A cloud-template-only preset has identity local parameters: no local preview is staged,
+        // but its cloud template is still scheduled after the row commits.
+        if (decoded.isIdentity()) return null
         // A preset must never hand its own masks to the new photo, even if a stale row still
         // references one: both masks describe the source frame's pixels.
         val cleared = decoded.copy(

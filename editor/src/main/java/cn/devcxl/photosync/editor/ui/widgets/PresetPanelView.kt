@@ -254,8 +254,14 @@ internal class PresetPanelView(
     }
 
     private fun label(preset: UserPresetRecord, livePresetId: String?): CharSequence {
-        val badge = context.getString(R.string.editor_preset_live_badge)
-        return if (preset.id == livePresetId) "$badge ${preset.name}" else preset.name
+        val badges = mutableListOf<String>()
+        if (preset.id == livePresetId) badges += context.getString(R.string.editor_preset_live_badge)
+        if (preset.cloudTemplateId != null) badges += context.getString(R.string.editor_preset_ai_badge)
+        return if (badges.isEmpty()) {
+            preset.name
+        } else {
+            "${badges.joinToString(" ")} ${preset.name}"
+        }
     }
 
     private fun addChip(key: String, label: CharSequence, preset: UserPresetRecord?) {

@@ -1,27 +1,105 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tier-1 controls of the AI > 云端 tool. Inflated into CloudPanelView. -->
+<!-- Tier-1 controls of the AI > AI 改图 tool. Inflated into CloudPanelView. -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     tools:parentTag="android.widget.LinearLayout">
 
-    <cn.devcxl.photosync.editor.ui.widgets.SidebarFlowLayout
-        android:id="@+id/cloudModeRow"
+    <TextView
+        android:id="@+id/cloudPanelTitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        app:flowHorizontalSpacing="6dp"
-        app:flowVerticalSpacing="6dp" />
+        android:text="@string/editor_cloud_panel_title"
+        android:textColor="@color/editor_text_primary"
+        android:textSize="12.5sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/cloudTemplatePickerButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_editor_action_secondary"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:minHeight="36dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:text="@string/editor_cloud_template_choose"
+        android:textColor="@color/editor_text_primary"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/cloudTemplateSourceRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/cloudTemplateSourceText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/editor_cloud_template_none"
+            android:textColor="@color/editor_text_muted"
+            android:textSize="10.5sp" />
+
+        <TextView
+            android:id="@+id/cloudTemplateClearButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_editor_chip_idle"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingStart="6dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="4dp"
+            android:text="@string/editor_cloud_template_clear"
+            android:textColor="@color/editor_accent_blue"
+            android:textSize="11sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/editor_cloud_prompt_label"
+            android:textColor="@color/editor_text_secondary"
+            android:textSize="11sp"/>
+
+        <TextView
+            android:id="@+id/cloudPromptCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:textColor="@color/editor_text_muted"
+            android:textSize="10.5sp"
+            tools:text="0/8000" />
+    </LinearLayout>
 
     <EditText
         android:id="@+id/cloudPromptInput"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="4dp"
         android:background="@drawable/bg_editor_input"
         android:gravity="top|start"
         android:hint="@string/editor_cloud_prompt_hint"
         android:importantForAutofill="no"
         android:inputType="textMultiLine|textCapSentences"
+        android:maxLength="8000"
         android:maxLines="4"
         android:minLines="2"
         android:padding="10dp"
@@ -46,71 +124,6 @@
         android:textColor="@color/editor_text_primary"
         android:textSize="12sp"
         android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/cloudSoftMaskWarning"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="@string/editor_cloud_soft_mask_warning"
-        android:textColor="@color/editor_zero_pin"
-        android:textSize="10.5sp"
-        android:visibility="gone"
-        tools:visibility="visible" />
-
-    <TextView
-        android:id="@+id/cloudProviderHint"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:text="@string/editor_cloud_provider_hint"
-        android:textColor="@color/editor_text_muted"
-        android:textSize="10.5sp" />
-
-    <LinearLayout
-        android:id="@+id/cloudFeatherRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:orientation="vertical"
-        android:visibility="gone"
-        tools:visibility="visible">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/editor_cloud_feather_label"
-                android:textColor="@color/editor_text_secondary"
-                android:textSize="11.5sp" />
-
-            <TextView
-                android:id="@+id/cloudFeatherValue"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:textColor="@color/editor_accent_blue"
-                android:textSize="11.5sp"
-                tools:text="16 px" />
-        </LinearLayout>
-
-        <SeekBar
-            android:id="@+id/cloudFeatherSeek"
-            android:layout_width="match_parent"
-            android:layout_height="32dp"
-            android:max="32"
-            android:progress="16"
-            android:progressBackgroundTint="@color/editor_text_muted"
-            android:progressTint="@color/editor_accent_blue"
-            android:thumbTint="@color/editor_text_primary" />
-    </LinearLayout>
 
     <LinearLayout
         android:id="@+id/cloudLayerControls"

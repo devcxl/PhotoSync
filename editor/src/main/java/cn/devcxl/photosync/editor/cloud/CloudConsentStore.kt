@@ -29,9 +29,26 @@ class CloudConsentStore internal constructor(private val preferences: SharedPref
         preferences.edit().putBoolean(KEY_CONSENT_ACCEPTED, true).apply()
     }
 
-    /** Forgets the acknowledgement so the next request shows the disclosure again. */
+    /** Forgets the manual-send acknowledgement so the next manual request shows the disclosure. */
     fun reset() {
         preferences.edit().remove(KEY_CONSENT_ACCEPTED).apply()
+    }
+
+    /**
+     * True only after the user explicitly accepted automatic sending for tether-enabled presets
+     * that carry a prompt template. Independent from [isAccepted].
+     */
+    fun isAutoTetherAccepted(): Boolean =
+        preferences.getBoolean(KEY_AUTO_TETHER_CONSENT_ACCEPTED, false)
+
+    /** Records the explicit automatic-tether-send acknowledgement. */
+    fun acceptAutoTether() {
+        preferences.edit().putBoolean(KEY_AUTO_TETHER_CONSENT_ACCEPTED, true).apply()
+    }
+
+    /** Forgets only the automatic-tether-send acknowledgement. */
+    fun resetAutoTether() {
+        preferences.edit().remove(KEY_AUTO_TETHER_CONSENT_ACCEPTED).apply()
     }
 
     companion object {
@@ -40,5 +57,8 @@ class CloudConsentStore internal constructor(private val preferences: SharedPref
 
         /** Preference key required by the P4 privacy contract. */
         const val KEY_CONSENT_ACCEPTED = "cloud_consent_accepted"
+
+        /** Preference key for automatic tether-preset cloud sending consent. */
+        const val KEY_AUTO_TETHER_CONSENT_ACCEPTED = "cloud_auto_tether_consent_accepted"
     }
 }

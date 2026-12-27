@@ -41,6 +41,8 @@ import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowPopupMenu
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
+import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
 import cn.devcxl.photosync.editor.contract.EditStore
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.PhotoEditRecord
@@ -132,6 +134,8 @@ class EditorNonModalControlsTest {
             application,
             androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
         )
+        context.getSharedPreferences(PromptTemplateStore.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
         binding = ActivityEditorBinding.inflate(LayoutInflater.from(context))
         testWindow = EditorTestWindow()
         testWindow.attach(binding.root)
@@ -180,6 +184,8 @@ class EditorNonModalControlsTest {
     @After
     fun tearDown() {
         EditorHostRegistry.editStore = originalStore
+        context.getSharedPreferences(PromptTemplateStore.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
         ShadowDialog.reset()
         ShadowPopupMenu.setLatestPopupMenu(null)
         testWindow.close()
@@ -1220,6 +1226,155 @@ class EditorNonModalControlsTest {
             }
     }
 
+    @Test
+    fun shouldShowAiBadgeAndKeepLongPressActionsForTemplatePreset() {
+        val templated = userPreset.copy(
+            id = "user_ai",
+            name = "AI Look",
+            cloudTemplateId = "tpl_a"
+        )
+        store.presetsFlow.value = listOf(builtinPreset, userPreset, templated)
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.PRESET)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+
+        val aiChip = requireNotNull(findChipByTag(binding.presetPanel.presetChipContainer, "user_ai"))
+        assertEquals("AI AI Look", aiChip.text.toString())
+        val plainChip = requireNotNull(findChipByTag(binding.presetPanel.presetChipContainer, userPreset.id))
+        assertEquals("My Look", plainChip.text.toString())
+
+        assertTrue(aiChip.performLongClick())
+        layout(800f, 360f)
+        assertEquals(View.VISIBLE, binding.presetPanel.presetActionRow.visibility)
+        assertEquals(View.VISIBLE, binding.presetPanel.presetActionRename.visibility)
+        assertEquals(View.VISIBLE, binding.presetPanel.presetActionDelete.visibility)
+        assertEquals(View.VISIBLE, binding.presetPanel.presetActionLive.visibility)
+    }
+
+    @Test
+    fun shouldSavePresetWithSelectedCloudTemplate_whenLocalGraphIsIdentity() {
+        PromptTemplateStore(context).saveTemplate(
+            PromptTemplate("tpl_a", "Portrait", "Make it warm")
+        )
+        undo.resetTo(EditGraph())
+        panelHost.selectedCloudTemplateIdValue = "tpl_a"
+        preparePresetPanel()
+
+        assertTrue(binding.presetPanel.presetSaveCurrentChip.performClick())
+        val request = presenter.latestRequest as EditorModalRequest.PresetNameInput
+        presenter.confirmLatest("AI Only")
+        ShadowLooper.idleMainLooper()
+
+        awaitCondition { store.presetsFlow.value.any { it.name == "AI Only" } }
+        val saved = store.presetsFlow.value.first { it.name == "AI Only" }
+        assertEquals("tpl_a", saved.cloudTemplateId)
+        val decoded = checkNotNull(EditGraphJsonCodec.decode(saved.graphSubsetJson))
+        assertTrue("identity local parameters must still be saved with a template", decoded.isIdentity())
+        assertTrue(feedback.messages.any { it.toString() == context.getString(R.string.editor_preset_saved, "AI Only") })
+    }
+
+    @Test
+    fun shouldRejectIdentityPresetSave_whenNoTemplateIsSelected() {
+        undo.resetTo(EditGraph())
+        panelHost.selectedCloudTemplateIdValue = null
+        preparePresetPanel()
+        val messagesBefore = feedback.messages.size
+
+        assertTrue(binding.presetPanel.presetSaveCurrentChip.performClick())
+        ShadowLooper.idleMainLooper()
+
+        assertNull(presenter.latestRequest)
+        assertEquals(messagesBefore, feedback.messages.size)
+        assertEquals(R.string.editor_preset_save_failed, feedback.lastRes)
+    }
+
+    @Test
+    fun shouldApplyLocalPresetAndSelectCurrentTemplate_whenTemplatePresetIsTapped() {
+        PromptTemplateStore(context).saveTemplate(
+            PromptTemplate("tpl_a", "Portrait", "Make it warm")
+        )
+        val templated = UserPresetRecord(
+            id = "user_ai",
+            name = "AI Look",
+            graphSubsetJson = EditGraphJsonCodec.encode(EditGraph(tone = ToneOps(exposure = 0.5f))),
+            cloudTemplateId = "tpl_a"
+        )
+        store.presetsFlow.value = listOf(templated)
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.PRESET)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+
+        val chip = requireNotNull(findChipByTag(binding.presetPanel.presetChipContainer, "user_ai"))
+        assertTrue(chip.performClick())
+        ShadowLooper.idleMainLooper()
+
+        awaitCondition { panelHost.appliedCloudTemplates.isNotEmpty() }
+        val template = panelHost.appliedCloudTemplates.single()
+        assertEquals("tpl_a", template.id)
+        assertEquals("Portrait", template.name)
+        assertEquals("Make it warm", template.prompt)
+        assertEquals(0.5f, undo.currentGraph.tone.exposure, 0.0001f)
+        assertTrue(
+            feedback.messages.any {
+                it.toString() == context.getString(R.string.editor_preset_applied, "AI Look")
+            }
+        )
+    }
+
+    @Test
+    fun shouldApplyLocalPresetAndHint_whenReferencedTemplateIsMissing() {
+        val templated = UserPresetRecord(
+            id = "user_ai",
+            name = "AI Look",
+            graphSubsetJson = EditGraphJsonCodec.encode(EditGraph(tone = ToneOps(exposure = 0.5f))),
+            cloudTemplateId = "tpl_missing"
+        )
+        store.presetsFlow.value = listOf(templated)
+        controller.setDrawerExpanded(true)
+        controller.selectCategory(EditorGroup.PRESET)
+        layout(800f, 360f)
+        ShadowLooper.idleMainLooper()
+
+        val chip = requireNotNull(findChipByTag(binding.presetPanel.presetChipContainer, "user_ai"))
+        assertTrue(chip.performClick())
+        ShadowLooper.idleMainLooper()
+
+        awaitCondition {
+            feedback.messages.any {
+                it.toString() == context.getString(
+                    R.string.editor_preset_applied_template_missing,
+                    "AI Look"
+                )
+            }
+        }
+        assertEquals(0.5f, undo.currentGraph.tone.exposure, 0.0001f)
+        assertTrue(panelHost.appliedCloudTemplates.isEmpty())
+    }
+
+    @Test
+    fun shouldClearCloudTemplateSelection_whenNoPresetIsTapped() {
+        PromptTemplateStore(context).saveTemplate(
+            PromptTemplate("tpl_a", "Portrait", "Make it warm")
+        )
+        panelHost.selectedCloudTemplateIdValue = "tpl_a"
+        preparePresetPanel()
+        undo.resetTo(EditGraph(tone = ToneOps(exposure = 0.5f)))
+        panel.refresh()
+
+        val noneChip = requireNotNull(
+            findChipByTag(binding.presetPanel.presetChipContainer, "__none__")
+        )
+        assertTrue(noneChip.performClick())
+        ShadowLooper.idleMainLooper()
+
+        assertEquals(1, panelHost.clearedCloudTemplates)
+        assertNull(panelHost.selectedCloudTemplateIdValue)
+        assertTrue(undo.currentGraph.isIdentity())
+        assertEquals(R.string.editor_preset_cleared, feedback.lastRes)
+    }
+
     private fun preparePresetPanel() {
         store.presetsFlow.value = listOf(builtinPreset, userPreset)
         controller.setDrawerExpanded(true)
@@ -1257,6 +1412,17 @@ class EditorNonModalControlsTest {
         layout(800f, 360f)
         ShadowLooper.idleMainLooper()
         layout(800f, 360f)
+    }
+
+    private fun awaitCondition(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            ShadowLooper.idleMainLooper()
+            if (condition()) return
+            Thread.sleep(5)
+        }
+        ShadowLooper.idleMainLooper()
+        assertTrue("Timed out waiting for preset action", condition())
     }
 
     private fun layout(widthDp: Float, heightDp: Float) {
@@ -1523,6 +1689,9 @@ class EditorNonModalControlsTest {
         val skySelections = mutableListOf<SkyOps>()
         val skyDeleteRequests = mutableListOf<String>()
         val graphCommits = mutableListOf<EditParameterKey>()
+        var selectedCloudTemplateIdValue: String? = null
+        val appliedCloudTemplates = mutableListOf<PromptTemplate>()
+        var clearedCloudTemplates = 0
         var onToolChanged: (EditorTool) -> Unit = {}
         var onModifiedStates: (Map<EditorGroup, Boolean>) -> Unit = {}
 
@@ -1583,5 +1752,17 @@ class EditorNonModalControlsTest {
 
         override fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) =
             onModifiedStates(states)
+
+        override fun selectedCloudTemplateId(): String? = selectedCloudTemplateIdValue
+
+        override fun applyCloudTemplate(template: PromptTemplate) {
+            appliedCloudTemplates += template
+            selectedCloudTemplateIdValue = template.id
+        }
+
+        override fun clearCloudTemplate() {
+            clearedCloudTemplates++
+            selectedCloudTemplateIdValue = null
+        }
     }
 }

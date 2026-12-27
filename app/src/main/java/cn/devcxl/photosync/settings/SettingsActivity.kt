@@ -15,12 +15,11 @@ import cn.devcxl.photosync.databinding.ItemSettingsCategoryBinding
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.settings.RawDenoiseExportMode
-import cn.devcxl.photosync.editor.vision.OnnxRuntimeInfo
 
 /**
- * Level-one settings hub: six entry rows, one per user-intent group.
+ * Level-one settings hub: seven entry rows, one per user-intent group.
  *
- * The hub is a pure index. It renders the six [SettingsHubEntry] rows, computes each one-line summary
+ * The hub is a pure index. It renders the seven [SettingsHubEntry] rows, computes each one-line summary
  * from preferences, package metadata and constants only, and opens either a [SettingsCategoryActivity]
  * page or — for "cloud enhancement" — the existing [CloudSettingsActivity]. It holds **no** settings
  * writes and registers **no** SAF import launcher, so there is exactly one page that can change a
@@ -100,10 +99,11 @@ class SettingsActivity : AppCompatActivity() {
 
         SettingsHubEntry.STORAGE -> getString(R.string.settings_hub_storage_summary)
 
+        SettingsHubEntry.DIAGNOSTICS -> getString(R.string.settings_hub_diagnostics_summary)
+
         SettingsHubEntry.ABOUT -> getString(
             R.string.settings_hub_about_summary,
-            versionName(),
-            OnnxRuntimeInfo.VERSION
+            versionName()
         )
     }
 

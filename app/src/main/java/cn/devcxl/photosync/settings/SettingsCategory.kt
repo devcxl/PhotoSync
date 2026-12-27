@@ -8,7 +8,7 @@ import cn.devcxl.photosync.R
 /**
  * Destination of one level-two settings page.
  *
- * The unified settings hub is a list of six rows, but only five of them render a grouped page:
+ * The unified settings hub is a list of seven rows; six of them render a grouped page:
  * "cloud enhancement" keeps its own [CloudSettingsActivity] because the keys, the enable mirror and
  * the connection test must share one source of truth (ADR 0014). `CLOUD` is therefore **not** a
  * member here; a hub row targets it with a `null` [SettingsHubEntry.category] and starts the cloud
@@ -30,7 +30,10 @@ internal enum class SettingsCategory(@param:StringRes val titleRes: Int) {
     /** Live usage of the five managed folders plus their cleanup actions. */
     STORAGE(R.string.settings_group_storage),
 
-    /** Read-only device, model and effective-settings diagnostics. */
+    /** Read-only device, model and effective-settings diagnostics plus USB/PTP logs. */
+    DIAGNOSTICS(R.string.settings_group_diagnostics),
+
+    /** App identity, version, in-app open-source licenses and the project homepage. */
     ABOUT(R.string.settings_group_about);
 
     companion object {
@@ -48,7 +51,7 @@ internal enum class SettingsCategory(@param:StringRes val titleRes: Int) {
 }
 
 /**
- * The six rows of the level-one settings hub.
+ * The seven rows of the level-one settings hub.
  *
  * Presentation model only: a row knows its icon, its label and whether it opens a [SettingsCategory]
  * page or the standalone cloud activity. The summary text is computed from preferences at paint
@@ -65,6 +68,7 @@ internal enum class SettingsHubEntry(
     AI(R.drawable.ic_ai_models_24, SettingsCategory.AI),
     CLOUD(R.drawable.ic_export_24, null),
     STORAGE(R.drawable.ic_settings_24, SettingsCategory.STORAGE),
+    DIAGNOSTICS(R.drawable.ic_diagnostics_24, SettingsCategory.DIAGNOSTICS),
     ABOUT(R.drawable.ic_info_24, SettingsCategory.ABOUT);
 
     /** Row label; the cloud shortcut reuses the cloud group label so both pages read the same. */

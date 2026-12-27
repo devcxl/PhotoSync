@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/darkroom_bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical"
+    tools:context=".settings.PromptTemplateEditorActivity">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="16dp">
+
+        <ImageButton
+            android:id="@+id/promptTemplateEditorBackButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cloud_prompt_templates_back"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_arrow_back_24"
+            app:tint="@color/darkroom_text_primary"/>
+
+        <TextView
+            android:id="@+id/promptTemplateEditorTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:text="@string/cloud_prompt_template_editor_title_new"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="20sp"
+            android:textStyle="bold"/>
+
+        <Button
+            android:id="@+id/promptTemplateEditorSaveButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_glass_pill"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:text="@string/cloud_prompt_template_save"
+            android:textAllCaps="false"
+            android:textColor="@color/darkroom_text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold"/>
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="24dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_glass_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/cloud_prompt_template_field_name"
+                        android:textColor="@color/darkroom_text_secondary"
+                        android:textSize="12sp"/>
+
+                    <TextView
+                        android:id="@+id/promptTemplateNameCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/darkroom_text_muted"
+                        android:textSize="11sp"
+                        tools:text="0/60"/>
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/promptTemplateNameInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_glass_card"
+                    android:hint="@string/cloud_prompt_template_name_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:minHeight="44dp"
+                    android:padding="10dp"
+                    android:textColor="@color/darkroom_text_primary"
+                    android:textColorHint="@color/darkroom_text_muted"
+                    android:textSize="13sp"/>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/cloud_prompt_template_field_prompt"
+                        android:textColor="@color/darkroom_text_secondary"
+                        android:textSize="12sp"/>
+
+                    <TextView
+                        android:id="@+id/promptTemplatePromptCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/darkroom_text_muted"
+                        android:textSize="11sp"
+                        tools:text="0/8000"/>
+                </LinearLayout>
+
+                <EditText
+                    android:id="@+id/promptTemplatePromptInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_glass_card"
+                    android:gravity="top|start"
+                    android:hint="@string/cloud_prompt_template_prompt_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textMultiLine|textCapSentences"
+                    android:minLines="5"
+                    android:padding="10dp"
+                    android:textColor="@color/darkroom_text_primary"
+                    android:textColorHint="@color/darkroom_text_muted"
+                    android:textSize="13sp"/>
+
+                <TextView
+                    android:id="@+id/promptTemplateEditorError"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textColor="@color/badge_raw_text"
+                    android:textSize="12sp"
+                    android:visibility="gone"/>
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/promptTemplateEditorDeleteButton"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="20dp"
+                android:background="@drawable/bg_glass_pill"
+                android:text="@string/cloud_prompt_templates_delete"
+                android:textAllCaps="false"
+                android:textColor="@color/badge_raw_text"
+                android:textSize="13sp"
+                android:visibility="gone"/>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

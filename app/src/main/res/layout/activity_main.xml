@@ -201,6 +201,23 @@
                     android:textStyle="bold"
                     android:visibility="gone"
                     tools:visibility="visible"/>
+
+                <TextView
+                    android:id="@+id/photoAiFailedBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_error_pill"
+                    android:paddingStart="7dp"
+                    android:paddingTop="1dp"
+                    android:paddingEnd="7dp"
+                    android:paddingBottom="1dp"
+                    android:text="@string/ai_edit_failed_badge"
+                    android:textColor="@color/danger_text"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone"
+                    tools:visibility="visible"/>
             </LinearLayout>
         </LinearLayout>
 

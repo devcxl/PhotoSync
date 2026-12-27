@@ -126,4 +126,32 @@
     <string name="cloud_delete_title">Delete profile</string>
     <string name="cloud_delete_message">Delete “%1$s”? Its encrypted secret is deleted as well.</string>
     <string name="cloud_delete_confirm">Delete</string>
+
+    <!-- Prompt templates -->
+    <string name="cloud_prompt_templates_entry_title">Prompt template library</string>
+    <string name="cloud_prompt_templates_entry_summary">%1$d templates · name + prompt text</string>
+    <string name="cloud_prompt_templates_title">Prompt template library</string>
+    <string name="cloud_prompt_templates_back">Back</string>
+    <string name="cloud_prompt_templates_empty_title">No prompt templates yet</string>
+    <string name="cloud_prompt_templates_empty_hint">Create an AI editing prompt to pick it from the editor\'s AI edit panel.</string>
+    <string name="cloud_prompt_templates_new">New template</string>
+    <string name="cloud_prompt_templates_delete">Delete</string>
+    <string name="cloud_prompt_templates_referenced">Used by a preset</string>
+    <string name="cloud_prompt_templates_delete_failed">Could not delete the template; try again later</string>
+    <string name="cloud_prompt_template_delete_blocked_title">Cannot delete template</string>
+    <string name="cloud_prompt_template_delete_blocked_message">Template \"%1$s\" is referenced by %2$d preset(s) (%3$s). Unbind or replace the template in those presets before deleting it.</string>
+    <string name="cloud_prompt_template_editor_title_new">New template</string>
+    <string name="cloud_prompt_template_editor_title_edit">Edit template</string>
+    <string name="cloud_prompt_template_save">Save</string>
+    <string name="cloud_prompt_template_field_name">Name</string>
+    <string name="cloud_prompt_template_field_prompt">Prompt</string>
+    <string name="cloud_prompt_template_name_hint">e.g. Japanese film portrait</string>
+    <string name="cloud_prompt_template_prompt_hint">Describe how AI should edit this photo</string>
+    <string name="cloud_prompt_template_counter">%1$d/%2$d</string>
+    <string name="cloud_prompt_template_error_name_required">Enter a template name</string>
+    <string name="cloud_prompt_template_error_name_too_long">Template name must be at most 60 characters</string>
+    <string name="cloud_prompt_template_error_prompt_required">Enter the prompt text</string>
+    <string name="cloud_prompt_template_error_prompt_too_long">Prompt text must be at most 8000 characters</string>
+    <string name="cloud_prompt_template_save_failed">Could not save the template; check available storage</string>
+    <string name="cloud_prompt_template_load_failed">Template missing or unreadable</string>
 </resources>

@@ -9,6 +9,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbManager
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +32,11 @@ import cn.devcxl.photosync.data.TetheredPhotoIngestor
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.gallery.clearPhotoEditCacheDir
 import cn.devcxl.photosync.editor.R as EditorR
+import cn.devcxl.photosync.editor.cloud.CloudConsentStore
+import cn.devcxl.photosync.editor.cloud.CloudEditService
+import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
+import cn.devcxl.photosync.editor.cloud.ConfigStoreCloudProviderSource
+import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.domain.ActivePhotoEditRegistry
 import cn.devcxl.photosync.editor.storage.AiAssetStore
@@ -55,8 +61,11 @@ import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 import cn.devcxl.photosync.ptp.manager.ACTION_USB_PERMISSION
 import cn.devcxl.photosync.ptp.manager.UsbCameraGateway
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
+import cn.devcxl.photosync.settings.PromptTemplateReferenceLookup
+import cn.devcxl.photosync.settings.PromptTemplateReferences
 import cn.devcxl.photosync.receiver.UsbPermissionReceiver
 import cn.devcxl.photosync.receiver.UsbReceiver
+import cn.devcxl.photosync.tethered.TetheredCloudAutoEditor
 import cn.devcxl.photosync.utils.ExtensionUtils
 import cn.devcxl.photosync.wrapper.RawWrapper
 
@@ -101,6 +110,9 @@ class App : Application() {
     /** The `LiveTetherPreset` ingest path, or `null` when the database is unavailable. */
     @Volatile
     private var tetheredIngestor: TetheredPhotoIngestor? = null
+
+    /** Completes once the cold-start staging cleanup and orphan asset sweep have finished. */
+    private val startupAssetCleanup = CompletableDeferred<Unit>()
 
     private val transferStatusController = TransferStatusController(
         scheduler = MainLooperTransferStatusScheduler(),
@@ -231,17 +243,25 @@ class App : Application() {
             livePresetEnabled = { appSettings.livePresetEnabled }
         )
         EditorHostRegistry.editStore = editStore
+        PromptTemplateReferences.lookup = PromptTemplateReferenceLookup { templateId ->
+            editStore.presetsReferencingCloudTemplate(templateId)
+        }
         EditorHostRegistry.gallerySink = MediaStoreGallerySink(contentResolver)
         EditorHostRegistry.tetheredPhotoEvents = syncedPhotoEvents
         // Inject the singleton before any editor tool is constructed. Touching the lazy value only
         // builds the lightweight wrapper; the manager loads no model until its first withSession.
         OrtSessionHost.sessionManager = ortSessionManager
         applicationScope.launch {
-            File(cacheDir, TetheredPhotoIngestor.STAGING_DIR_NAME).deleteRecursively()
-            seedPresets(editStore)
-            collectOrphanAiAssets(db)
+            try {
+                File(cacheDir, TetheredPhotoIngestor.STAGING_DIR_NAME).deleteRecursively()
+                seedPresets(editStore)
+                collectOrphanAiAssets(db)
+            } finally {
+                startupAssetCleanup.complete(Unit)
+            }
         }
-        tetheredIngestor = createIngestor(editStore)
+        val cloudAutoEditor = createTetheredCloudAutoEditor(editStore, db)
+        tetheredIngestor = createIngestor(editStore, cloudAutoEditor)
 
         try {
             val ver = RawWrapper.version()
@@ -339,7 +359,52 @@ class App : Application() {
         }
     }
 
-    private fun createIngestor(editStore: RoomEditStore): TetheredPhotoIngestor =
+    private fun createTetheredCloudAutoEditor(
+        editStore: RoomEditStore,
+        db: AppDatabase
+    ): TetheredCloudAutoEditor {
+        val providers = ConfigStoreCloudProviderSource(CloudProviderConfigStore(this))
+        val consent = CloudConsentStore(this)
+        val templateStore = PromptTemplateStore(this)
+        val assets = AiAssetStore(filesDir)
+        return TetheredCloudAutoEditor(
+            scope = applicationScope,
+            editStore = editStore,
+            photoExists = { photoId -> db.photoDao().getById(photoId) != null },
+            providers = providers,
+            consent = consent,
+            loadTemplates = { templateStore.loadTemplates() },
+            executorFactory = { photoId -> CloudEditService.forAutoTether(this, photoId, providers) },
+            renderFrame = { sourcePath, isRaw, graph ->
+                BackgroundPreviewRenderer.renderCloudUploadFrame(
+                    context = this,
+                    filesDir = filesDir,
+                    sourcePath = sourcePath,
+                    isRaw = isRaw,
+                    graph = graph
+                )
+            },
+            renderPreview = { photoId, sourcePath, isRaw, graph ->
+                BackgroundPreviewRenderer.render(
+                    context = this,
+                    filesDir = filesDir,
+                    cacheDir = cacheDir,
+                    photoId = photoId,
+                    sourcePath = sourcePath,
+                    isRaw = isRaw,
+                    graph = graph
+                )
+            },
+            deletePhotoAssets = { photoId -> assets.deletePhotoAssets(photoId) },
+            deleteAsset = { relativePath -> assets.delete(relativePath) },
+            awaitStartupCleanup = { startupAssetCleanup.await() }
+        )
+    }
+
+    private fun createIngestor(
+        editStore: RoomEditStore,
+        cloudAutoEditor: TetheredCloudAutoEditor
+    ): TetheredPhotoIngestor =
         TetheredPhotoIngestor(
             editStore = editStore,
             committer = RoomTetheredPhotoCommitter(
@@ -359,7 +424,8 @@ class App : Application() {
             renderPreviewWithAi = { sourcePath, isRaw, graph, subjectMask, skyMask, outDir ->
                 renderTetheredPreview(sourcePath, isRaw, graph, outDir, subjectMask, skyMask)
             },
-            livePresetApplyAi = { appSettings.livePresetApplyAi }
+            livePresetApplyAi = { appSettings.livePresetApplyAi },
+            cloudScheduler = cloudAutoEditor
         )
 
     private suspend fun renderTetheredPreview(

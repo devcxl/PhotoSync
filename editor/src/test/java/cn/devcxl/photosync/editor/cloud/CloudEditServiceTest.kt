@@ -204,6 +204,29 @@ class CloudEditServiceTest {
     }
 
     @Test
+    fun shouldBypassManualConsent_whenServiceIsBuiltForAutoTether() = runBlocking {
+        consent.acceptAutoTether()
+        val provider = RecordingProvider(result = successPng(32, 24))
+
+        val outcome = service(provider, requireManualConsent = false).execute(wholeCommand()) {}
+
+        assertNotNull(appliedLayer(outcome))
+        assertEquals(1, provider.editCalls)
+        assertTrue("manual consent must remain untouched", !consent.isAccepted())
+    }
+
+    @Test
+    fun shouldRequireAutoTetherConsent_whenServiceIsBuiltForAutoTetherWithoutIt() = runBlocking {
+        consent.accept()
+        val provider = RecordingProvider(result = successPng(32, 24))
+
+        val outcome = service(provider, requireManualConsent = false).execute(wholeCommand()) {}
+
+        assertTrue(outcome is CloudEditOutcome.ConsentRequired)
+        assertEquals(0, provider.editCalls)
+    }
+
+    @Test
     fun shouldRequireConsent_whenConsentWasNotAccepted() = runBlocking {
         val provider = RecordingProvider()
 
@@ -275,15 +298,19 @@ class CloudEditServiceTest {
         assertNull("A cancelled request must not leave a photo directory", photoDirectory())
     }
 
-    private fun service(provider: CloudEditProvider, enabled: Boolean = true): CloudEditService =
-        CloudEditService(
-            photoId = PHOTO_ID,
-            providers = FakeProviderSource(enabled, provider),
-            consent = consent,
-            uploads = sanitizer,
-            assets = assets,
-            maskDirectory = maskDir
-        )
+    private fun service(
+        provider: CloudEditProvider,
+        enabled: Boolean = true,
+        requireManualConsent: Boolean = true
+    ): CloudEditService = CloudEditService(
+        photoId = PHOTO_ID,
+        providers = FakeProviderSource(enabled, provider),
+        consent = consent,
+        uploads = sanitizer,
+        assets = assets,
+        maskDirectory = maskDir,
+        requireManualConsent = requireManualConsent
+    )
 
     private fun appliedLayer(outcome: CloudEditOutcome): CloudEditOutcome.Applied =
         outcome as? CloudEditOutcome.Applied

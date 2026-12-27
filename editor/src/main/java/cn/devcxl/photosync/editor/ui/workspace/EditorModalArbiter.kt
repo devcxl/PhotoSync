@@ -9,7 +9,7 @@ import cn.devcxl.photosync.editor.vision.AiModelInstallUiState
 import cn.devcxl.photosync.editor.vision.AiModelSpec
 
 /**
- * The only four application modals allowed by the editor modal policy.
+ * The only application modals allowed by the editor modal policy.
  *
  * System UI (SAF document picker, permission prompts and the IME) is deliberately not part of this
  * enum: it never occupies the application modal slot.
@@ -18,7 +18,8 @@ enum class EditorModalKind {
     CLOUD_CONSENT,
     CLOUD_GEOMETRY_CONFLICT,
     PRESET_NAME_INPUT,
-    AI_MODEL_INSTALL
+    AI_MODEL_INSTALL,
+    CLOUD_AUTO_TETHER_CONSENT
 }
 
 /**
@@ -60,6 +61,18 @@ sealed interface EditorModalRequest {
         override val trigger: View? = null
     ) : EditorModalRequest {
         override val kind: EditorModalKind get() = EditorModalKind.PRESET_NAME_INPUT
+    }
+
+    /**
+     * Automatic-sending disclosure shown when a preset carrying a cloud prompt template is first
+     * enabled as the live tether preset. Cancel keeps the previous live preset untouched.
+     */
+    data class CloudAutoTetherConsent(
+        val onAccept: () -> Unit,
+        val onCancel: () -> Unit = {},
+        override val trigger: View? = null
+    ) : EditorModalRequest {
+        override val kind: EditorModalKind get() = EditorModalKind.CLOUD_AUTO_TETHER_CONSENT
     }
 
     /** First-install confirmation shared by the subject, erase and RAW-denoise model artifacts. */
@@ -141,7 +154,7 @@ fun interface EditorModalRestorationPolicy {
 }
 
 /**
- * Single-slot arbiter for the four approved application modals.
+ * Single-slot arbiter for the approved application modals.
  *
  * While a modal is active every later request is ignored without invoking the presenter or queuing
  * work, regardless of its source or whether it is a duplicate/concurrent click. Closing, cancelling
@@ -266,6 +279,7 @@ class EditorModalArbiter(
         when (request) {
             is EditorModalRequest.CloudGeometryConflict -> request.onCancel()
             is EditorModalRequest.PresetNameInput -> request.onCancel()
+            is EditorModalRequest.CloudAutoTetherConsent -> request.onCancel()
             else -> Unit
         }
     }

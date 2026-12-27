@@ -27,21 +27,21 @@ import cn.devcxl.photosync.App
 import cn.devcxl.photosync.R
 import cn.devcxl.photosync.data.StorageUsageReporter
 import cn.devcxl.photosync.data.settings.AppSettings
-import cn.devcxl.photosync.databinding.SettingsGroupAboutBinding
+import cn.devcxl.photosync.databinding.SettingsGroupDiagnosticsBinding
 import cn.devcxl.photosync.ptp.diagnostics.AndroidDiagnosticSnapshotCollector
 import cn.devcxl.photosync.ptp.diagnostics.DiagnosticReportBundler
 import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
 import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
 
 /**
- * Owns the USB/PTP connection diagnostics section inside `SettingsCategory.ABOUT`.
+ * Owns the USB/PTP connection diagnostics section inside `SettingsCategory.DIAGNOSTICS`.
  *
  * Keeps diagnostic bundle save/share/clear I/O and UI actions separated from static facts rendering
  * so [SettingsDiagnosticsSection] stays focused and single-responsibility.
  */
 internal class SettingsPtpDiagnosticsController(
     private val activity: AppCompatActivity,
-    private val binding: SettingsGroupAboutBinding,
+    private val binding: SettingsGroupDiagnosticsBinding,
     private val appSettings: AppSettings,
     private val onSaveArchiveRequested: (suggestedFileName: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -55,14 +55,14 @@ internal class SettingsPtpDiagnosticsController(
     private var clearDialog: AlertDialog? = null
 
     init {
-        binding.settingsAboutPtpDiagSaveButton.setOnClickListener {
+        binding.settingsDiagnosticsPtpDiagSaveButton.setOnClickListener {
             val fileName = DiagnosticReportBundler.defaultArchiveFileName(snapshotCollector.readVersionName())
             onSaveArchiveRequested(fileName)
         }
-        binding.settingsAboutPtpDiagShareButton.setOnClickListener {
+        binding.settingsDiagnosticsPtpDiagShareButton.setOnClickListener {
             shareArchive()
         }
-        binding.settingsAboutPtpDiagClearButton.setOnClickListener {
+        binding.settingsDiagnosticsPtpDiagClearButton.setOnClickListener {
             confirmClearLogs()
         }
     }
@@ -82,9 +82,9 @@ internal class SettingsPtpDiagnosticsController(
         exportJob = scope.launch {
             val saved = withContext(ioDispatcher) { writeBundleToUri(uri) }
             val messageRes = if (saved) {
-                R.string.settings_about_ptp_diag_saved
+                R.string.settings_diagnostics_ptp_diag_saved
             } else {
-                R.string.settings_about_ptp_diag_export_failed
+                R.string.settings_diagnostics_ptp_diag_export_failed
             }
             Toast.makeText(activity, messageRes, Toast.LENGTH_SHORT).show()
         }
@@ -102,24 +102,24 @@ internal class SettingsPtpDiagnosticsController(
 
     private fun renderStatus(bytes: Long) {
         val hasLogs = bytes > 0L
-        binding.settingsAboutPtpDiagStatus.text = if (hasLogs) {
+        binding.settingsDiagnosticsPtpDiagStatus.text = if (hasLogs) {
             activity.getString(
-                R.string.settings_about_ptp_diag_status_usage,
+                R.string.settings_diagnostics_ptp_diag_status_usage,
                 StorageUsageReporter.formatBytes(bytes)
             )
         } else {
-            activity.getString(R.string.settings_about_ptp_diag_status_empty)
+            activity.getString(R.string.settings_diagnostics_ptp_diag_status_empty)
         }
-        binding.settingsAboutPtpDiagClearButton.isEnabled = hasLogs
+        binding.settingsDiagnosticsPtpDiagClearButton.isEnabled = hasLogs
         val colorRes = if (hasLogs) R.color.darkroom_text_secondary else R.color.darkroom_text_muted
-        binding.settingsAboutPtpDiagClearButton.setTextColor(ContextCompat.getColor(activity, colorRes))
+        binding.settingsDiagnosticsPtpDiagClearButton.setTextColor(ContextCompat.getColor(activity, colorRes))
     }
 
     private fun confirmClearLogs() {
         clearDialog?.dismiss()
         clearDialog = AlertDialog.Builder(activity)
-            .setTitle(R.string.settings_about_ptp_diag_clear_title)
-            .setMessage(R.string.settings_about_ptp_diag_clear_message)
+            .setTitle(R.string.settings_diagnostics_ptp_diag_clear_title)
+            .setMessage(R.string.settings_diagnostics_ptp_diag_clear_message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.settings_dialog_confirm) { _, _ -> clearLogs() }
             .show()
@@ -132,7 +132,7 @@ internal class SettingsPtpDiagnosticsController(
                 diagnosticStore.clearAndRotateSalt(extraCleanupDir = File(activity.cacheDir, SHARE_DIR_NAME))
             }
             renderStatus(0L)
-            Toast.makeText(activity, R.string.settings_about_ptp_diag_cleared, Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, R.string.settings_diagnostics_ptp_diag_cleared, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -141,7 +141,7 @@ internal class SettingsPtpDiagnosticsController(
         exportJob = scope.launch {
             val shareUri = withContext(ioDispatcher) { prepareShareFileUri() }
             if (shareUri == null) {
-                Toast.makeText(activity, R.string.settings_about_ptp_diag_export_failed, Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, R.string.settings_diagnostics_ptp_diag_export_failed, Toast.LENGTH_SHORT).show()
                 return@launch
             }
             launchShareChooser(shareUri)
@@ -179,13 +179,13 @@ internal class SettingsPtpDiagnosticsController(
         }
         val chooser = Intent.createChooser(
             sendIntent,
-            activity.getString(R.string.settings_about_ptp_diag_share_chooser)
+            activity.getString(R.string.settings_diagnostics_ptp_diag_share_chooser)
         )
         try {
             activity.startActivity(chooser)
         } catch (error: ActivityNotFoundException) {
             Timber.w(error, "No share target available for diagnostic archive")
-            Toast.makeText(activity, R.string.settings_about_ptp_diag_share_no_app, Toast.LENGTH_SHORT).show()
+            Toast.makeText(activity, R.string.settings_diagnostics_ptp_diag_share_no_app, Toast.LENGTH_SHORT).show()
         }
     }
 

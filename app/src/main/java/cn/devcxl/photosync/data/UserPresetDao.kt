@@ -37,9 +37,23 @@ interface UserPresetDao {
 
     @Query(
         "UPDATE user_presets SET name = :name, graph_subset_json = :graphJson, " +
-            "lut_file_path = :lutPath WHERE id = :id AND is_builtin = 0"
+            "lut_file_path = :lutPath, cloud_template_id = :cloudTemplateId " +
+            "WHERE id = :id AND is_builtin = 0"
     )
-    suspend fun updateUserRow(id: String, name: String, graphJson: String, lutPath: String?)
+    suspend fun updateUserRow(
+        id: String,
+        name: String,
+        graphJson: String,
+        lutPath: String?,
+        cloudTemplateId: String?
+    )
+
+    /** Display names of user presets that reference the prompt template [templateId]. */
+    @Query(
+        "SELECT name FROM user_presets WHERE cloud_template_id = :templateId " +
+            "AND is_builtin = 0 ORDER BY created_at ASC"
+    )
+    suspend fun namesByCloudTemplateId(templateId: String): List<String>
 
     /** Updates the localized display name of a seeded built-in row. */
     @Query("UPDATE user_presets SET name = :name WHERE id = :id AND is_builtin = 1")
@@ -54,7 +68,13 @@ interface UserPresetDao {
         if (entity.isBuiltin || getById(entity.id)?.isBuiltin == true) return
         val inserted = insertIgnore(entity)
         if (inserted == -1L) {
-            updateUserRow(entity.id, entity.name, entity.graphSubsetJson, entity.lutFilePath)
+            updateUserRow(
+                entity.id,
+                entity.name,
+                entity.graphSubsetJson,
+                entity.lutFilePath,
+                entity.cloudTemplateId
+            )
         }
     }
 

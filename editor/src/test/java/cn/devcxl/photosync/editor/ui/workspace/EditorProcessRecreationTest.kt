@@ -36,7 +36,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.contract.EditStore
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.PhotoEditRecord
@@ -149,12 +148,6 @@ class EditorProcessRecreationTest {
         assertEquals(InpaintBrushMode.ERASE, binding.inpaintPanelView.brushMode)
         assertEquals(InpaintQualityMode.FAST, binding.inpaintPanelView.qualityMode)
 
-        first.controller.selectTool(EditorTool.AI_CLOUD)
-        layout(first, 800f, 360f)
-        val paintedChip = findText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)
-        assertNotNull(paintedChip)
-        assertTrue(paintedChip!!.performClick())
-        assertEquals(CloudEditMode.PAINTED_MASK, binding.cloudPanelView.lastRenderedMode)
 
         first.controller.selectTool(EditorTool.AI_RAW_DENOISE)
         layout(first, 800f, 360f)
@@ -269,8 +262,6 @@ class EditorProcessRecreationTest {
         val skyStored = state.panelSubSelections[EditorPanelKey(EditorGroup.AI, EditorTool.AI_SKY)]
         assertTrue(skyStored?.skySelection?.startsWith("custom|") == true)
         assertEquals(customSky.sha256, skyStored?.skyConfirmState)
-        val cloudStored = state.panelSubSelections[EditorPanelKey(EditorGroup.AI, EditorTool.AI_CLOUD)]
-        assertEquals(CloudEditMode.PAINTED_MASK.name, cloudStored?.cloudMode)
 
         val restored = EditorStateStore.restore(saved, expectedPhotoId = 42L)
         assertNotNull(restored)
@@ -355,10 +346,6 @@ class EditorProcessRecreationTest {
         assertEquals(InpaintBrushMode.ERASE, second.binding.inpaintPanelView.brushMode)
         assertEquals(InpaintQualityMode.FAST, second.binding.inpaintPanelView.qualityMode)
 
-        second.controller.selectTool(EditorTool.AI_CLOUD)
-        layout(second, 800f, 360f)
-        assertEquals(CloudEditMode.PAINTED_MASK, second.binding.cloudPanelView.lastRenderedMode)
-        assertTrue(second.panelHost.restoredCloudModes.contains(CloudEditMode.PAINTED_MASK))
 
         second.controller.selectCategory(EditorGroup.PRESET)
         layout(second, 800f, 360f)
@@ -670,7 +657,6 @@ class EditorProcessRecreationTest {
             putString("curve_channel", "BOGUS")
             putString("liquify_mode", LiquifyBrushMode.RESTORE.name)
             putString("inpaint_quality_mode", InpaintQualityMode.FAST.name)
-            putString("cloud_mode", "NO_SUCH_MODE")
             putString("preset_action_row", "")
         }
         val subContainer = Bundle().apply {
@@ -685,7 +671,6 @@ class EditorProcessRecreationTest {
         assertNotNull(sub)
         assertNull(sub!!.hslBandIndex)
         assertNull(sub.curveChannel)
-        assertNull(sub.cloudMode)
         assertNull(sub.presetActionRow)
         assertEquals(LiquifyBrushMode.RESTORE.name, sub.liquifyMode)
         assertEquals(InpaintQualityMode.FAST.name, sub.inpaintQualityMode)
@@ -891,9 +876,6 @@ class EditorProcessRecreationTest {
         panelHost.onModifiedStates = { states ->
             controller.updateCategoryModifiedStates(states)
         }
-        panelHost.cloudModeRestoredHandler = { mode ->
-            panelHost.restoredCloudModes += mode
-        }
         panel.onControlsRefreshed = { controller.refreshEditLockViews() }
         installFakeCloudListener(binding)
         controller.bind()
@@ -912,17 +894,20 @@ class EditorProcessRecreationTest {
 
     private fun installFakeCloudListener(binding: ActivityEditorBinding) {
         var state = CloudPanelState(
-            mode = CloudEditMode.WHOLE_IMAGE,
             prompt = "",
+            templateName = null,
+            templateModified = false,
             hasLayer = false,
-            opacity = 100,
-            featherPx = 16,
-            supportsMask = false,
-            softMaskWarning = false
+            opacity = 100
         )
+        binding.cloudPanelView.renderCloudPanel(state)
         binding.cloudPanelView.bindListener(object : CloudPanelListener {
-            override fun onCloudModeSelected(mode: CloudEditMode) {
-                state = state.copy(mode = mode)
+            override fun onCloudTemplatePickerClicked() = Unit
+
+            override fun onCloudTemplateSelected(templateId: String) = Unit
+
+            override fun onCloudTemplateCleared() {
+                state = state.copy(templateName = null, templateModified = false)
                 binding.cloudPanelView.renderCloudPanel(state)
             }
 
@@ -935,9 +920,6 @@ class EditorProcessRecreationTest {
             override fun onCloudOpacityChanged(opacity: Int) = Unit
 
             override fun onCloudOpacityCommitted(opacity: Int) = Unit
-
-            override fun onCloudFeatherChanged(featherPx: Int) =
-                Unit
 
             override fun onCloudRemoveLayerClicked() = Unit
         })
@@ -1171,10 +1153,8 @@ class EditorProcessRecreationTest {
         var cloudAvailable = true
         var skyAssets: MutableList<SkyCustomAsset> = mutableListOf()
         var lastLiquifySettings = LiquifyBrushSettings()
-        val restoredCloudModes = mutableListOf<CloudEditMode>()
         var onToolChanged: (EditorTool) -> Unit = {}
         var onModifiedStates: (Map<EditorGroup, Boolean>) -> Unit = {}
-        var cloudModeRestoredHandler: (CloudEditMode) -> Unit = {}
 
         override fun onEditorToolChanged(tool: EditorTool) = onToolChanged(tool)
 
@@ -1230,7 +1210,5 @@ class EditorProcessRecreationTest {
         override fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) =
             onModifiedStates(states)
 
-        override fun onCloudModeRestored(mode: CloudEditMode) =
-            cloudModeRestoredHandler.invoke(mode)
     }
 }

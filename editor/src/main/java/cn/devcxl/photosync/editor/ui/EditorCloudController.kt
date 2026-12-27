@@ -13,16 +13,15 @@ import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudConsentStore
-import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
 import cn.devcxl.photosync.editor.cloud.CloudEditInputIssue
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.cloud.CloudJobStage
-import cn.devcxl.photosync.editor.cloud.CloudMaskMode
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
+import cn.devcxl.photosync.editor.cloud.CloudTemplateSource
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditParameterKey
 import cn.devcxl.photosync.editor.domain.EditorUndoController
@@ -30,17 +29,19 @@ import cn.devcxl.photosync.editor.ui.widgets.CloudPanelListener
 import cn.devcxl.photosync.editor.ui.widgets.CloudPanelState
 
 /**
- * Owns the `AI -> 云端` workflow from the panel tap to the committed `EditGraph`.
+ * Owns the `AI -> AI 改图` workflow from the panel tap to the committed `EditGraph`.
  *
  * ## Flow
  * 1. [refresh] skips rendering and cancels running work while the P4 switch is off.
- * 2. The first send asks for the one-time privacy/cost disclosure; only the explicit accept retries
+ * 2. The template picker loads the template catalogue off the UI thread; picking one copies its
+ *    prompt into the input as a starting point without ever writing the template back.
+ * 3. The first send asks for the one-time privacy/cost disclosure; only the explicit accept retries
  *    the same generation.
- * 3. The Post-Pass A frame plus the selected mask source become one [CloudEditCommand]; the
- *    executor stages, sends and persists it off the UI thread.
- * 4. A returned layer is committed as **one** undo transaction and the panel switches to opacity and
- *    removal controls.
- * 5. A Pass A geometry change with a mismatching digest opens the non-destructive conflict sheet:
+ * 4. The Post-Pass A frame and prompt become one whole-image request; the executor stages, sends
+ *    and persists it off the UI thread.
+ * 5. A returned layer is committed as **one** undo transaction and the panel switches to opacity
+ *    and removal controls.
+ * 6. A Pass A geometry change with a mismatching digest opens the non-destructive conflict sheet:
  *    remove the layer and apply the new framing, or abandon the geometry change.
  *
  * The panel, progress bar and dialogs are abstracted behind [EditorCloudHost] and [CloudPanelPort], so the
@@ -54,17 +55,23 @@ internal class EditorCloudController(
     private val providers: CloudProviderSource,
     private val executor: CloudEditExecutor,
     private val consent: CloudConsentStore,
+    private val templateSource: CloudTemplateSource = CloudTemplateSource { emptyList() },
+    /** Dispatcher that reads the prompt template catalogue; overridable in unit tests. */
+    private val templateDispatcher: CoroutineDispatcher = Dispatchers.IO,
     /** Dispatcher that renders the Post-Pass A upload frame; overridable in unit tests. */
-    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val frameDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Called after a manual cloud edit commits, so the gallery can clear its failure marker. */
+    private val onCloudEditApplied: () -> Unit = {}
 ) : CloudPanelListener {
 
     init {
         panel.bindListener(this)
     }
 
-    private var mode = CloudEditMode.WHOLE_IMAGE
     private var prompt = ""
-    private var featherPx = CloudEditCommand.DEFAULT_FEATHER_PX.toInt()
+    private var selectedTemplate: PromptTemplate? = null
+    private var pickerTemplates: List<PromptTemplate> = emptyList()
+    private var pickerJob: Job? = null
     private var job: Job? = null
     private var progressRunId: Long? = null
     private var released: Boolean = false
@@ -75,8 +82,7 @@ internal class EditorCloudController(
     )
     private val commandFactory = CloudEditCommandFactory(
         host = host,
-        graphProvider = { undoController.currentGraph },
-        providers = providers
+        graphProvider = { undoController.currentGraph }
     )
 
     /** Installs the non-destructive Pass A geometry guard on [controller]. */
@@ -91,6 +97,9 @@ internal class EditorCloudController(
     fun refresh(enabled: Boolean = providers.isCloudEnabled()) {
         if (released) return
         if (!enabled) {
+            pickerJob?.cancel()
+            pickerJob = null
+            panel.dismissTemplatePicker()
             cancel()
             return
         }
@@ -101,14 +110,28 @@ internal class EditorCloudController(
     fun isEnabled(): Boolean = providers.isCloudEnabled()
 
     /**
-     * Restores the panel's request shape after process recreation.
-     *
-     * The prompt and feather drafts are intentionally not restored; the next [refresh] renders the
-     * restored mode together with the current graph-backed layer state.
+     * Applies [template] as the current template selection and copies its current prompt into the
+     * input as an editable starting point. Used by the picker and by preset application.
      */
-    fun restoreMode(mode: CloudEditMode) {
-        if (!released) this.mode = mode
+    fun applyTemplate(template: PromptTemplate) {
+        if (released) return
+        selectedTemplate = template
+        prompt = template.prompt
+        refresh()
     }
+
+    /** Removes the template marker while keeping the current prompt draft untouched. */
+    fun clearTemplateSelection() {
+        if (released) return
+        selectedTemplate = null
+        refresh()
+    }
+
+    /** Id of the currently applied template, or `null`; saved with a preset. */
+    fun selectedTemplateId(): String? = selectedTemplate?.id
+
+    /** Current prompt draft, including temporary edits that are not written back. */
+    fun currentPrompt(): String = prompt
 
     /** Cancels a running generation; a committed layer is never touched. */
     fun cancel(runId: Long? = null) {
@@ -138,33 +161,44 @@ internal class EditorCloudController(
         if (wasActive) Timber.i("Cloud edit cancelled because the editor was destroyed")
         activeJob?.cancel()
         activeRunId?.let { host.hideProgress(it) }
+        pickerJob?.cancel()
+        pickerJob = null
+        panel.dismissTemplatePicker()
         job = null
         progressRunId = null
     }
 
-    override fun onCloudModeSelected(mode: CloudEditMode) {
+    override fun onCloudTemplatePickerClicked() {
         if (released) return
         if (!providers.isCloudEnabled()) {
             refresh()
             return
         }
-        if (mode != CloudEditMode.WHOLE_IMAGE && commandFactory.maskMode() == CloudMaskMode.NONE) {
-            host.showFeedback(R.string.editor_cloud_mask_unsupported)
-            return
+        pickerJob?.cancel()
+        pickerJob = scope.launch {
+            val templates = withContext(templateDispatcher) {
+                runCatching { templateSource.loadTemplates() }.getOrDefault(emptyList())
+            }
+            if (released) return@launch
+            pickerTemplates = templates
+            panel.showTemplatePicker(templates, selectedTemplate?.id)
         }
-        this.mode = mode
-        refresh()
+    }
+
+    override fun onCloudTemplateSelected(templateId: String) {
+        if (released) return
+        val template = pickerTemplates.firstOrNull { it.id == templateId } ?: return
+        applyTemplate(template)
+    }
+
+    override fun onCloudTemplateCleared() {
+        clearTemplateSelection()
     }
 
     override fun onCloudPromptChanged(text: String) {
         if (released) return
         prompt = text
-    }
-
-    override fun onCloudFeatherChanged(featherPx: Int) {
-        if (released) return
-        this.featherPx = featherPx.coerceIn(0, MAX_FEATHER_PX)
-        refresh()
+        if (selectedTemplate != null) refresh()
     }
 
     override fun onCloudGenerateClicked() {
@@ -218,7 +252,7 @@ internal class EditorCloudController(
                 // The Post-Pass A frame is decoded and rasterized here, off the UI thread; building
                 // the command must never block the drawer.
                 val command = withContext(frameDispatcher) {
-                    commandFactory.build(mode, prompt, featherPx.toFloat())
+                    commandFactory.buildWholeImage(prompt)
                 }
                 currentCoroutineContext().ensureActive()
                 if (!host.isProgressRunCurrent(runId)) return@launch
@@ -269,6 +303,7 @@ internal class EditorCloudController(
                     return
                 }
                 commit(graph.copy(cloudLayer = outcome.layer), EditParameterKey.AI_CLOUD)
+                onCloudEditApplied()
                 host.showFeedback(R.string.editor_cloud_applied)
             }
             is CloudEditOutcome.Failed -> {
@@ -300,16 +335,13 @@ internal class EditorCloudController(
 
     private fun currentState(): CloudPanelState {
         val layer = undoController.currentGraph.cloudLayer
+        val template = selectedTemplate
         return CloudPanelState(
-            mode = mode,
             prompt = prompt,
+            templateName = template?.name,
+            templateModified = template != null && prompt != template.prompt,
             hasLayer = layer != null,
-            opacity = layer?.opacity ?: 100,
-            featherPx = featherPx,
-            supportsMask = mode != CloudEditMode.WHOLE_IMAGE &&
-                commandFactory.maskMode() != CloudMaskMode.NONE,
-            softMaskWarning = mode != CloudEditMode.WHOLE_IMAGE &&
-                commandFactory.maskMode() == CloudMaskMode.SOFT
+            opacity = layer?.opacity ?: 100
         )
     }
 
@@ -334,8 +366,4 @@ internal class EditorCloudController(
         CloudEditInputIssue.MASK_NOT_SUPPORTED -> R.string.editor_cloud_mask_unsupported
     }
 
-    private companion object {
-        /** UI bound of the local blend-mask feather, in upload pixels. */
-        const val MAX_FEATHER_PX = 32
-    }
 }

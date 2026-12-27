@@ -6,7 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -131,12 +131,14 @@ internal class EditorPanelController(
          */
         fun onModifiedStatesChanged(states: Map<EditorGroup, Boolean>) = Unit
 
-        /**
-         * Restores a cloud request mode read back from saved state without treating it as a tap.
-         *
-         * Hosts forward this to the cloud controller so its next render keeps the restored mode.
-         */
-        fun onCloudModeRestored(mode: CloudEditMode) = Unit
+        /** Id of the prompt template currently selected in the AI 改图 panel, or `null`. */
+        fun selectedCloudTemplateId(): String? = null
+
+        /** Selects [template] in the AI 改图 panel and fills its current prompt body. */
+        fun applyCloudTemplate(template: PromptTemplate) = Unit
+
+        /** Clears the AI 改图 template marker when a preset reset restores the original. */
+        fun clearCloudTemplate() = Unit
     }
 
     /** Hook invoked after drawer content changes so the workspace can re-apply the edit lock. */
@@ -278,6 +280,13 @@ internal class EditorPanelController(
                 if (cleared) refresh()
                 return cleared
             }
+
+            override fun selectedCloudTemplateId(): String? = host.selectedCloudTemplateId()
+
+            override fun applyCloudTemplate(template: PromptTemplate) =
+                host.applyCloudTemplate(template)
+
+            override fun clearCloudTemplate() = host.clearCloudTemplate()
         },
         modalRequester = modalRequester,
         isEditLocked = { editLock.isLocked },
@@ -529,8 +538,7 @@ internal class EditorPanelController(
                 presetActionRow = presetState.actionPresetId,
                 presetConfirmState = presetState.confirmDeletePresetId,
                 skySelection = skyPanels.currentSelectionSignature(),
-                skyConfirmState = skyPanels.currentDeleteConfirmation(),
-                cloudMode = binding.cloudPanelView.lastRenderedMode?.name ?: previous.cloudMode
+                skyConfirmState = skyPanels.currentDeleteConfirmation()
             )
         )
     }
@@ -578,12 +586,6 @@ internal class EditorPanelController(
         }
         val restoredSkySignature = if (restoredSkyConfirm != null) state.skySelection else null
         skyPanels.restoreDeleteConfirmation(restoredSkyConfirm, restoredSkySignature)
-        state.cloudMode?.let { name ->
-            runCatching { CloudEditMode.valueOf(name) }.getOrNull()?.let { mode ->
-                binding.cloudPanelView.restoreModeSelection(mode)
-                host.onCloudModeRestored(mode)
-            }
-        }
     }
 
     private fun notifyModifiedStates(graph: EditGraph) {

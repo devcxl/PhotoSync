@@ -11,6 +11,10 @@ import cn.devcxl.photosync.editor.cloud.CloudConsentStore
 import cn.devcxl.photosync.editor.cloud.CloudEditService
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.cloud.ConfigStoreCloudProviderSource
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
+import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
+import cn.devcxl.photosync.editor.cloud.PromptTemplateStoreSource
+import cn.devcxl.photosync.editor.cloud.TetherCloudFailureState
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -42,6 +46,14 @@ internal class CloudPanelAdapter(
 
     override fun bindListener(listener: CloudPanelListener) {
         view.bindListener(listener)
+    }
+
+    override fun showTemplatePicker(templates: List<PromptTemplate>, selectedTemplateId: String?) {
+        view.showTemplatePicker(templates, selectedTemplateId)
+    }
+
+    override fun dismissTemplatePicker() {
+        view.dismissTemplatePicker()
     }
 }
 
@@ -213,7 +225,9 @@ internal object EditorCloudBindings {
             undoController = undoController,
             providers = providers,
             executor = CloudEditService(context, photoId, providers),
-            consent = consent
+            consent = consent,
+            templateSource = PromptTemplateStoreSource(PromptTemplateStore(context)),
+            onCloudEditApplied = { TetherCloudFailureState.clear(photoId) }
         )
     }
 }

@@ -14,5 +14,6 @@ data class UserPresetEntity(
     @ColumnInfo(name = "graph_subset_json") val graphSubsetJson: String,
     @ColumnInfo(name = "lut_file_path") val lutFilePath: String? = null,
     @ColumnInfo(name = "is_builtin") val isBuiltin: Boolean = false,
+    @ColumnInfo(name = "cloud_template_id") val cloudTemplateId: String? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis()
 )

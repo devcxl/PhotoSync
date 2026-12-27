@@ -10,10 +10,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
+import cn.devcxl.photosync.editor.cloud.CloudConsentStore
+import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
+import cn.devcxl.photosync.editor.cloud.ConfigStoreTetherCloudGate
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
+import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
+import cn.devcxl.photosync.editor.cloud.TetherCloudGate
 import cn.devcxl.photosync.editor.contract.EditStore
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.UserPresetRecord
@@ -50,7 +59,10 @@ internal class PresetPanelBinder(
     private val host: Host,
     private val modalRequester: EditorModalRequester? = null,
     private val isEditLocked: () -> Boolean = { false },
-    private val onControlsChanged: () -> Unit = {}
+    private val onControlsChanged: () -> Unit = {},
+    private val cloudConsent: CloudConsentStore = CloudConsentStore(context),
+    private val tetherCloudGate: TetherCloudGate =
+        ConfigStoreTetherCloudGate(CloudProviderConfigStore(context))
 ) {
 
     /** Callbacks the activity implements when a preset changes the graph. */
@@ -64,6 +76,15 @@ internal class PresetPanelBinder(
          * @return False when the photo is already untouched.
          */
         fun onPresetCleared(): Boolean
+
+        /** Id of the prompt template currently selected in the AI 改图 panel, or `null`. */
+        fun selectedCloudTemplateId(): String? = null
+
+        /** Selects [template] in the AI 改图 panel and fills its current prompt body. */
+        fun applyCloudTemplate(template: PromptTemplate) = Unit
+
+        /** Clears the AI 改图 template marker when 「无预设」 restores the original. */
+        fun clearCloudTemplate() = Unit
     }
 
     private val store: EditStore?
@@ -71,6 +92,9 @@ internal class PresetPanelBinder(
 
     private var cachedPresets: List<UserPresetRecord> = emptyList()
     private var pendingActionState: PresetActionState? = null
+    private var templateApplyJob: Job? = null
+    private var liveToggleJob: Job? = null
+    private val templateStore: PromptTemplateStore by lazy { PromptTemplateStore(context) }
 
     private val panel = PresetPanelView(
         context = context,
@@ -166,6 +190,9 @@ internal class PresetPanelBinder(
 
     private fun clearPresetAxes() {
         if (isEditLocked()) return
+        templateApplyJob?.cancel()
+        templateApplyJob = null
+        host.clearCloudTemplate()
         if (!host.onPresetCleared()) {
             feedback.show(R.string.editor_preset_already_clear)
             return
@@ -183,7 +210,29 @@ internal class PresetPanelBinder(
         }
         val merged = PresetGraphMerger.applyPreset(target, undoController.currentGraph)
         commitPresetStep(merged)
-        feedback.show(context.getString(R.string.editor_preset_applied, preset.name))
+        val templateId = preset.cloudTemplateId
+        if (templateId == null) {
+            templateApplyJob?.cancel()
+            templateApplyJob = null
+            feedback.show(context.getString(R.string.editor_preset_applied, preset.name))
+            return
+        }
+        templateApplyJob?.cancel()
+        templateApplyJob = owner.lifecycleScope.launch {
+            val template = withContext(Dispatchers.IO) {
+                runCatching {
+                    templateStore.loadTemplates().firstOrNull { it.id == templateId }
+                }.getOrNull()
+            }
+            if (template == null) {
+                feedback.show(
+                    context.getString(R.string.editor_preset_applied_template_missing, preset.name)
+                )
+                return@launch
+            }
+            host.applyCloudTemplate(template)
+            feedback.show(context.getString(R.string.editor_preset_applied, preset.name))
+        }
     }
 
     private fun commitPresetStep(graph: EditGraph) {
@@ -195,26 +244,29 @@ internal class PresetPanelBinder(
     private fun saveCurrentGraphAsPreset() {
         if (isEditLocked()) return
         val graph = undoController.currentGraph
-        if (graph.isIdentity()) {
+        val cloudTemplateId = host.selectedCloudTemplateId()
+        if (graph.isIdentity() && cloudTemplateId == null) {
             feedback.show(R.string.editor_preset_save_failed)
             return
         }
         // Persist the whole appearance (grade + portrait work) but never this frame's crop:
-        // a preset that carried the crop would letterbox the next photo.
+        // a preset that carried the crop would letterbox the next photo. The template is stored
+        // by stable id only, never as a snapshot of temporary prompt edits.
         val graphJson = EditGraphJsonCodec.encode(PresetGraphMerger.extractPreset(graph))
         showNamePrompt(
             titleRes = R.string.editor_preset_save_title,
             initial = null,
             trigger = binding.presetPanel.presetSaveCurrentChip
-        ) { name -> persistPreset(name, graphJson) }
+        ) { name -> persistPreset(name, graphJson, cloudTemplateId) }
     }
 
-    private fun persistPreset(name: String, graphJson: String) {
+    private fun persistPreset(name: String, graphJson: String, cloudTemplateId: String?) {
         val currentStore = store ?: return
         val preset = UserPresetRecord(
             id = "user_${UUID.randomUUID()}",
             name = name,
-            graphSubsetJson = graphJson
+            graphSubsetJson = graphJson,
+            cloudTemplateId = cloudTemplateId
         )
         owner.lifecycleScope.launch {
             try {
@@ -234,15 +286,54 @@ internal class PresetPanelBinder(
         if (isEditLocked()) return false
         val currentStore = store ?: return false
         val isLive = currentStore.getLiveTetherPresetId() == preset.id
-        val next = if (isLive) null else preset.id
-        currentStore.setLiveTetherPresetId(next)
-        val messageRes = if (next == null) {
-            R.string.editor_preset_live_off
-        } else {
-            R.string.editor_preset_live_on
+        if (isLive) {
+            liveToggleJob?.cancel()
+            liveToggleJob = null
+            currentStore.setLiveTetherPresetId(null)
+            feedback.show(R.string.editor_preset_live_off)
+            return true
         }
-        feedback.show(messageRes)
+        if (preset.cloudTemplateId == null) {
+            liveToggleJob?.cancel()
+            liveToggleJob = null
+            currentStore.setLiveTetherPresetId(preset.id)
+            feedback.show(R.string.editor_preset_live_on)
+            return true
+        }
+        liveToggleJob?.cancel()
+        liveToggleJob = owner.lifecycleScope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                runCatching { tetherCloudGate.isReady() }.getOrDefault(false)
+            }
+            if (!ready) {
+                feedback.show(R.string.editor_preset_live_requires_cloud)
+                return@launch
+            }
+            if (cloudConsent.isAutoTetherAccepted()) {
+                enableCloudLivePreset(currentStore, preset)
+                return@launch
+            }
+            val requester = modalRequester
+            if (requester == null) {
+                Timber.w("Live cloud preset consent skipped: no modal arbiter requester installed")
+                return@launch
+            }
+            requester.request(
+                EditorModalRequest.CloudAutoTetherConsent(
+                    onAccept = {
+                        cloudConsent.acceptAutoTether()
+                        enableCloudLivePreset(currentStore, preset)
+                    },
+                    trigger = binding.presetPanel.presetActionLive
+                )
+            )
+        }
         return true
+    }
+
+    private fun enableCloudLivePreset(currentStore: EditStore, preset: UserPresetRecord) {
+        currentStore.setLiveTetherPresetId(preset.id)
+        feedback.show(R.string.editor_preset_live_on)
     }
 
     private fun requestRename(preset: UserPresetRecord, trigger: View): Boolean {

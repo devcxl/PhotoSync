@@ -111,6 +111,7 @@
     <string name="filmstrip_exported_mark">✓</string>
 
     <string name="edited_badge">✎ Edited</string>
+    <string name="ai_edit_failed_badge">AI edit failed</string>
     <string name="filmstrip_edited_mark">✎</string>
     <string name="edit_photo">Edit photo</string>
 

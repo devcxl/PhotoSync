@@ -39,6 +39,30 @@ internal object CloudDialogs {
     }
 
     /**
+     * Shows the automatic-sending disclosure before a cloud-template preset becomes the live tether
+     * preset. Cancel leaves the previous live preset untouched.
+     *
+     * @param onAccept Invoked only after the user confirms automatic sending.
+     * @param onCancel Invoked when the user cancels or dismisses the sheet.
+     * @param onDismiss Invoked after the sheet closes for any reason, so the modal arbiter releases.
+     */
+    fun showAutoTetherConsent(
+        context: Context,
+        onAccept: () -> Unit,
+        onCancel: () -> Unit = {},
+        onDismiss: () -> Unit = {}
+    ): AlertDialog {
+        return AlertDialog.Builder(context)
+            .setTitle(R.string.editor_cloud_auto_tether_title)
+            .setMessage(R.string.editor_cloud_auto_tether_message)
+            .setPositiveButton(R.string.editor_cloud_auto_tether_accept) { _, _ -> onAccept() }
+            .setNegativeButton(R.string.editor_cloud_consent_cancel) { _, _ -> onCancel() }
+            .setOnCancelListener { onCancel() }
+            .setOnDismissListener { onDismiss() }
+            .show()
+    }
+
+    /**
      * Shows the non-destructive geometry guard when the layer digest no longer matches.
      *
      * @param onRemoveLayer The user chose to clear the cloud layer and continue.

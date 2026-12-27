@@ -105,7 +105,12 @@ class RoomEditStore(
             Timber.w("Refusing to overwrite a built-in preset")
             return
         }
-        userPresetDao.upsertUserPreset(preset.copy(name = name).toEntity())
+        userPresetDao.upsertUserPreset(
+            preset.copy(
+                name = name,
+                cloudTemplateId = preset.cloudTemplateId?.takeIf { it.isNotBlank() }
+            ).toEntity()
+        )
     }
 
     override suspend fun renamePreset(id: String, newName: String) {
@@ -124,6 +129,12 @@ class RoomEditStore(
             return
         }
         userPresetDao.rename(id, name)
+    }
+
+    override suspend fun presetsReferencingCloudTemplate(templateId: String): List<String> {
+        val id = templateId.trim()
+        if (id.isEmpty()) return emptyList()
+        return userPresetDao.namesByCloudTemplateId(id)
     }
 
     override suspend fun deletePreset(id: String) {
@@ -197,6 +208,7 @@ class RoomEditStore(
         graphSubsetJson = graphSubsetJson,
         lutFilePath = lutFilePath,
         isBuiltin = isBuiltin,
+        cloudTemplateId = if (isBuiltin) null else cloudTemplateId,
         createdAt = createdAt
     )
 
@@ -206,6 +218,7 @@ class RoomEditStore(
         graphSubsetJson = graphSubsetJson,
         lutFilePath = lutFilePath,
         isBuiltin = isBuiltin,
+        cloudTemplateId = if (isBuiltin) null else cloudTemplateId,
         createdAt = createdAt
     )
 

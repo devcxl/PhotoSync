@@ -1,21 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- P4 BYOK cloud edit panel (AI > Cloud) -->
-    <string name="editor_tool_ai_cloud">Cloud</string>
-    <string name="editor_tool_ai_cloud_modified">Cloud •</string>
-    <string name="editor_cloud_panel_title">BYOK cloud generation (EXIF stripped)</string>
-    <string name="editor_cloud_mode_whole">Whole image</string>
-    <string name="editor_cloud_mode_painted">Painted repaint</string>
-    <string name="editor_cloud_mode_background">Invert subject background</string>
+    <!-- BYOK AI edit panel (AI > AI Edit) -->
+    <string name="editor_tool_ai_cloud">AI Edit</string>
+    <string name="editor_tool_ai_cloud_modified">AI Edit •</string>
+    <string name="editor_cloud_panel_title">AI Edit (whole-image edit, EXIF stripped automatically)</string>
+    <string name="editor_cloud_template_choose">Choose from template library (optional)</string>
+    <string name="editor_cloud_template_change">Change template · Current: %1$s</string>
+    <string name="editor_cloud_template_source">From template: %1$s</string>
+    <string name="editor_cloud_template_source_modified">From template: %1$s · Edited temporarily (template not updated)</string>
+    <string name="editor_cloud_template_none">No template selected; you can type a prompt directly</string>
+    <string name="editor_cloud_template_clear">Clear</string>
+    <string name="editor_cloud_template_picker_title">Choose a prompt template</string>
+    <string name="editor_cloud_template_picker_close">Close</string>
+    <string name="editor_cloud_template_picker_empty">No prompt templates yet. Create one in Settings → Cloud enhancement → Prompt template library.</string>
+    <string name="editor_cloud_prompt_label">Prompt</string>
     <string name="editor_cloud_prompt_hint">e.g. turn the jacket into a deep blue trench coat, keep the light</string>
+    <string name="editor_cloud_prompt_counter">%1$d/%2$d</string>
     <string name="editor_cloud_generate">Generate</string>
-    <string name="editor_cloud_soft_mask_warning">The Gemini engine does not guarantee strict pixel boundaries</string>
-    <string name="editor_cloud_provider_hint">Works with OpenAI / Gemini / self-hosted ComfyUI; results become a mid-pipeline layer you can keep colour grading.</string>
     <string name="editor_cloud_opacity_label">Layer opacity</string>
     <string name="editor_cloud_opacity_value">%1$d%%</string>
-    <string name="editor_cloud_feather_label">Mask feather</string>
-    <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">Remove cloud layer</string>
+
+    <string name="editor_cloud_auto_tether_title">Enable automatic AI editing while tethering?</string>
+    <string name="editor_cloud_auto_tether_message">When enabled, newly synced photos are sent to your currently configured cloud provider for AI editing automatically without per-photo confirmation, which may incur ongoing charges. Uploads strip all EXIF / GPS metadata and scale the long edge to at most 2048 px. You can cancel the live preset or turn off the cloud master switch at any time.</string>
+    <string name="editor_cloud_auto_tether_accept">I understand, enable automatic sending</string>
 
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">First cloud-generated edit</string>

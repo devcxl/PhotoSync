@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.contract.EditorLaunchArgs
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
@@ -694,8 +694,15 @@ class EditorActivity : AppCompatActivity(),
         }
     }
 
-    override fun onCloudModeRestored(mode: CloudEditMode) {
-        if (::aiTools.isInitialized) aiTools.restoreCloudMode(mode)
+    override fun selectedCloudTemplateId(): String? =
+        if (::aiTools.isInitialized) aiTools.selectedCloudTemplateId() else null
+
+    override fun applyCloudTemplate(template: PromptTemplate) {
+        if (::aiTools.isInitialized) aiTools.applyCloudTemplate(template)
+    }
+
+    override fun clearCloudTemplate() {
+        if (::aiTools.isInitialized) aiTools.clearCloudTemplate()
     }
 
     override fun onPreviewDragStarted() = gestureHost.onDragStarted()

@@ -28,6 +28,7 @@ import cn.devcxl.photosync.editor.R
 import cn.devcxl.photosync.editor.cloud.CloudConsentStore
 import cn.devcxl.photosync.editor.cloud.CloudEditCommand
 import cn.devcxl.photosync.editor.cloud.CloudEditExecutor
+import cn.devcxl.photosync.editor.cloud.CloudEditError
 import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudEditOutcome
 import cn.devcxl.photosync.editor.cloud.CloudEditProvider
@@ -36,6 +37,8 @@ import cn.devcxl.photosync.editor.cloud.CloudJobStage
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
 import cn.devcxl.photosync.editor.cloud.CloudProviderSource
+import cn.devcxl.photosync.editor.cloud.CloudTemplateSource
+import cn.devcxl.photosync.editor.cloud.PromptTemplate
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
 import cn.devcxl.photosync.editor.domain.CropRect
 import cn.devcxl.photosync.editor.domain.EditGraph
@@ -63,6 +66,7 @@ class EditorCloudControllerTest {
     private lateinit var executor: FakeExecutor
     private lateinit var host: FakeHost
     private lateinit var panel: FakePanel
+    private var templates: List<PromptTemplate> = emptyList()
 
     @Before
     fun setUp() {
@@ -179,7 +183,9 @@ class EditorCloudControllerTest {
         controller.refresh()
 
         assertTrue(controller.isEnabled())
-        assertEquals(CloudEditMode.WHOLE_IMAGE, panel.state?.mode)
+        assertEquals("", state().prompt)
+        assertNull(state().templateName)
+        assertFalse(state().templateModified)
         assertFalse(state().hasLayer)
         assertEquals(1, panel.renderCount)
     }
@@ -251,34 +257,6 @@ class EditorCloudControllerTest {
 
         assertTrue(executor.commands.isEmpty())
         assertTrue(host.toasts.contains(R.string.editor_cloud_prompt_required))
-    }
-
-    @Test
-    fun shouldWarnAboutSoftBoundaries_whenGeminiHandlesALocalMode() {
-        source.profile = profile(CloudProviderKind.GEMINI)
-        val controller = controller()
-        controller.refresh()
-
-        controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
-        assertTrue(state().softMaskWarning)
-
-        controller.onCloudModeSelected(CloudEditMode.SUBJECT_BACKGROUND)
-        assertTrue(state().softMaskWarning)
-
-        controller.onCloudModeSelected(CloudEditMode.WHOLE_IMAGE)
-        assertFalse(state().softMaskWarning)
-    }
-
-    @Test
-    fun shouldBlockMaskedModes_whenTheEndpointHasNoMaskNode() {
-        source.profile = profile(CloudProviderKind.COMFY_UI, maskNodeId = "")
-        val controller = controller()
-        controller.refresh()
-
-        controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
-
-        assertEquals(CloudEditMode.WHOLE_IMAGE, state().mode)
-        assertTrue(host.toasts.contains(R.string.editor_cloud_mask_unsupported))
     }
 
     @Test
@@ -400,10 +378,11 @@ class EditorCloudControllerTest {
         val controller = controller()
 
         controller.refresh()
-        controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
+        controller.onCloudTemplatePickerClicked()
 
         assertNull("switch off must never render panel state", panel.state)
         assertEquals(0, panel.renderCount)
+        assertEquals(0, panel.pickerShown)
         assertEquals(false, controller.isEnabled())
     }
 
@@ -419,19 +398,177 @@ class EditorCloudControllerTest {
     }
 
     @Test
-    fun shouldSendTheFeather_whenALocalMaskModeIsGenerated() {
+    fun shouldSendWholeImageWithTheActiveProvider_whenGenerating() {
+        consent.accept()
+        val controller = controller()
+        controller.onCloudPromptChanged("warm the portrait")
+
+        controller.onCloudGenerateClicked()
+
+        val command = executor.commands.single()
+        assertEquals(CloudEditMode.WHOLE_IMAGE, command.mode)
+        assertEquals("warm the portrait", command.prompt)
+        assertNull(command.paintedMask)
+        assertNull(command.subjectMask)
+    }
+
+    @Test
+    fun shouldOpenTheTemplatePickerWithStoredTemplates_whenPickerButtonIsTapped() {
+        templates = listOf(
+            PromptTemplate("tpl_a", "Portrait", "Make it warm"),
+            PromptTemplate("tpl_b", "Landscape", "Boost the sky")
+        )
+        val controller = controller()
+        controller.refresh()
+
+        controller.onCloudTemplatePickerClicked()
+
+        assertEquals(templates, panel.pickerTemplates)
+        assertNull(panel.pickerSelectedId)
+        assertEquals(1, panel.pickerShown)
+    }
+
+    @Test
+    fun shouldOpenAnEmptyPicker_whenNoTemplatesAreStored() {
+        val controller = controller()
+        controller.refresh()
+
+        controller.onCloudTemplatePickerClicked()
+
+        assertEquals(emptyList<PromptTemplate>(), panel.pickerTemplates)
+        assertEquals(1, panel.pickerShown)
+    }
+
+    @Test
+    fun shouldFillThePromptAndShowTheTemplate_whenTemplateIsPicked() {
+        templates = listOf(PromptTemplate("tpl_a", "Portrait", "Make it warm"))
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudTemplatePickerClicked()
+
+        controller.onCloudTemplateSelected("tpl_a")
+
+        assertEquals("tpl_a", controller.selectedTemplateId())
+        assertEquals("Make it warm", controller.currentPrompt())
+        assertEquals("Portrait", state().templateName)
+        assertFalse(state().templateModified)
+        assertEquals("Make it warm", state().prompt)
+    }
+
+    @Test
+    fun shouldIgnoreUnknownTemplateSelection_whenIdWasNotOffered() {
+        templates = listOf(PromptTemplate("tpl_a", "Portrait", "Make it warm"))
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudTemplatePickerClicked()
+
+        controller.onCloudTemplateSelected("tpl_missing")
+
+        assertNull(controller.selectedTemplateId())
+        assertEquals("", state().prompt)
+    }
+
+    @Test
+    fun shouldHighlightTheCurrentTemplate_whenReopeningThePicker() {
+        templates = listOf(PromptTemplate("tpl_a", "Portrait", "Make it warm"))
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudTemplatePickerClicked()
+        controller.onCloudTemplateSelected("tpl_a")
+
+        controller.onCloudTemplatePickerClicked()
+
+        assertEquals("tpl_a", panel.pickerSelectedId)
+        assertEquals(2, panel.pickerShown)
+    }
+
+    @Test
+    fun shouldMarkTemplateModified_whenPromptIsEditedTemporarily() {
+        templates = listOf(PromptTemplate("tpl_a", "Portrait", "Make it warm"))
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudTemplatePickerClicked()
+        controller.onCloudTemplateSelected("tpl_a")
+
+        controller.onCloudPromptChanged("Make it warm and cinematic")
+
+        assertEquals("Portrait", state().templateName)
+        assertTrue(state().templateModified)
+        assertEquals("Make it warm and cinematic", state().prompt)
+        assertEquals("tpl_a", controller.selectedTemplateId())
+
+        controller.onCloudPromptChanged("Make it warm")
+        assertFalse("reverting to the exact template text clears the marker", state().templateModified)
+    }
+
+    @Test
+    fun shouldKeepThePromptAndClearOnlyTheTemplateMarker_whenClearIsTapped() {
+        templates = listOf(PromptTemplate("tpl_a", "Portrait", "Make it warm"))
+        val controller = controller()
+        controller.refresh()
+        controller.onCloudTemplatePickerClicked()
+        controller.onCloudTemplateSelected("tpl_a")
+        controller.onCloudPromptChanged("Custom warm edit")
+
+        controller.onCloudTemplateCleared()
+
+        assertNull(controller.selectedTemplateId())
+        assertNull(state().templateName)
+        assertFalse(state().templateModified)
+        assertEquals("Custom warm edit", state().prompt)
+        assertEquals("Custom warm edit", controller.currentPrompt())
+    }
+
+    @Test
+    fun shouldAllowFreePromptGeneration_whenNoTemplateIsSelected() {
         consent.accept()
         val controller = controller()
         controller.refresh()
-        controller.onCloudModeSelected(CloudEditMode.PAINTED_MASK)
-        controller.onCloudFeatherChanged(24)
-        controller.onCloudPromptChanged("repaint the jacket")
+        controller.onCloudPromptChanged("free-form edit")
 
-        assertEquals(24, state().featherPx)
-        assertTrue(state().supportsMask)
         controller.onCloudGenerateClicked()
 
-        assertEquals(24.0f, executor.commands.single().featherPx, 0.0f)
+        assertEquals("free-form edit", executor.commands.single().prompt)
+        assertEquals(CloudEditMode.WHOLE_IMAGE, executor.commands.single().mode)
+        assertNull(state().templateName)
+    }
+
+    @Test
+    fun shouldNotifyHost_whenAManualCloudEditIsApplied() {
+        consent.accept()
+        var applied = 0
+        val controller = controller(onCloudEditApplied = { applied++ })
+        controller.onCloudPromptChanged("make it warm")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(1, applied)
+    }
+
+    @Test
+    fun shouldNotNotifyHost_whenAManualCloudEditFails() {
+        consent.accept()
+        executor = FakeExecutor(CloudEditOutcome.Failed(CloudEditError.Server(500)))
+        var applied = 0
+        val controller = controller(onCloudEditApplied = { applied++ })
+        controller.onCloudPromptChanged("make it warm")
+
+        controller.onCloudGenerateClicked()
+
+        assertEquals(0, applied)
+        assertNull(undoController.currentGraph.cloudLayer)
+    }
+
+    @Test
+    fun shouldAllowSavingTheTemplateIdAndCurrentPrompt_whenTemplateIsApplied() {
+        val template = PromptTemplate("tpl_a", "Portrait", "Make it warm")
+        val controller = controller()
+        controller.applyTemplate(template)
+        controller.onCloudPromptChanged("Temporarily changed")
+
+        assertEquals("tpl_a", controller.selectedTemplateId())
+        assertEquals("Temporarily changed", controller.currentPrompt())
+        assertEquals("Make it warm", template.prompt)
     }
 
     @Test
@@ -468,7 +605,9 @@ class EditorCloudControllerTest {
         return controller
     }
 
-    private fun controller(): EditorCloudController = EditorCloudController(
+    private fun controller(
+        onCloudEditApplied: () -> Unit = {}
+    ): EditorCloudController = EditorCloudController(
         scope = scope,
         host = host,
         panel = panel,
@@ -476,7 +615,10 @@ class EditorCloudControllerTest {
         providers = source,
         executor = executor,
         consent = consent,
-        frameDispatcher = Dispatchers.Unconfined
+        templateSource = CloudTemplateSource { templates },
+        templateDispatcher = Dispatchers.Unconfined,
+        frameDispatcher = Dispatchers.Unconfined,
+        onCloudEditApplied = onCloudEditApplied
     )
 
     private fun layer(geometry: GeometryOps): CloudEditLayerRef = CloudEditLayerRef(
@@ -504,12 +646,34 @@ class EditorCloudControllerTest {
         var renderCount: Int = 0
             private set
 
+        var pickerTemplates: List<PromptTemplate> = emptyList()
+            private set
+
+        var pickerSelectedId: String? = null
+            private set
+
+        var pickerShown: Int = 0
+            private set
+
+        var pickerDismissed: Int = 0
+            private set
+
         override fun renderCloudPanel(state: CloudPanelState) {
             this.state = state
             renderCount++
         }
 
         override fun bindListener(listener: CloudPanelListener) = Unit
+
+        override fun showTemplatePicker(templates: List<PromptTemplate>, selectedTemplateId: String?) {
+            pickerTemplates = templates
+            pickerSelectedId = selectedTemplateId
+            pickerShown++
+        }
+
+        override fun dismissTemplatePicker() {
+            pickerDismissed++
+        }
     }
 
     private class FakeHost : EditorCloudHost {

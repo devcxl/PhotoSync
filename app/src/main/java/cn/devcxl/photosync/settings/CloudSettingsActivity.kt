@@ -12,6 +12,7 @@ import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -23,6 +24,7 @@ import cn.devcxl.photosync.editor.cloud.CloudEditProviderFactory
 import cn.devcxl.photosync.editor.cloud.CloudProviderConfigStore
 import cn.devcxl.photosync.editor.cloud.CloudProviderKind
 import cn.devcxl.photosync.editor.cloud.CloudProviderProfile
+import cn.devcxl.photosync.editor.cloud.PromptTemplateStore
 
 /**
  * Settings page for the default-off BYOK cloud feature: profiles, provider fields and an explicit
@@ -41,6 +43,8 @@ class CloudSettingsActivity : AppCompatActivity() {
     private var importedWorkflowName: String? = null
     private var busy = false
     private var suppressSwitchCallback = false
+    private var templateSummaryJob: Job? = null
+    private val promptTemplateStore by lazy { PromptTemplateStore(this) }
 
     private val importLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -70,6 +74,31 @@ class CloudSettingsActivity : AppCompatActivity() {
         binding.cloudTestButton.setOnClickListener { testConnection() }
         binding.cloudSaveButton.setOnClickListener { saveProfile() }
         binding.cloudDeleteButton.setOnClickListener { confirmDelete() }
+        binding.cloudPromptTemplatesRow.setOnClickListener {
+            startActivity(PromptTemplateLibraryActivity.intentFor(this))
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPromptTemplateSummary()
+    }
+
+    override fun onDestroy() {
+        templateSummaryJob?.cancel()
+        templateSummaryJob = null
+        super.onDestroy()
+    }
+
+    private fun refreshPromptTemplateSummary() {
+        templateSummaryJob?.cancel()
+        templateSummaryJob = lifecycleScope.launch {
+            val count = withContext(Dispatchers.IO) { promptTemplateStore.loadTemplates().size }
+            binding.cloudPromptTemplatesSummary.text = getString(
+                R.string.cloud_prompt_templates_entry_summary,
+                count
+            )
+        }
     }
 
     private fun onMasterSwitchChanged(checked: Boolean) {

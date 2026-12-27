@@ -63,11 +63,15 @@ _Avoid_: 清卡、同步删除、双向删除
 _Avoid_: 修图历史、滤镜配置、图层文件
 
 **Preset（参数预设）**:
-一组预定义的可复用的 EditGraph 参数组合，应用后用户仍可继续微调各项滑杆，区别于固态的 3D LUT 查找表文件。
+一组预定义的可复用的 EditGraph 参数组合，应用后用户仍可继续微调各项滑杆，区别于固态的 3D LUT 查找表文件。单一 Preset 可同时携带一条可选的远程 AI 改图 `PromptTemplate` 引用（按稳定模板 ID 保存，不复制模板正文或临时改写快照）；应用预设时合并本地参数并在 AI 改图面板选中该模板。预设的保存、重命名、删除与设为联机预设统一由编辑器现有预设面板完成。
 _Avoid_: 滤镜包、样式模板
 
+**PromptTemplate（提示词模板）**:
+面向 AI 整图修图（以图修图 / 风格化迁移或适度修改）的可复用全局提示词资产，只含名称（≤60 字符）与提示词正文（≤8000 字符）；不绑定服务商、模型或密钥，也区别于独立实体 `Preset`（预设可携带一条模板引用）。模板按稳定 ID 存储于独立 `SharedPreferences` 文件 `photosync_cloud_prompt_templates`。
+_Avoid_: 预设、滤镜包、提示词历史
+
 **LiveTetherPreset（联机自动预设）**:
-在 USB 同步期间激活的一份参数预设；每张新照片从相机同步入库时自动绑定该预设并生成编辑预览，实现联机拍摄边拍边看成片观感。激活状态持久化于 `SharedPreferences` 键 `pref_live_tether_preset_id`，`PhotoEntity` 与绑定后的 `PhotoEditEntity` 在同一 Room 事务内提交。预设携带主体/换天参数时，低端档（≤4 GB RAM）或模型未下载会在入库串行队列中静默降级为仅套传统调色，不阻塞 USB 同步。
+在 USB 同步期间激活的一份参数预设；每张新照片从相机同步入库时自动绑定该预设并生成编辑预览，实现联机拍摄边拍边看成片观感。激活状态持久化于 `SharedPreferences` 键 `pref_live_tether_preset_id`，`PhotoEntity` 与绑定后的 `PhotoEditEntity` 在同一 Room 事务内提交。预设携带主体/换天参数时，低端档（≤4 GB RAM）或模型未下载会在入库串行队列中静默降级为仅套传统调色，不阻塞 USB 同步。若该预设还携带远程 AI 改图 `PromptTemplate` 引用，则入库后按当前激活服务商与模板当前正文后台执行整图远程修改。
 _Avoid_: 默认滤镜、相机机内风格
 
 **BaseLook（RAW 基准观感）**:
@@ -252,9 +256,9 @@ _Avoid_: Provider 套餐、模型列表、能力猜测
 ### 设置
 
 **SettingsCategory（设置分类）**:
-一级设置页的一行目标，也是二级详情页的渲染单位，取值为 `TETHER` / `EDITOR` / `AI` / `STORAGE` / `ABOUT` 五个（云端不在此枚举，一级行直达既有的 `CloudSettingsActivity`）。每行只带"图标 + 标题 + 一行只读摘要 + 箭头"，摘要不得触发磁盘 I/O 或推理。
+一级设置页的一行目标，也是二级详情页的渲染单位，取值为 `TETHER` / `EDITOR` / `AI` / `STORAGE` / `DIAGNOSTICS` / `ABOUT` 六个（云端不在此枚举，一级行直达既有的 `CloudSettingsActivity`）。每行只带"图标 + 标题 + 一行只读摘要 + 箭头"，摘要不得触发磁盘 I/O 或推理。
 _Avoid_: 设置分组、标签页、Tab
 
 **DiagnosticReport（诊断报告）**:
-面向机型排障的离线 `.zip` 产物，包含显式白名单环境头与实时全量 USB 拓扑（`environment.txt`）以及写盘前已脱敏的常驻双文件滚动 USB/PTP 协议轨迹（`ptp-log.txt`，上限 512 KB）。通过设置页「关于与诊断」中的「另存为」或「分享」零权限产出，区别于把照片写入系统相册的 `Export（导出）`。
+面向机型排障的离线 `.zip` 产物，包含显式白名单环境头与实时全量 USB 拓扑（`environment.txt`）以及写盘前已脱敏的常驻双文件滚动 USB/PTP 协议轨迹（`ptp-log.txt`，上限 512 KB）。通过设置页「诊断」中的「另存为」或「分享」零权限产出，区别于把照片写入系统相册的 `Export（导出）`。
 _Avoid_: 照片导出、应用全量日志、遥测上报

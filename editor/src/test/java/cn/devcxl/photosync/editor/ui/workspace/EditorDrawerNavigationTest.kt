@@ -37,7 +37,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
 import cn.devcxl.photosync.editor.R
-import cn.devcxl.photosync.editor.cloud.CloudEditMode
 import cn.devcxl.photosync.editor.cloud.CloudGeometryDigest
 import cn.devcxl.photosync.editor.databinding.ActivityEditorBinding
 import cn.devcxl.photosync.editor.domain.CloudEditLayerRef
@@ -132,17 +131,20 @@ class EditorDrawerNavigationTest {
 
     private fun installFakeCloudListener() {
         var state = CloudPanelState(
-            mode = CloudEditMode.WHOLE_IMAGE,
             prompt = "",
+            templateName = null,
+            templateModified = false,
             hasLayer = false,
-            opacity = 100,
-            featherPx = 16,
-            supportsMask = false,
-            softMaskWarning = false
+            opacity = 100
         )
+        binding.cloudPanelView.renderCloudPanel(state)
         binding.cloudPanelView.bindListener(object : CloudPanelListener {
-            override fun onCloudModeSelected(mode: CloudEditMode) {
-                state = state.copy(mode = mode)
+            override fun onCloudTemplatePickerClicked() = Unit
+
+            override fun onCloudTemplateSelected(templateId: String) = Unit
+
+            override fun onCloudTemplateCleared() {
+                state = state.copy(templateName = null, templateModified = false)
                 binding.cloudPanelView.renderCloudPanel(state)
             }
 
@@ -155,10 +157,6 @@ class EditorDrawerNavigationTest {
             override fun onCloudOpacityChanged(opacity: Int) = Unit
 
             override fun onCloudOpacityCommitted(opacity: Int) = Unit
-
-            override fun onCloudFeatherChanged(featherPx: Int) {
-                state = state.copy(featherPx = featherPx)
-            }
 
             override fun onCloudRemoveLayerClicked() = Unit
         })
@@ -1146,22 +1144,6 @@ class EditorDrawerNavigationTest {
         val skyState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_SKY))
         assertTrue(skyState.skySelection!!.startsWith("procedural|"))
 
-        controller.selectTool(EditorTool.AI_CLOUD)
-        layout(800f, 360f)
-        val paintedChip = findByText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)
-        assertNotNull(paintedChip)
-        paintedChip!!.performClick()
-        assertSelectedChip(findByText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)!!)
-
-        controller.selectTool(EditorTool.AI_SUBJECT)
-        layout(800f, 360f)
-        controller.selectTool(EditorTool.AI_CLOUD)
-        layout(800f, 360f)
-        val restoredCloud = findByText(binding.cloudPanelView, R.string.editor_cloud_mode_painted)
-        assertNotNull(restoredCloud)
-        assertSelectedChip(restoredCloud!!)
-        val cloudState = panel.subSelections.get(EditorPanelKey(EditorGroup.AI, EditorTool.AI_CLOUD))
-        assertEquals(CloudEditMode.PAINTED_MASK.name, cloudState.cloudMode)
     }
 
     private fun assertExpectedControlsVisible(group: EditorGroup, tool: EditorTool) {

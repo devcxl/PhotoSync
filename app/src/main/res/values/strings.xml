@@ -117,6 +117,7 @@
 
     <!-- Non-destructive photo editor (Ticket #02) -->
     <string name="edited_badge">✎ 已编辑</string>
+    <string name="ai_edit_failed_badge">AI 修图失败</string>
     <string name="filmstrip_edited_mark">✎</string>
     <string name="edit_photo">编辑照片</string>
 

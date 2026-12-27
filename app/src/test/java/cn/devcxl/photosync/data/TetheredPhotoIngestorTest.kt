@@ -107,22 +107,31 @@ class TetheredPhotoIngestorTest {
     private fun gradedGraph(contrast: Int = 0, glow: Int = 0): EditGraph =
         EditGraph(tone = ToneOps(contrast = contrast, glow = glow))
 
-    private fun preset(id: String, graph: EditGraph): UserPresetRecord = UserPresetRecord(
+    private fun preset(
+        id: String,
+        graph: EditGraph,
+        cloudTemplateId: String? = null
+    ): UserPresetRecord = UserPresetRecord(
         id = id,
         name = id,
         graphSubsetJson = EditGraphJsonCodec.encode(graph),
-        isBuiltin = true
+        isBuiltin = cloudTemplateId == null,
+        cloudTemplateId = cloudTemplateId
     )
 
     private fun ingestor(
         editStore: EditStore,
         committer: TetheredPhotoCommitter,
+        livePresetApplyAi: () -> Boolean = { true },
+        cloudScheduler: TetheredCloudScheduler? = null,
         renderPreview: suspend (String, Boolean, EditGraph, File) -> File? = { _, _, _, _ -> null }
     ): TetheredPhotoIngestor = TetheredPhotoIngestor(
         editStore = editStore,
         committer = committer,
         stagingDir = temporaryFolder.root,
-        renderPreview = renderPreview
+        renderPreview = renderPreview,
+        livePresetApplyAi = livePresetApplyAi,
+        cloudScheduler = cloudScheduler
     )
 
     private fun sourceFile(name: String = "DSC04821.ARW"): File {
@@ -495,4 +504,152 @@ class TetheredPhotoIngestorTest {
         assertTrue(committed.effects.grain.amount > 0)
         assertEquals(builtin.graphSubsetJson, EditGraphJsonCodec.encode(committed))
     }
+
+    @Test
+    fun shouldCommitLocalPreviewBeforeSchedulingCloudEdit_whenPresetCarriesTemplate() = runBlocking {
+        val presetGraph = gradedGraph(contrast = 8)
+        val store = FakeEditStore(
+            presets = mapOf("p1" to preset("p1", presetGraph, cloudTemplateId = "tpl_a")),
+            activePresetId = "p1"
+        )
+        val events = mutableListOf<String>()
+        val staged = File(temporaryFolder.root, "preview_cloud.jpg").apply { createNewFile() }
+        val committer = object : TetheredPhotoCommitter {
+            override suspend fun commit(photo: PhotoEntity, stagedPreview: File?, graphJson: String?): Long {
+                events += "commit"
+                return 9L
+            }
+        }
+        val scheduled = mutableListOf<ScheduledCloud>()
+        val ingestor = ingestor(
+            store,
+            committer,
+            renderPreview = { _, _, _, _ ->
+                events += "localPreview"
+                staged
+            },
+            cloudScheduler = { photoId, templateId, sourcePath, isRaw ->
+                events += "schedule"
+                scheduled += ScheduledCloud(photoId, templateId, sourcePath, isRaw)
+            }
+        )
+        val file = sourceFile("DSC09001.ARW")
+
+        val result = ingestor.onFileDownloaded(file, objectHandle = CAMERA_HANDLE, isRaw = true, isJpeg = false)
+
+        val ingested = result as TetheredIngestResult.Ingested
+        assertEquals(9L, ingested.photoId)
+        assertEquals("p1", ingested.presetId)
+        assertTrue(ingested.hasEdit)
+        assertEquals(listOf("localPreview", "commit", "schedule"), events)
+        assertEquals(
+            listOf(ScheduledCloud(9L, "tpl_a", file.absolutePath, true)),
+            scheduled
+        )
+    }
+
+    @Test
+    fun shouldScheduleCloudEditWithoutLocalPreview_whenPresetOnlyCarriesTemplate() = runBlocking {
+        val store = FakeEditStore(
+            presets = mapOf("cloud" to preset("cloud", EditGraph(), cloudTemplateId = "tpl_only")),
+            activePresetId = "cloud"
+        )
+        val committer = RecordingCommitter()
+        var rendered = 0
+        val scheduled = mutableListOf<ScheduledCloud>()
+        val ingestor = ingestor(
+            store,
+            committer,
+            renderPreview = { _, _, _, _ ->
+                rendered++
+                null
+            },
+            cloudScheduler = { photoId, templateId, sourcePath, isRaw ->
+                scheduled += ScheduledCloud(photoId, templateId, sourcePath, isRaw)
+            }
+        )
+        val file = sourceFile("DSC09002.JPG")
+
+        val result = ingestor.onFileDownloaded(file, objectHandle = CAMERA_HANDLE, isRaw = false, isJpeg = true)
+
+        val ingested = result as TetheredIngestResult.Ingested
+        assertNull(ingested.presetId)
+        assertTrue(!ingested.hasEdit)
+        assertEquals(0, rendered)
+        assertNull(committer.commits.single().graphJson)
+        assertNull(committer.commits.single().stagedPreview)
+        assertEquals(listOf(ScheduledCloud(7L, "tpl_only", file.absolutePath, false)), scheduled)
+    }
+
+    @Test
+    fun shouldStillScheduleCloudEdit_whenLocalAiParametersAreDisabled() = runBlocking {
+        val presetGraph = gradedGraph(contrast = 12)
+        val store = FakeEditStore(
+            presets = mapOf("p1" to preset("p1", presetGraph, cloudTemplateId = "tpl_a")),
+            activePresetId = "p1"
+        )
+        val staged = File(temporaryFolder.root, "preview_local.jpg").apply { createNewFile() }
+        val scheduled = mutableListOf<ScheduledCloud>()
+        val ingestor = ingestor(
+            store,
+            RecordingCommitter(),
+            renderPreview = { _, _, _, _ -> staged },
+            livePresetApplyAi = { false },
+            cloudScheduler = { photoId, templateId, sourcePath, isRaw ->
+                scheduled += ScheduledCloud(photoId, templateId, sourcePath, isRaw)
+            }
+        )
+        val file = sourceFile("DSC09003.ARW")
+
+        ingestor.onFileDownloaded(file, objectHandle = CAMERA_HANDLE, isRaw = true, isJpeg = false)
+
+        assertEquals(listOf(ScheduledCloud(7L, "tpl_a", file.absolutePath, true)), scheduled)
+    }
+
+    @Test
+    fun shouldNotScheduleCloudEdit_whenPresetHasNoTemplate() = runBlocking {
+        val store = FakeEditStore(
+            presets = mapOf("p1" to preset("p1", gradedGraph(contrast = 4))),
+            activePresetId = "p1"
+        )
+        var scheduled = 0
+        val ingestor = ingestor(
+            store,
+            RecordingCommitter(),
+            renderPreview = { _, _, _, _ -> File(temporaryFolder.root, "preview.jpg").apply { createNewFile() } },
+            cloudScheduler = { _, _, _, _ -> scheduled++ }
+        )
+
+        ingestor.onFileDownloaded(sourceFile(), objectHandle = CAMERA_HANDLE, isRaw = true, isJpeg = false)
+
+        assertEquals(0, scheduled)
+    }
+
+    @Test
+    fun shouldNotScheduleCloudEdit_whenCommitIsADuplicate() = runBlocking {
+        val store = FakeEditStore(
+            presets = mapOf("p1" to preset("p1", gradedGraph(contrast = 4), cloudTemplateId = "tpl_a")),
+            activePresetId = "p1"
+        )
+        val staged = File(temporaryFolder.root, "preview_dup_cloud.jpg").apply { createNewFile() }
+        var scheduled = 0
+        val ingestor = ingestor(
+            store,
+            RecordingCommitter(nextId = { -1L }),
+            renderPreview = { _, _, _, _ -> staged },
+            cloudScheduler = { _, _, _, _ -> scheduled++ }
+        )
+
+        val result = ingestor.onFileDownloaded(sourceFile(), objectHandle = CAMERA_HANDLE, isRaw = true, isJpeg = false)
+
+        assertEquals(TetheredIngestResult.Duplicate, result)
+        assertEquals(0, scheduled)
+    }
+
+    private data class ScheduledCloud(
+        val photoId: Long,
+        val templateId: String,
+        val sourcePath: String,
+        val isRaw: Boolean
+    )
 }

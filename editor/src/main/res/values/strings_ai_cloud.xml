@@ -1,21 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- P4 BYOK cloud edit panel (AI > 云端) -->
-    <string name="editor_tool_ai_cloud">云端</string>
-    <string name="editor_tool_ai_cloud_modified">云端 •</string>
-    <string name="editor_cloud_panel_title">BYOK 云端生成（自动剥离 EXIF）</string>
-    <string name="editor_cloud_mode_whole">整图改图</string>
-    <string name="editor_cloud_mode_painted">涂抹重绘</string>
-    <string name="editor_cloud_mode_background">反选主体换背景</string>
+    <!-- BYOK AI edit panel (AI > AI 改图) -->
+    <string name="editor_tool_ai_cloud">AI 改图</string>
+    <string name="editor_tool_ai_cloud_modified">AI 改图 •</string>
+    <string name="editor_cloud_panel_title">AI 改图（整图修改，自动剥离 EXIF）</string>
+    <string name="editor_cloud_template_choose">从模板库选择（可选）</string>
+    <string name="editor_cloud_template_change">更换模板 · 当前：%1$s</string>
+    <string name="editor_cloud_template_source">来自模板：%1$s</string>
+    <string name="editor_cloud_template_source_modified">来自模板：%1$s · 已临时改写（不回写模板）</string>
+    <string name="editor_cloud_template_none">未使用模板，可直接输入提示词</string>
+    <string name="editor_cloud_template_clear">清除</string>
+    <string name="editor_cloud_template_picker_title">选择提示词模板</string>
+    <string name="editor_cloud_template_picker_close">关闭</string>
+    <string name="editor_cloud_template_picker_empty">还没有提示词模板，请前往 设置 → 云端增强 → 提示词模板库 新建</string>
+    <string name="editor_cloud_prompt_label">提示词</string>
     <string name="editor_cloud_prompt_hint">例：把外套换成深蓝色风衣，保持现场光影</string>
+    <string name="editor_cloud_prompt_counter">%1$d/%2$d</string>
     <string name="editor_cloud_generate">生成</string>
-    <string name="editor_cloud_soft_mask_warning">当前 Gemini 引擎不保证严格像素边界</string>
-    <string name="editor_cloud_provider_hint">支持 OpenAI / Gemini / 自建 ComfyUI，结果落为可继续调色的中置图层。</string>
     <string name="editor_cloud_opacity_label">图层不透明</string>
     <string name="editor_cloud_opacity_value">%1$d%%</string>
-    <string name="editor_cloud_feather_label">蒙版羽化</string>
-    <string name="editor_cloud_feather_value">%1$d px</string>
     <string name="editor_cloud_remove_layer">移除云端层</string>
+
+    <string name="editor_cloud_auto_tether_title">开启联机自动 AI 修图？</string>
+    <string name="editor_cloud_auto_tether_message">开启后，新同步进库的照片将不经逐张确认，自动发往当前配置的云端服务商执行 AI 改图，可能持续产生费用。上传前会剥离全部 EXIF / GPS 元数据并缩至长边不超过 2048 px。你可以随时取消联机预设或关闭云端增强总开关。</string>
+    <string name="editor_cloud_auto_tether_accept">我已了解，开启自动发送</string>
 
     <!-- First-run privacy and cost disclosure -->
     <string name="editor_cloud_consent_title">首次使用云端生成式编辑</string>

@@ -37,6 +37,9 @@ data class PhotoEditRecord(
  * @property lutFilePath Optional imported `.cube` LUT the preset references, for cleanup bookkeeping.
  * @property isBuiltin True for the curated library shipped with the app; built-ins can be applied but
  *   never renamed or deleted.
+ * @property cloudTemplateId Optional stable id of a [PromptTemplate][cn.devcxl.photosync.editor.cloud.PromptTemplate]
+ *   referenced by this preset. The template body is read live at apply/run time and is never copied
+ *   into the preset; built-in presets never carry one.
  * @property createdAt Creation timestamp, fixed for built-ins.
  */
 data class UserPresetRecord(
@@ -45,6 +48,7 @@ data class UserPresetRecord(
     val graphSubsetJson: String,
     val lutFilePath: String? = null,
     val isBuiltin: Boolean = false,
+    val cloudTemplateId: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -82,6 +86,13 @@ interface EditStore {
 
     /** Renames a user preset. Built-in presets are protected by the [EditStore] implementation. */
     suspend fun renamePreset(id: String, newName: String)
+
+    /**
+     * Display names of user presets referencing the prompt template [templateId].
+     *
+     * Used by template deletion to block removing a template that is still bound to a preset.
+     */
+    suspend fun presetsReferencingCloudTemplate(templateId: String): List<String> = emptyList()
 
     /** Deletes a user preset. Built-in presets are protected by the [EditStore] implementation. */
     suspend fun deletePreset(id: String)

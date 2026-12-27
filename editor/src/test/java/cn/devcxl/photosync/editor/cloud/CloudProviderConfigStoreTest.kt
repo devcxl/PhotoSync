@@ -180,4 +180,23 @@ class CloudProviderConfigStoreTest {
         allowLanCleartextHttp = true,
         useBackgroundPolling = false
     )
+
+    @Test
+    fun shouldAllowAutoTetherOnlyWhenCloudEnabledWithValidActiveProvider() {
+        val gate = ConfigStoreTetherCloudGate(store)
+        assertFalse(gate.isReady())
+
+        store.setCloudEnabled(true)
+        assertFalse("no active profile must fail the gate", gate.isReady())
+
+        store.saveProfile(openAiProfile(), ByokCredential("openai-default", "sk-test"))
+        assertTrue(store.createProvider().isSuccess)
+        assertTrue(gate.isReady())
+
+        store.saveProfile(openAiProfile().copy(model = ""))
+        assertFalse("an invalid provider profile must fail the gate", gate.isReady())
+
+        store.setCloudEnabled(false)
+        assertFalse(gate.isReady())
+    }
 }

@@ -21,6 +21,7 @@ import cn.devcxl.photosync.data.PhotoDao
 import cn.devcxl.photosync.data.entity.PhotoEntity
 import cn.devcxl.photosync.data.settings.AppSettings
 import cn.devcxl.photosync.databinding.ActivityMainBinding
+import cn.devcxl.photosync.editor.cloud.TetherCloudFailureState
 import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionController
 import cn.devcxl.photosync.ptp.manager.UsbPtpConnectionState
@@ -175,6 +176,7 @@ internal class PhotoDeleteController(
 
                 // Remove from database
                 dao.delete(entity)
+                TetherCloudFailureState.clear(entity.id)
 
                 withContext(Dispatchers.Main) {
                     if (fileDeleted) {
