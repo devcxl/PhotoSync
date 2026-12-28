@@ -1,12 +1,15 @@
 package cn.devcxl.photosync.editor.render
 
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 import android.content.Context
 import android.graphics.Bitmap
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import timber.log.Timber
 
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.LinearRawPreviewRenderer
@@ -58,6 +61,9 @@ internal object BakePortraitSupport {
     private val engineLock = Any()
     private var cachedPreviewEngine: MediaPipePortraitEngine? = null
     private var cachedPreviewModel: PortraitModelIdentity? = null
+
+    /** Process-wide guard: the idle engine warmup is attempted at most once. */
+    private val warmupAttempted = AtomicBoolean(false)
 
     fun resolve(
         context: Context,
@@ -169,30 +175,45 @@ internal object BakePortraitSupport {
     }
 
     /**
-     * Runs the analysis for [sourcePath] without rendering anything.
+     * Creates the process-wide preview engine and its tasks without analysing any photo.
      *
-     * Used when the user opens the preset strip: the inference for the photo on screen starts while
-     * they browse, so tapping a preset that carries portrait work only pays for the render. The
-     * result lands in [PortraitPreviewCache], which the real preview then reads.
+     * Runs under [PortraitPreviewCache.runExclusive] so it cannot interleave with a real analysis
+     * pass or swap models underneath one. The attempt happens once per process; a failure is logged
+     * and the next portrait render still creates/initializes the engine lazily through
+     * [acquirePreviewEngine]. When the downloaded multiclass model is on disk it is loaded during
+     * the same warmup.
      *
-     * @param source Already-decoded pixels to analyse instead of decoding the file again.
-     * @return True when an analysis is now cached for [sourcePath].
+     * @return True when the engine's tasks are ready after this warmup.
      */
-    suspend fun prewarmPreview(
-        context: Context,
-        filesDir: File,
-        sourcePath: String,
-        isRaw: Boolean,
-        source: EditorSource? = null
-    ): Boolean {
-        if (sourcePath.isBlank()) return false
-        val modelFile = modelFile(filesDir)
+    suspend fun warmPreviewEngine(context: Context, filesDir: File): Boolean {
+        if (!warmupAttempted.compareAndSet(false, true)) return false
         return withContext(Dispatchers.IO) {
-            PortraitPreviewCache.analysis(
-                keyOf = { previewAnalysisKey(context, sourcePath, isRaw, modelFile(filesDir)) },
-                produce = { analyzeForPreview(context, modelFile, sourcePath, isRaw, source) }
-            )
-        } != null
+            try {
+                PortraitPreviewCache.runExclusive {
+                    val modelFile = modelFile(filesDir)
+                    val engine = acquirePreviewEngine(context, modelFile)
+                    val ready = engine.ensureInitialized()
+                    if (ready && modelFile.isFile) {
+                        engine.upgradeToMulticlass(modelFile)
+                    }
+                    if (engine.isReady) {
+                        Timber.i(
+                            "Portrait preview engine warmed (multiclass=%b)",
+                            engine.isMulticlassReady
+                        )
+                    }
+                    engine.isReady
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (oom: OutOfMemoryError) {
+                Timber.e(oom, "Portrait engine warmup ran out of memory; deferring to lazy init")
+                false
+            } catch (error: RuntimeException) {
+                Timber.w(error, "Portrait engine warmup failed; deferring to lazy init")
+                false
+            }
+        }
     }
 
     /**

@@ -17,6 +17,7 @@ import android.os.Looper
 import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -153,6 +154,7 @@ class MainActivity : AppCompatActivity() {
     private var autoFollowEnabled: Boolean = true
     private var pendingNewPhotoCount: Int = 0
     private var filmstripCollapsed: Boolean = false
+    private var portraitWarmupScheduled: Boolean = false
     private var lastBottomInsetPx: Int = 0
     @Volatile
     private var editedPhotoMap: Map<Long, PhotoEditRecord> = emptyMap()
@@ -387,6 +389,27 @@ class MainActivity : AppCompatActivity() {
         // Attach broadcasts can be missed while the app is not running; the button state
         // is derived from what is actually plugged in.
         cameraSessionLifecycle.onHostResumed()
+        schedulePortraitEngineWarmup()
+    }
+
+    /**
+     * Warms the process-wide MediaPipe portrait engine once, after the first frame is drawn.
+     *
+     * Waiting for the first pre-draw plus the posted runnable keeps engine initialization off the
+     * startup/first-frame path; `App` owns the process-wide once guard.
+     */
+    private fun schedulePortraitEngineWarmup() {
+        if (portraitWarmupScheduled) return
+        portraitWarmupScheduled = true
+        val warmup = (application as? App)?.portraitEngineWarmup ?: return
+        val root = binding.root
+        root.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                root.viewTreeObserver.removeOnPreDrawListener(this)
+                root.post { warmup.warmOnce() }
+                return true
+            }
+        })
     }
 
     /**

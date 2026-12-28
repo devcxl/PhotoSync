@@ -268,6 +268,12 @@ internal class PortraitAnalysisCache(private val maxEntries: Int = DEFAULT_MAX_E
         }
     }
 
+    /**
+     * Runs [block] under the same mutex as [get], so engine warmup and a real analysis never
+     * initialize or swap the process-wide MediaPipe tasks concurrently.
+     */
+    suspend fun <T> runExclusive(block: suspend () -> T): T = mutex.withLock { block() }
+
     /** Drops an entry that no longer describes the bytes on disk; the caller holds [mutex]. */
     private fun discardEntry(key: PortraitAnalysisKey) {
         synchronized(stateLock) {
@@ -335,6 +341,9 @@ object PortraitPreviewCache {
         keyOf: () -> PortraitAnalysisKey?,
         produce: () -> PortraitAnalysisSnapshot?
     ): PortraitAnalysisSnapshot? = cache.get(keyOf, produce)
+
+    /** Serializes non-analysis engine work (warmup) with the analysis pass. */
+    internal suspend fun <T> runExclusive(block: suspend () -> T): T = cache.runExclusive(block)
 
     /** Drops the cached analysis; a pass already running finishes but is not stored. */
     fun clear() {

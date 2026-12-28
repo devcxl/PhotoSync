@@ -325,47 +325,16 @@ object BackgroundPreviewRenderer {
     }
 
     /**
-     * Warms the portrait analysis for [sourcePath] without rendering a preview.
+     * Warms the process-wide MediaPipe portrait engine once per process without analysing a photo.
      *
-     * Called when the preset strip opens: the source is leased and left in
-     * [RecentEditorSourceCache] so the render triggered by the preset tap hits the cache, and the
-     * MediaPipe pass is stored in [PortraitPreviewCache] for that render to reuse.
+     * Initializes the bundled face landmarker and selfie segmenter and upgrades to the downloaded
+     * multiclass model when it is on disk. Serialized with real analyses; a failure is logged and
+     * leaves the lazy initialization on the first portrait render intact.
      *
-     * @return True when an analysis is available; a failure is a normal cache miss, not an error.
+     * @return True when the engine's tasks are ready after this warmup.
      */
-    suspend fun prewarmPortrait(
-        context: Context,
-        filesDir: File,
-        sourcePath: String,
-        isRaw: Boolean
-    ): Boolean {
-        if (sourcePath.isBlank()) return false
-        return try {
-            withContext(Dispatchers.IO) {
-                val lease = RecentEditorSourceCache.shared.acquire(
-                    sourcePath = sourcePath,
-                    isRaw = isRaw,
-                    preferLinear = true
-                ) ?: return@withContext false
-                try {
-                    BakePortraitSupport.prewarmPreview(
-                        context = context,
-                        filesDir = filesDir,
-                        sourcePath = sourcePath,
-                        isRaw = isRaw,
-                        source = lease.source
-                    )
-                } finally {
-                    lease.close()
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: RuntimeException) {
-            Timber.w(error, "Portrait prewarm failed; the preset tap will analyse on demand")
-            false
-        }
-    }
+    suspend fun warmPortraitEngine(context: Context, filesDir: File): Boolean =
+        BakePortraitSupport.warmPreviewEngine(context, filesDir)
 
     /**
      * Stops the offscreen GPU worker and completes queued renders with `null`.
