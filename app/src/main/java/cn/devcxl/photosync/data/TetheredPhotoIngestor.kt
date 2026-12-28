@@ -171,6 +171,8 @@ class TetheredPhotoIngestor(
         objectHandle: Int?,
         isRaw: Boolean,
     ): IngestOutcome {
+        // Snapshot the active preset only once this photo owns the ingest lock: switching or
+        // clearing it while an earlier photo renders affects the next photo that actually starts.
         val preset = resolveActivePreset()
         val prepared = preparePreset(file, isRaw, preset)
         val jobDir = File(stagingDir, "$STAGING_DIR_NAME/${UUID.randomUUID()}")

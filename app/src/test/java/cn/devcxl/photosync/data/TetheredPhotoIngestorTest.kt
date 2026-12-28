@@ -1,11 +1,13 @@
 package cn.devcxl.photosync.data
 
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -26,6 +28,8 @@ import cn.devcxl.photosync.editor.contract.UserPresetRecord
 import cn.devcxl.photosync.editor.domain.BuiltinPresets
 import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
+import cn.devcxl.photosync.editor.domain.PortraitOps
+import cn.devcxl.photosync.editor.domain.SkinOps
 import cn.devcxl.photosync.editor.domain.SkyAssetType
 import cn.devcxl.photosync.editor.domain.SkyOps
 import cn.devcxl.photosync.editor.domain.SubjectBackgroundMode
@@ -35,6 +39,7 @@ import cn.devcxl.photosync.editor.render.TetheredSkyPreparation
 import cn.devcxl.photosync.editor.render.TetheredSkyPresetPreparer
 import cn.devcxl.photosync.editor.render.TetheredSubjectPreparation
 import cn.devcxl.photosync.editor.render.TetheredSubjectPresetPreparer
+import cn.devcxl.photosync.editor.vision.SubjectMask
 
 /**
  * Seam under test: [TetheredPhotoIngestor] — the `LiveTetherPreset` auto-apply and single-transaction
@@ -78,7 +83,12 @@ class TetheredPhotoIngestorTest {
 
         override suspend fun deletePreset(id: String) = Unit
 
-        override fun getLiveTetherPresetId(): String? = activePresetId
+        var livePresetReads = 0
+
+        override fun getLiveTetherPresetId(): String? {
+            livePresetReads++
+            return activePresetId
+        }
 
         override fun setLiveTetherPresetId(presetId: String?) {
             activePresetId = presetId
@@ -644,6 +654,337 @@ class TetheredPhotoIngestorTest {
 
         assertEquals(TetheredIngestResult.Duplicate, result)
         assertEquals(0, scheduled)
+    }
+
+    @Test
+    fun shouldKeepTheInProgressPresetSnapshot_whenPresetSwitchesMidRender() = runBlocking {
+        val graphA = gradedGraph(contrast = 10)
+        val graphB = gradedGraph(contrast = 40)
+        val store = FakeEditStore(
+            presets = mapOf("a" to preset("a", graphA), "b" to preset("b", graphB)),
+            activePresetId = "a"
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val stagedA = File(temporaryFolder.root, "preview_snapshot_a.jpg").apply { createNewFile() }
+        val stagedB = File(temporaryFolder.root, "preview_snapshot_b.jpg").apply { createNewFile() }
+        val renderedGraphs = Collections.synchronizedList(mutableListOf<EditGraph>())
+        var gated = true
+        val committer = RecordingCommitter()
+        val ingestor = ingestor(store, committer) { _, _, graph, _ ->
+            renderedGraphs += graph
+            if (gated) {
+                gated = false
+                entered.complete(Unit)
+                release.await()
+                stagedA
+            } else {
+                stagedB
+            }
+        }
+
+        val first = async(Dispatchers.Default) {
+            ingestor.onFileDownloaded(sourceFile("snapshot_first.ARW"), 1, isRaw = true, isJpeg = false)
+        }
+        entered.await()
+        store.activePresetId = "b"
+        release.complete(Unit)
+        val firstResult = first.await() as TetheredIngestResult.Ingested
+
+        assertEquals("a", firstResult.presetId)
+        assertEquals(graphA, EditGraphJsonCodec.decode(committer.commits[0].graphJson ?: ""))
+
+        val secondResult = ingestor.onFileDownloaded(
+            sourceFile("snapshot_second.ARW"), 2, isRaw = true, isJpeg = false
+        ) as TetheredIngestResult.Ingested
+
+        assertEquals("b", secondResult.presetId)
+        assertEquals(graphB, EditGraphJsonCodec.decode(committer.commits[1].graphJson ?: ""))
+        assertEquals(listOf(graphA, graphB), renderedGraphs)
+    }
+
+    @Test
+    fun shouldApplyTheSnapshotOnlyToItsPhoto_whenPresetIsClearedMidRender() = runBlocking {
+        val graphA = gradedGraph(contrast = 10)
+        val store = FakeEditStore(
+            presets = mapOf("a" to preset("a", graphA)),
+            activePresetId = "a"
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val staged = File(temporaryFolder.root, "preview_cleared.jpg").apply { createNewFile() }
+        var rendered = 0
+        val committer = RecordingCommitter()
+        val ingestor = ingestor(store, committer) { _, _, _, _ ->
+            rendered++
+            entered.complete(Unit)
+            release.await()
+            staged
+        }
+
+        val first = async(Dispatchers.Default) {
+            ingestor.onFileDownloaded(sourceFile("clear_first.ARW"), 1, isRaw = true, isJpeg = false)
+        }
+        entered.await()
+        store.activePresetId = null
+        release.complete(Unit)
+        val firstResult = first.await() as TetheredIngestResult.Ingested
+
+        assertEquals("a", firstResult.presetId)
+        assertTrue(firstResult.hasEdit)
+
+        val secondResult = ingestor.onFileDownloaded(
+            sourceFile("clear_second.ARW"), 2, isRaw = true, isJpeg = false
+        ) as TetheredIngestResult.Ingested
+
+        assertEquals(1, rendered)
+        assertNull(secondResult.presetId)
+        assertTrue(!secondResult.hasEdit)
+        assertNull(committer.commits[1].graphJson)
+        assertNull(committer.commits[1].stagedPreview)
+    }
+
+    @Test
+    fun shouldTakeTheLatestPreset_whenAQueuedPhotoStartsAfterTheSwitch() = runBlocking {
+        val graphA = gradedGraph(contrast = 10)
+        val graphB = gradedGraph(contrast = 30)
+        val store = FakeEditStore(
+            presets = mapOf("a" to preset("a", graphA), "b" to preset("b", graphB)),
+            activePresetId = "a"
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val staged = File(temporaryFolder.root, "preview_queued.jpg").apply { createNewFile() }
+        val renderedGraphs = Collections.synchronizedList(mutableListOf<EditGraph>())
+        val committer = RecordingCommitter()
+        val ingestor = ingestor(store, committer) { _, _, graph, _ ->
+            renderedGraphs += graph
+            if (renderedGraphs.size == 1) {
+                entered.complete(Unit)
+                release.await()
+            }
+            staged
+        }
+
+        val first = async(Dispatchers.Default) {
+            ingestor.onFileDownloaded(sourceFile("queued_first.ARW"), 1, isRaw = true, isJpeg = false)
+        }
+        entered.await()
+        val second = async(Dispatchers.Default) {
+            ingestor.onFileDownloaded(sourceFile("queued_second.ARW"), 2, isRaw = true, isJpeg = false)
+        }
+        delay(100)
+
+        assertEquals(
+            "a queued photo must not snapshot its preset before the previous one finishes",
+            1,
+            store.livePresetReads
+        )
+        assertEquals(listOf(graphA), renderedGraphs)
+
+        store.activePresetId = "b"
+        release.complete(Unit)
+        val firstResult = first.await() as TetheredIngestResult.Ingested
+        val secondResult = second.await() as TetheredIngestResult.Ingested
+
+        assertEquals("a", firstResult.presetId)
+        assertEquals("b", secondResult.presetId)
+        assertEquals(listOf(graphA, graphB), renderedGraphs)
+        assertEquals(graphA, EditGraphJsonCodec.decode(committer.commits[0].graphJson ?: ""))
+        assertEquals(graphB, EditGraphJsonCodec.decode(committer.commits[1].graphJson ?: ""))
+    }
+
+    @Test
+    fun shouldKeepTheInProgressCloudTemplateSnapshot_whenPresetSwitchesMidRender() = runBlocking {
+        val graphA = gradedGraph(contrast = 10)
+        val graphB = gradedGraph(contrast = 20)
+        val store = FakeEditStore(
+            presets = mapOf(
+                "a" to preset("a", graphA, cloudTemplateId = "tpl_a"),
+                "b" to preset("b", graphB, cloudTemplateId = "tpl_b")
+            ),
+            activePresetId = "a"
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val staged = File(temporaryFolder.root, "preview_cloud_snapshot.jpg").apply { createNewFile() }
+        var gated = true
+        val scheduled = Collections.synchronizedList(mutableListOf<ScheduledCloud>())
+        val ingestor = ingestor(
+            store,
+            RecordingCommitter(),
+            renderPreview = { _, _, _, _ ->
+                if (gated) {
+                    gated = false
+                    entered.complete(Unit)
+                    release.await()
+                }
+                staged
+            },
+            cloudScheduler = { photoId, templateId, sourcePath, isRaw ->
+                scheduled += ScheduledCloud(photoId, templateId, sourcePath, isRaw)
+            }
+        )
+        val firstFile = sourceFile("cloud_snapshot_first.ARW")
+        val secondFile = sourceFile("cloud_snapshot_second.ARW")
+
+        val first = async(Dispatchers.Default) {
+            ingestor.onFileDownloaded(firstFile, 1, isRaw = true, isJpeg = false)
+        }
+        entered.await()
+        store.activePresetId = "b"
+        release.complete(Unit)
+        first.await()
+        ingestor.onFileDownloaded(secondFile, 2, isRaw = true, isJpeg = false)
+
+        assertEquals(
+            listOf(
+                ScheduledCloud(7L, "tpl_a", firstFile.absolutePath, true),
+                ScheduledCloud(7L, "tpl_b", secondFile.absolutePath, true)
+            ),
+            scheduled
+        )
+    }
+
+    @Test
+    fun shouldSnapshotThePresetBeforeAiPreparation_whenPresetSwitchesDuringPreparation() = runBlocking {
+        val subjectGraph = EditGraph(
+            tone = ToneOps(exposure = 0.5f, contrast = 8),
+            subject = SubjectOps(bgMode = SubjectBackgroundMode.SOLID)
+        )
+        val graphB = gradedGraph(contrast = 25)
+        val store = FakeEditStore(
+            presets = mapOf("a" to preset("a", subjectGraph), "b" to preset("b", graphB)),
+            activePresetId = "a"
+        )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val subjectStaged = File(temporaryFolder.root, "preview_subject_snapshot.jpg").apply { createNewFile() }
+        val plainStaged = File(temporaryFolder.root, "preview_plain_snapshot.jpg").apply { createNewFile() }
+        var prepared = 0
+        val committer = RecordingCommitter()
+        val ingestor = TetheredPhotoIngestor(
+            editStore = store,
+            committer = committer,
+            stagingDir = temporaryFolder.root,
+            renderPreview = { _, _, _, _ -> plainStaged },
+            renderPreviewWithSubject = { _, _, _, _, _ -> subjectStaged },
+            subjectPreparer = object : TetheredSubjectPresetPreparer {
+                override suspend fun prepare(
+                    sourcePath: String,
+                    isRaw: Boolean,
+                    graph: EditGraph
+                ): TetheredSubjectPreparation {
+                    prepared++
+                    entered.complete(Unit)
+                    release.await()
+                    return TetheredSubjectPreparation(SubjectMask(1, 1, floatArrayOf(1f)), byteArrayOf(1))
+                }
+            }
+        )
+
+        val first = async(Dispatchers.Default) {
+            ingestor.onFileDownloaded(sourceFile("prepare_first.ARW"), 1, isRaw = true, isJpeg = false)
+        }
+        entered.await()
+        store.activePresetId = "b"
+        release.complete(Unit)
+        val firstResult = first.await() as TetheredIngestResult.Ingested
+
+        assertEquals("a", firstResult.presetId)
+        val firstGraph = checkNotNull(EditGraphJsonCodec.decode(committer.commits[0].graphJson ?: ""))
+        assertEquals(SubjectBackgroundMode.SOLID, firstGraph.subject.bgMode)
+        assertEquals(0.5f, firstGraph.tone.exposure, 1e-4f)
+
+        val secondResult = ingestor.onFileDownloaded(
+            sourceFile("prepare_second.ARW"), 2, isRaw = true, isJpeg = false
+        ) as TetheredIngestResult.Ingested
+
+        assertEquals(1, prepared)
+        assertEquals("b", secondResult.presetId)
+        val secondGraph = checkNotNull(EditGraphJsonCodec.decode(committer.commits[1].graphJson ?: ""))
+        assertEquals(SubjectOps(), secondGraph.subject)
+        assertEquals(25, secondGraph.tone.contrast)
+    }
+
+    @Test
+    fun shouldPassTheNewIngestGraphAndRawFlagToThePreviewPipeline() = runBlocking {
+        val rawGraph = EditGraph(tone = ToneOps(exposure = 0.7f, contrast = 11))
+        val store = FakeEditStore(
+            presets = mapOf("p1" to preset("p1", rawGraph)),
+            activePresetId = "p1"
+        )
+        val staged = File(temporaryFolder.root, "preview_pipeline_raw.jpg").apply { createNewFile() }
+        var renderCalls = 0
+        var aiRenderCalls = 0
+        var seenSource: String? = null
+        var seenRaw: Boolean? = null
+        var seenGraph: EditGraph? = null
+        var seenOutDir: File? = null
+        val committer = RecordingCommitter()
+        val file = sourceFile("DSC07001.ARW")
+        val ingestor = TetheredPhotoIngestor(
+            editStore = store,
+            committer = committer,
+            stagingDir = temporaryFolder.root,
+            renderPreview = { sourcePath, isRaw, graph, outDir ->
+                renderCalls++
+                seenSource = sourcePath
+                seenRaw = isRaw
+                seenGraph = graph
+                seenOutDir = outDir
+                staged
+            },
+            renderPreviewWithAi = { _, _, _, _, _, _ ->
+                aiRenderCalls++
+                staged
+            }
+        )
+
+        val result = ingestor.onFileDownloaded(
+            file, objectHandle = CAMERA_HANDLE, isRaw = true, isJpeg = false
+        )
+
+        assertEquals(1, renderCalls)
+        assertEquals(0, aiRenderCalls)
+        assertEquals(file.absolutePath, seenSource)
+        assertEquals(true, seenRaw)
+        assertEquals(rawGraph, seenGraph)
+        assertEquals(rawGraph, EditGraphJsonCodec.decode(committer.commits.single().graphJson ?: ""))
+        assertTrue(
+            "the preview must be staged inside the ingest staging tree",
+            seenOutDir?.path?.contains(TetheredPhotoIngestor.STAGING_DIR_NAME) == true
+        )
+        assertTrue((result as TetheredIngestResult.Ingested).hasEdit)
+    }
+
+    @Test
+    fun shouldKeepThePortraitGraphIntact_whenIngestingAPortraitPreset() = runBlocking {
+        val portraitGraph = EditGraph(
+            tone = ToneOps(contrast = 6),
+            portrait = PortraitOps(skin = SkinOps(smooth = 45))
+        )
+        val store = FakeEditStore(
+            presets = mapOf("portrait" to preset("portrait", portraitGraph)),
+            activePresetId = "portrait"
+        )
+        val staged = File(temporaryFolder.root, "preview_portrait_pipeline.jpg").apply { createNewFile() }
+        var seenGraph: EditGraph? = null
+        val committer = RecordingCommitter()
+        val ingestor = ingestor(store, committer) { _, _, graph, _ ->
+            seenGraph = graph
+            staged
+        }
+
+        ingestor.onFileDownloaded(
+            sourceFile("portrait.jpg"), CAMERA_HANDLE, isRaw = false, isJpeg = true
+        )
+
+        assertEquals(portraitGraph, seenGraph)
+        assertEquals(
+            portraitGraph,
+            EditGraphJsonCodec.decode(committer.commits.single().graphJson ?: "")
+        )
     }
 
     private data class ScheduledCloud(
