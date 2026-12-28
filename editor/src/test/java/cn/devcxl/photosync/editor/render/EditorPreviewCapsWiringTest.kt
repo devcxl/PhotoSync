@@ -5,6 +5,7 @@ import java.io.File
 import android.app.Application
 import android.graphics.Bitmap
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -13,6 +14,10 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+
+import cn.devcxl.photosync.editor.domain.CropRect
+import cn.devcxl.photosync.editor.domain.EditGraph
+import cn.devcxl.photosync.editor.domain.GeometryOps
 
 /**
  * Seam under test: the preview-resolution setting reaching [EditorBitmapLoader] and
@@ -65,6 +70,47 @@ class EditorPreviewCapsWiringTest {
         val bitmapSource = source as EditorSource.BitmapSource
         assertTrue(maxOf(bitmapSource.full.width, bitmapSource.full.height) <= 1024)
         assertTrue(maxOf(bitmapSource.proxy.width, bitmapSource.proxy.height) <= 1024)
+        bitmapSource.release()
+    }
+
+    @Test
+    fun shouldCapTheLightBackgroundSourceAt1280AndProxyAt1024_whenGraphNeedsNoPassAResampling() {
+        val image = sourceImage()
+        val cap = EditorSourceLoader.backgroundPreviewDecodeCap(EditGraph())
+        val source = EditorSourceLoader.load(
+            sourcePath = image.absolutePath,
+            isRaw = false,
+            preferLinear = false,
+            previewMaxEdgePx = cap
+        )
+
+        assertNotNull(source)
+        val bitmapSource = source as EditorSource.BitmapSource
+        assertEquals(1280, maxOf(bitmapSource.full.width, bitmapSource.full.height))
+        assertEquals(1024, maxOf(bitmapSource.proxy.width, bitmapSource.proxy.height))
+        bitmapSource.release()
+    }
+
+    @Test
+    fun shouldCapTheResampledBackgroundSourceAt2048AndProxyAt1024_whenGraphNeedsPassAResampling() {
+        val image = sourceImage()
+        val graph = EditGraph(
+            geometry = GeometryOps(
+                crop = CropRect(left = 0.1f, top = 0.1f, right = 0.9f, bottom = 0.9f)
+            )
+        )
+        val cap = EditorSourceLoader.backgroundPreviewDecodeCap(graph)
+        val source = EditorSourceLoader.load(
+            sourcePath = image.absolutePath,
+            isRaw = false,
+            preferLinear = false,
+            previewMaxEdgePx = cap
+        )
+
+        assertNotNull(source)
+        val bitmapSource = source as EditorSource.BitmapSource
+        assertEquals(2048, maxOf(bitmapSource.full.width, bitmapSource.full.height))
+        assertEquals(1024, maxOf(bitmapSource.proxy.width, bitmapSource.proxy.height))
         bitmapSource.release()
     }
 

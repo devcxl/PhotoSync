@@ -214,11 +214,13 @@ object BackgroundPreviewRenderer {
         var cpuMs = 0L
         var route = ROUTE_NONE
         try {
+            val decodeCap = EditorSourceLoader.backgroundPreviewDecodeCap(graph)
             val acquireStartedAt = SystemClock.elapsedRealtime()
             val lease = RecentEditorSourceCache.shared.acquire(
                 sourcePath = sourcePath,
                 isRaw = isRaw,
-                preferLinear = true
+                preferLinear = true,
+                previewMaxEdgePx = decodeCap
             )
             acquireMs = SystemClock.elapsedRealtime() - acquireStartedAt
             if (lease == null) {
@@ -281,7 +283,8 @@ object BackgroundPreviewRenderer {
             val cpuLease = RecentEditorSourceCache.shared.acquire(
                 sourcePath = sourcePath,
                 isRaw = isRaw,
-                preferLinear = true
+                preferLinear = true,
+                previewMaxEdgePx = decodeCap
             )
             if (cpuLease == null) {
                 Timber.w("Background preview source could not be re-leased for the CPU renderer")
