@@ -42,7 +42,6 @@ import cn.devcxl.photosync.editor.contract.EditorHostRegistry
 import cn.devcxl.photosync.editor.domain.ActivePhotoEditRegistry
 import cn.devcxl.photosync.editor.storage.AiAssetStore
 import cn.devcxl.photosync.editor.domain.BuiltinPresets
-import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.editor.domain.EditGraphJsonCodec
 import cn.devcxl.photosync.editor.render.BackgroundPreviewRenderer
 import cn.devcxl.photosync.editor.render.ClassicTetheredSkyPresetPreparer
@@ -54,8 +53,6 @@ import cn.devcxl.photosync.editor.settings.EditorSettings
 import cn.devcxl.photosync.editor.vision.OrtSessionHost
 import cn.devcxl.photosync.editor.vision.OrtSessionManager
 import cn.devcxl.photosync.editor.settings.OrtSessionRuntimeConfig
-import cn.devcxl.photosync.editor.vision.SkyMask
-import cn.devcxl.photosync.editor.vision.SubjectMask
 import cn.devcxl.photosync.export.MediaStoreGallerySink
 import cn.devcxl.photosync.ptp.diagnostics.RollingPtpDiagnosticStore
 import cn.devcxl.photosync.ptp.diagnostics.SharedPrefsDiagnosticSaltStore
@@ -67,6 +64,7 @@ import cn.devcxl.photosync.settings.PromptTemplateReferences
 import cn.devcxl.photosync.receiver.UsbPermissionReceiver
 import cn.devcxl.photosync.receiver.UsbReceiver
 import cn.devcxl.photosync.tethered.TetheredCloudAutoEditor
+import cn.devcxl.photosync.tethered.TetheredPreviewPipeline
 import cn.devcxl.photosync.utils.ExtensionUtils
 import cn.devcxl.photosync.wrapper.RawWrapper
 
@@ -111,6 +109,9 @@ class App : Application() {
     /** The `LiveTetherPreset` ingest path, or `null` when the database is unavailable. */
     @Volatile
     private var tetheredIngestor: TetheredPhotoIngestor? = null
+
+    /** Shared optimized background-preview pipeline for tethered new-photo pre-renders. */
+    private val tetheredPreviewPipeline by lazy { TetheredPreviewPipeline(this, filesDir) }
 
     /** Completes once the cold-start staging cleanup and orphan asset sweep have finished. */
     private val startupAssetCleanup = CompletableDeferred<Unit>()
@@ -428,37 +429,21 @@ class App : Application() {
             ),
             stagingDir = cacheDir,
             renderPreview = { sourcePath, isRaw, graph, outDir ->
-                renderTetheredPreview(sourcePath, isRaw, graph, outDir)
+                tetheredPreviewPipeline.render(sourcePath, isRaw, graph, outDir)
             },
             renderPreviewWithSubject = { sourcePath, isRaw, graph, subjectMask, outDir ->
-                renderTetheredPreview(sourcePath, isRaw, graph, outDir, subjectMask)
+                tetheredPreviewPipeline.render(sourcePath, isRaw, graph, outDir, subjectMask)
             },
             subjectPreparer = tetheredSubjectPreparer,
             skyPreparer = tetheredSkyPreparer,
             renderPreviewWithAi = { sourcePath, isRaw, graph, subjectMask, skyMask, outDir ->
-                renderTetheredPreview(sourcePath, isRaw, graph, outDir, subjectMask, skyMask)
+                tetheredPreviewPipeline.render(
+                    sourcePath, isRaw, graph, outDir, subjectMask, skyMask
+                )
             },
             livePresetApplyAi = { appSettings.livePresetApplyAi },
             cloudScheduler = cloudAutoEditor
         )
-
-    private suspend fun renderTetheredPreview(
-        sourcePath: String,
-        isRaw: Boolean,
-        graph: EditGraph,
-        outDir: File,
-        subjectMask: SubjectMask? = null,
-        skyMask: SkyMask? = null
-    ): File? = BackgroundPreviewRenderer.renderToDir(
-        context = this,
-        filesDir = filesDir,
-        outDir = outDir,
-        sourcePath = sourcePath,
-        isRaw = isRaw,
-        graph = graph,
-        subjectMaskOverride = subjectMask,
-        skyMaskOverride = skyMask
-    )
 
     private suspend fun seedPresets(editStore: RoomEditStore) {
         try {
