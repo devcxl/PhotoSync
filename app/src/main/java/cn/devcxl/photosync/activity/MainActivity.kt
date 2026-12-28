@@ -404,6 +404,11 @@ class MainActivity : AppCompatActivity() {
         binding.root.keepScreenOn = appSettings.keepScreenOn
     }
 
+    override fun onStop() {
+        if (::darkroom.isInitialized) darkroom.cancelPendingApply()
+        super.onStop()
+    }
+
     override fun onPause() {
         super.onPause()
         // Covers the session where the user never swiped: the pager callback alone would not record
@@ -447,6 +452,7 @@ class MainActivity : AppCompatActivity() {
         binding.viewPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 adapter.getItem(position)?.id?.let(lastViewedPhoto::save)
+                darkroom.cancelPendingApply()
                 darkroom.endCompare()
                 currentPageZoomed = false
                 binding.zoomBadge.visibility = View.GONE
@@ -1097,6 +1103,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::darkroom.isInitialized) darkroom.cancelPendingApply()
         mainHandler.removeCallbacks(hideFeedbackRunnable)
         if (isFinishing && !isChangingConfigurations) {
             (application as App).clearTransferActive()
@@ -1377,6 +1384,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openEditorForCurrentPhoto() {
         if (adapter.itemCount == 0) return
+        darkroom.cancelPendingApply()
         val index = binding.viewPager.currentItem.coerceIn(0, adapter.itemCount - 1)
         val entity = adapter.getItem(index) ?: return
         val args = EditorLaunchArgs(

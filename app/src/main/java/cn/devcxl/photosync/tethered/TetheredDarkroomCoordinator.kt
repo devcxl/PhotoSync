@@ -71,6 +71,9 @@ internal class TetheredDarkroomCoordinator(
     /** Ends any active Before/After comparison (e.g. when swiping to another page). */
     fun endCompare() = compare.clear()
 
+    /** Cancels an in-flight preset apply and discards its unpublished files. */
+    fun cancelPendingApply() = darkroom.cancelPendingApply()
+
     /** Repaints the strip for the current page. */
     fun refreshQuickStrip() = quickStrip.refresh(darkroom.currentGraph())
 
