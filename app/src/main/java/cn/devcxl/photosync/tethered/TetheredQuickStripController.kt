@@ -64,6 +64,8 @@ internal class TetheredQuickStripController(
     private var collapsed: Boolean = true
     private var applyingChipActive: Boolean = false
     private var applyingPresetId: String? = null
+    private var selectionOverrideActive: Boolean = false
+    private var selectionOverridePresetId: String? = null
 
     init {
         binding.quickStripToggleHandle.setOnClickListener { setCollapsed(!collapsed, animate = true) }
@@ -108,10 +110,17 @@ internal class TetheredQuickStripController(
         renderCompareButton()
     }
 
-    /** Shows or clears an inline circular spinner on the preset chip currently rendering. */
+    /**
+     * Shows or clears the inline circular spinner on the latest tapped chip.
+     *
+     * While an apply is active the tapped chip stays selected even before the database row
+     * changes; clearing it falls back to the graph persisted for the current photo.
+     */
     fun setApplyingPreset(active: Boolean, presetId: String?) {
         applyingChipActive = active
         applyingPresetId = if (active) presetId else null
+        selectionOverrideActive = active
+        selectionOverridePresetId = if (active) presetId else null
         markSelectedChip(host.currentGraph())
     }
 
@@ -195,7 +204,6 @@ internal class TetheredQuickStripController(
     }
 
     private fun onChipTapped(preset: UserPresetRecord?) {
-        if (applyingChipActive) return
         val photoId = host.currentPhotoId()
         val graph = if (photoId == null) {
             null
@@ -203,6 +211,15 @@ internal class TetheredQuickStripController(
             PresetGraphMerger.resetToOriginal(host.currentGraph())
         } else {
             resolvePresetGraph(preset) ?: return
+        }
+        if (photoId != null && graph != null) {
+            // Select the tapped chip immediately; the host's apply job decides whether the
+            // database catches up or the selection rolls back to the saved graph.
+            selectionOverrideActive = true
+            selectionOverridePresetId = preset?.id
+            applyingChipActive = true
+            applyingPresetId = preset?.id
+            markSelectedChip(host.currentGraph())
         }
         host.onPresetSelected(photoId, graph, preset?.id, preset?.name)
     }
@@ -214,16 +231,25 @@ internal class TetheredQuickStripController(
     }
 
     private fun markSelectedChip(currentGraph: EditGraph) {
-        val matched = PresetGraphMerger.matchingPresetId(
+        val graphMatched = PresetGraphMerger.matchingPresetId(
             currentGraph,
             presets.map { it.id to it.graphSubsetJson }
-        ) ?: activePresetId
+        )
+        // A displayed photo reflects its saved graph only; the tethered preset is a fallback for
+        // the empty library, where no photo row exists to carry a look.
+        val matched = graphMatched ?: if (host.currentPhotoId() == null) activePresetId else null
         val neutral = matched == null && PresetGraphMerger.hasNeutralPresetAxes(currentGraph)
         for (chip in chips) {
-            val selected = if (chip.presetId == null) neutral else chip.presetId == matched
+            val selected = if (selectionOverrideActive) {
+                chip.presetId == selectionOverridePresetId
+            } else if (chip.presetId == null) {
+                neutral
+            } else {
+                chip.presetId == matched
+            }
             val loading = applyingChipActive && chip.presetId == applyingPresetId
             QuickChipFactory.applySelection(context, chip, selected = selected, loading = loading)
-            chip.root.isEnabled = !applyingChipActive
+            chip.root.isEnabled = true
         }
     }
 
