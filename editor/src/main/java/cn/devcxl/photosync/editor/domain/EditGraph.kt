@@ -524,6 +524,17 @@ data class EditGraph(
     fun requiresPassAGeometry(hasWarp: Boolean = false): Boolean =
         !geometry.isIdentity() || effects.ca.hasLateralCa() || hasWarp
 
+    /**
+     * True when the graph needs — or may produce — a Pass A resample before portrait analysis
+     * has run: geometry/lateral CA, liquify, or face/body reshaping that yields a warp field.
+     *
+     * Skin-only portrait edits render in Pass C and do not request a Pass A resample.
+     */
+    fun requiresPassAGeometryForDecode(): Boolean =
+        requiresPassAGeometry(
+            hasWarp = !portrait.reshape.isIdentity() || !portrait.body.isIdentity()
+        )
+
     companion object {
         const val CURRENT_SCHEMA_VERSION = 2
     }

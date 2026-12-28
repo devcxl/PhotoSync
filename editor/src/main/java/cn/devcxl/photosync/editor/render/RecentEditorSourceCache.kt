@@ -18,8 +18,9 @@ import timber.log.Timber
 /**
  * Single-entry cache for the decode of the most recently opened photo's [EditorSource].
  *
- * The gallery preloads the newest photo through [preload] and the editor acquires the same source
- * when it opens. A cache hit hands out a new [EditorSourceLease] over the shared [EditorSource];
+ * Serves only [BackgroundPreviewRenderer] (main-screen previews and live-tether ingest staging);
+ * the editor session loads its own source through [EditorSourceLoader.load] and never touches this
+ * cache. A cache hit hands out a new [EditorSourceLease] over the shared [EditorSource];
  * [EditorSource.BitmapSource] pixels are recycled only when the last lease closes *and* the cache
  * has dropped its own reference, so an evicted entry that is still on screen stays intact.
  *
@@ -44,8 +45,12 @@ import timber.log.Timber
  * stale metadata; the decode is retried once, then abandoned.
  */
 class RecentEditorSourceCache internal constructor(
-    private val decode: (sourcePath: String, isRaw: Boolean, preferLinear: Boolean) -> EditorSource? =
-        EditorSourceLoader::load,
+    private val decode: (
+        sourcePath: String,
+        isRaw: Boolean,
+        preferLinear: Boolean,
+        previewMaxEdgePx: Int
+    ) -> EditorSource? = EditorSourceLoader::load,
     private val readMetadata: (sourcePath: String) -> SourceFileMetadata? = ::readSourceFileMetadata,
     private val releaseSource: (EditorSource) -> Unit = { it.release() },
     private val rawDecodeMutex: Mutex = BakeConcurrencyGate.rawBakeMutex,
@@ -67,8 +72,13 @@ class RecentEditorSourceCache internal constructor(
      * Safe to call from a main-thread coroutine: decoding switches to [ioDispatcher]. Cancelling the
      * call cancels the wait for [rawDecodeMutex] and releases a decode that already finished.
      */
-    suspend fun preload(sourcePath: String, isRaw: Boolean, preferLinear: Boolean) {
-        acquire(sourcePath, isRaw, preferLinear)?.close()
+    suspend fun preload(
+        sourcePath: String,
+        isRaw: Boolean,
+        preferLinear: Boolean,
+        previewMaxEdgePx: Int = EditorSourceLoader.LINEAR_PREVIEW_MAX_EDGE_PX
+    ) {
+        acquire(sourcePath, isRaw, preferLinear, previewMaxEdgePx)?.close()
     }
 
     /**
@@ -82,7 +92,8 @@ class RecentEditorSourceCache internal constructor(
     internal suspend fun acquire(
         sourcePath: String,
         isRaw: Boolean,
-        preferLinear: Boolean
+        preferLinear: Boolean,
+        previewMaxEdgePx: Int = EditorSourceLoader.LINEAR_PREVIEW_MAX_EDGE_PX
     ): EditorSourceLease? {
         // withContext can complete its block and still throw while resuming on the caller's
         // dispatcher when the coroutine is cancelled ("prompt cancellation"). Without a holder the
@@ -90,7 +101,7 @@ class RecentEditorSourceCache internal constructor(
         val handoff = AtomicReference<EditorSourceLease?>(null)
         return try {
             val lease = withContext(ioDispatcher) {
-                acquireOnIo(sourcePath, isRaw, preferLinear)?.also(handoff::set)
+                acquireOnIo(sourcePath, isRaw, preferLinear, previewMaxEdgePx)?.also(handoff::set)
             }
             handoff.set(null)
             lease
@@ -103,15 +114,18 @@ class RecentEditorSourceCache internal constructor(
     private suspend fun acquireOnIo(
         sourcePath: String,
         isRaw: Boolean,
-        preferLinear: Boolean
+        preferLinear: Boolean,
+        previewMaxEdgePx: Int
     ): EditorSourceLease? {
         if (sourcePath.isBlank()) return null
+        val previewCap = previewMaxEdgePx.coerceAtLeast(1)
         val metadata = readMetadata(sourcePath)
         if (metadata == null) {
             forgetPath(sourcePath)
             return null
         }
-        takeCached(keyOf(sourcePath, isRaw, preferLinear, metadata))?.let { return leaseOf(it) }
+        takeCached(keyOf(sourcePath, isRaw, preferLinear, previewCap, metadata))
+            ?.let { return leaseOf(it) }
         return loadMutex.withLock {
             // The fast-path metadata above may be stale by now if this caller waited for the lock,
             // so re-read it before building the key the decode will be cached under.
@@ -121,7 +135,7 @@ class RecentEditorSourceCache internal constructor(
                     forgetPath(sourcePath)
                     return@withLock null
                 }
-                val key = keyOf(sourcePath, isRaw, preferLinear, freshMetadata)
+                val key = keyOf(sourcePath, isRaw, preferLinear, previewCap, freshMetadata)
                 takeCached(key)?.let { return@withLock leaseOf(it) }
                 when (val outcome = load(key)) {
                     is LoadOutcome.Loaded -> return@withLock outcome.lease
@@ -156,6 +170,7 @@ class RecentEditorSourceCache internal constructor(
         sourcePath: String,
         isRaw: Boolean,
         preferLinear: Boolean,
+        previewMaxEdgePx: Int,
         metadata: SourceFileMetadata
     ): EditorSourceKey = EditorSourceKey(
         sourcePath = sourcePath,
@@ -166,6 +181,7 @@ class RecentEditorSourceCache internal constructor(
             // preferLinear only changes the output of a RAW decode; JPEG keys stay stable when the
             // GLES 3.0 capability of the next editor session differs.
             preferLinear = isRaw && preferLinear,
+            previewMaxEdgePx = previewMaxEdgePx,
             decodeProfile = EditorSourceLoader.DECODE_PROFILE_ID
         )
     )
@@ -263,7 +279,12 @@ class RecentEditorSourceCache internal constructor(
     }
 
     private fun decodeSafely(key: EditorSourceKey, isRaw: Boolean): EditorSource? = try {
-        decode(key.sourcePath, isRaw, key.decodeOptions.preferLinear)
+        decode(
+            key.sourcePath,
+            isRaw,
+            key.decodeOptions.preferLinear,
+            key.decodeOptions.previewMaxEdgePx
+        )
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (oom: OutOfMemoryError) {
@@ -315,7 +336,7 @@ class RecentEditorSourceCache internal constructor(
         private const val MAX_DECODE_ATTEMPTS = 2
 
         /**
-         * Process-wide cache shared by the gallery preloader and the editor activity.
+         * Process-wide cache shared by the background preview renderer callers.
          */
         val shared: RecentEditorSourceCache = RecentEditorSourceCache()
     }
@@ -371,11 +392,14 @@ internal data class EditorSourceKey(
  * Output-affecting decode options.
  *
  * @property preferLinear True when 16-bit linear RAW texels were requested (always false for JPEG).
+ * @property previewMaxEdgePx Long-edge cap of the full preview decode; switching between the 1280
+ *   and 2048 background-preview caps re-decodes instead of hitting the other cap's entry.
  * @property decodeProfile Fingerprint of the hard-wired preview/proxy caps in the loaders.
  */
 internal data class SourceDecodeOptions(
     val preferLinear: Boolean,
-    val decodeProfile: String
+    val decodeProfile: String,
+    val previewMaxEdgePx: Int
 )
 
 /** File identity fields used to decide whether a cached decode is still current. */

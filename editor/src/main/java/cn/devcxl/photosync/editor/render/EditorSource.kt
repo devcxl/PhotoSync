@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 
 import timber.log.Timber
 
+import cn.devcxl.photosync.editor.domain.EditGraph
 import cn.devcxl.photosync.wrapper.LinearRawBuffer
 import cn.devcxl.photosync.wrapper.RawWrapper
 
@@ -65,16 +66,38 @@ internal object EditorSourceLoader {
     /** Longest edge of the drag proxy derived from the linear preview. */
     internal const val LINEAR_PROXY_MAX_EDGE_PX = 1024
 
+    /** Long-edge decode cap for background previews whose graph needs no Pass A resampling. */
+    internal const val BACKGROUND_PREVIEW_MAX_EDGE_PX = 1280
+
+    /** Long-edge decode cap for background previews whose graph resamples in Pass A. */
+    internal const val BACKGROUND_PREVIEW_RESAMPLED_MAX_EDGE_PX = 2048
+
     /**
-     * Fingerprint of everything [load] bakes into its output besides the file content: the linear
-     * preview/proxy caps above and the matching 2048/1024px caps in `EditorBitmapLoader`.
+     * Fingerprint of everything [load] bakes into its output besides the file content: the
+     * preview/proxy caps above, the adaptive background-preview caps and the matching caps in
+     * `EditorBitmapLoader`.
      *
      * [RecentEditorSourceCache] includes it in its key, so bump this string whenever one of those
-     * default caps changes; otherwise a source decoded with the old caps could be reused. The editor
+     * caps changes; otherwise a source decoded with the old caps could be reused. The editor
      * session passes its user-selected preview edge explicitly and never caches through this
      * process-wide profile, so a setting change cannot hit a stale entry.
      */
-    internal const val DECODE_PROFILE_ID = "preview-2048-linear-2048-proxy-1024-v1"
+    internal const val DECODE_PROFILE_ID = "preview-adaptive-2048-1280-linear-2048-proxy-1024-v2"
+
+    /**
+     * Long-edge decode cap for the background preview of [graph].
+     *
+     * Graphs that do not resample in Pass A only produce a 1280px preview, so decoding past 1280
+     * wastes memory and RAW demosaic time. Graphs that crop, rotate, straighten, perspective-warp,
+     * liquify, correct lateral CA or apply portrait displacement keep 2048 so the resampled 1280
+     * output stays sharp.
+     */
+    fun backgroundPreviewDecodeCap(graph: EditGraph): Int =
+        if (graph.requiresPassAGeometryForDecode()) {
+            BACKGROUND_PREVIEW_RESAMPLED_MAX_EDGE_PX
+        } else {
+            BACKGROUND_PREVIEW_MAX_EDGE_PX
+        }
 
     /**
      * Loads [sourcePath] into an [EditorSource], preferring a 16-bit linear decode for RAW files

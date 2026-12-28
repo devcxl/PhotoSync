@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -31,17 +32,27 @@ class RecentEditorSourceCacheTest {
 
     private val metadata = mutableMapOf<String, SourceFileMetadata>()
     private val decodeCalls = AtomicInteger()
+    private val decodeInvocations: MutableList<DecodeInvocation> =
+        Collections.synchronizedList(mutableListOf())
     private val released: MutableList<EditorSource> = Collections.synchronizedList(mutableListOf())
+
+    private data class DecodeInvocation(
+        val sourcePath: String,
+        val isRaw: Boolean,
+        val preferLinear: Boolean,
+        val previewMaxEdgePx: Int
+    )
 
     private fun newCache(
         ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
         rawDecodeMutex: Mutex = Mutex(),
         readMetadata: ((String) -> SourceFileMetadata?)? = null,
-        decode: (String, Boolean, Boolean) -> EditorSource? = { _, _, _ -> linearSource() }
+        decode: (String, Boolean, Boolean, Int) -> EditorSource? = { _, _, _, _ -> linearSource() }
     ): RecentEditorSourceCache = RecentEditorSourceCache(
-        decode = { path, isRaw, preferLinear ->
+        decode = { path, isRaw, preferLinear, previewMaxEdgePx ->
             decodeCalls.incrementAndGet()
-            decode(path, isRaw, preferLinear)
+            decodeInvocations += DecodeInvocation(path, isRaw, preferLinear, previewMaxEdgePx)
+            decode(path, isRaw, preferLinear, previewMaxEdgePx)
         },
         readMetadata = readMetadata ?: { metadata[it] },
         releaseSource = { released += it },
@@ -267,7 +278,7 @@ class RecentEditorSourceCacheTest {
         metadata[jpegPath] = meta()
         val started = CountDownLatch(1)
         val gate = CountDownLatch(1)
-        val cache = newCache(decode = { _, _, _ ->
+        val cache = newCache(decode = { _, _, _, _ ->
             started.countDown()
             gate.await()
             linearSource()
@@ -291,7 +302,7 @@ class RecentEditorSourceCacheTest {
         metadata[jpegPath] = meta()
         val started = CountDownLatch(1)
         val gate = CountDownLatch(1)
-        val cache = newCache(decode = { _, _, _ ->
+        val cache = newCache(decode = { _, _, _, _ ->
             started.countDown()
             gate.await()
             linearSource()
@@ -319,7 +330,7 @@ class RecentEditorSourceCacheTest {
         metadata[jpegPath] = meta()
         val started = CountDownLatch(1)
         val gate = CountDownLatch(1)
-        val cache = newCache(decode = { _, _, _ ->
+        val cache = newCache(decode = { _, _, _, _ ->
             started.countDown()
             gate.await()
             linearSource()
@@ -376,7 +387,7 @@ class RecentEditorSourceCacheTest {
     fun shouldDiscardAndRetry_whenFileIdentityChangesDuringDecode() = runBlocking {
         metadata[jpegPath] = meta(size = 1024L)
         val decodedSources = mutableListOf<EditorSource>()
-        val cache = newCache(decode = { _, _, _ ->
+        val cache = newCache(decode = { _, _, _, _ ->
             val source = linearSource()
             decodedSources += source
             if (decodedSources.size == 1) {
@@ -441,6 +452,138 @@ class RecentEditorSourceCacheTest {
         val hit = checkNotNull(cache.acquire(jpegPath, isRaw = false, preferLinear = true))
         assertEquals(1, decodeCalls.get())
         hit.close()
+    }
+
+    @Test
+    fun shouldReuseHit_whenPreviewMaxEdgePxMatches() = runBlocking {
+        metadata[jpegPath] = meta()
+        val cache = newCache()
+
+        val first = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+        val second = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+
+        assertEquals(1, decodeCalls.get())
+        assertEquals(1280, decodeInvocations.single().previewMaxEdgePx)
+        assertSame(first.source, second.source)
+        first.close()
+        second.close()
+        assertEquals(0, released.size)
+    }
+
+    @Test
+    fun shouldDecodeAgainOnce_whenPreviewMaxEdgePxSwitchesAndKeepSingleEntry() = runBlocking {
+        metadata[jpegPath] = meta()
+        val cache = newCache()
+
+        val light = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+        light.close()
+
+        val full = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 2048)
+        )
+        assertEquals(2, decodeCalls.get())
+        assertEquals(1, released.size)
+        assertEquals(2048, decodeInvocations.last().previewMaxEdgePx)
+
+        val fullHit = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 2048)
+        )
+        assertEquals(2, decodeCalls.get())
+        assertSame(full.source, fullHit.source)
+        full.close()
+        fullHit.close()
+        assertEquals(1, released.size)
+
+        val lightAgain = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+        assertEquals(3, decodeCalls.get())
+        assertEquals(2, released.size)
+        assertEquals(listOf(1280, 2048, 1280), decodeInvocations.map { it.previewMaxEdgePx })
+        lightAgain.close()
+    }
+
+    @Test
+    fun shouldDecodeJpegWithRequestedCap_whenAcquiringJpeg() = runBlocking {
+        metadata[jpegPath] = meta()
+        val cache = newCache()
+
+        val lease = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+
+        val invocation = decodeInvocations.single()
+        assertEquals(jpegPath, invocation.sourcePath)
+        assertEquals(false, invocation.isRaw)
+        assertEquals(false, invocation.preferLinear)
+        assertEquals(1280, invocation.previewMaxEdgePx)
+        val options = checkNotNull(lease.key).decodeOptions
+        assertEquals(false, options.preferLinear)
+        assertEquals(1280, options.previewMaxEdgePx)
+        assertEquals(EditorSourceLoader.DECODE_PROFILE_ID, options.decodeProfile)
+        lease.close()
+    }
+
+    @Test
+    fun shouldDecodeRawLinearlyWithRequestedCap_whenAcquiringRaw() = runBlocking {
+        metadata[rawPath] = meta()
+        val cache = newCache()
+
+        val light = checkNotNull(
+            cache.acquire(rawPath, isRaw = true, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+        val lightInvocation = decodeInvocations.single()
+        assertEquals(rawPath, lightInvocation.sourcePath)
+        assertEquals(true, lightInvocation.isRaw)
+        assertEquals(true, lightInvocation.preferLinear)
+        assertEquals(1280, lightInvocation.previewMaxEdgePx)
+        val lightOptions = checkNotNull(light.key).decodeOptions
+        assertEquals(true, lightOptions.preferLinear)
+        assertEquals(1280, lightOptions.previewMaxEdgePx)
+        light.close()
+
+        val full = checkNotNull(
+            cache.acquire(rawPath, isRaw = true, preferLinear = true, previewMaxEdgePx = 2048)
+        )
+        assertEquals(2, decodeCalls.get())
+        val fullInvocation = decodeInvocations.last()
+        assertEquals(rawPath, fullInvocation.sourcePath)
+        assertEquals(true, fullInvocation.isRaw)
+        assertEquals(true, fullInvocation.preferLinear)
+        assertEquals(2048, fullInvocation.previewMaxEdgePx)
+        val fullOptions = checkNotNull(full.key).decodeOptions
+        assertEquals(true, fullOptions.preferLinear)
+        assertEquals(2048, fullOptions.previewMaxEdgePx)
+        full.close()
+    }
+
+    @Test
+    fun shouldNotMatchCachedEntry_whenDecodeProfileIsLegacy() = runBlocking {
+        metadata[jpegPath] = meta()
+        val cache = newCache()
+
+        val lease = checkNotNull(
+            cache.acquire(jpegPath, isRaw = false, preferLinear = true, previewMaxEdgePx = 1280)
+        )
+
+        val key = checkNotNull(lease.key)
+        val legacyProfile = "preview-2048-linear-2048-proxy-1024-v1"
+        assertNotEquals(legacyProfile, EditorSourceLoader.DECODE_PROFILE_ID)
+        val legacyKey = key.copy(
+            decodeOptions = key.decodeOptions.copy(decodeProfile = legacyProfile)
+        )
+        assertNotEquals(legacyKey, key)
+        val otherCapKey = key.copy(
+            decodeOptions = key.decodeOptions.copy(previewMaxEdgePx = 2048)
+        )
+        assertNotEquals(otherCapKey, key)
+        lease.close()
     }
 
     /** Queues continuations so a test can cancel between block completion and the caller resume. */
