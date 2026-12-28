@@ -46,11 +46,11 @@ internal object BakePortraitSupport {
     private const val MODEL_DIRECTORY = "models"
 
     /**
-     * Fingerprint of the proxy decode plus segmentation pipeline. Bump it when the analysis
-     * resolution, the bundled assets or the mask post-processing change, so entries computed by an
-     * older pipeline can never be reused.
+     * Fingerprint of the independent 512px analysis input decode plus segmentation pipeline. Bump
+     * it when the analysis input path, resolution, the bundled assets or the mask post-processing
+     * change, so entries computed by an older pipeline can never be reused.
      */
-    private const val PREVIEW_ANALYSIS_PROFILE = "portrait-preview-analysis-v1"
+    internal const val PREVIEW_ANALYSIS_PROFILE = "portrait-preview-analysis-v2"
 
     data class ResolvedPortrait(
         val warpField: WarpDisplacementField?,
@@ -102,9 +102,10 @@ internal object BakePortraitSupport {
      * [graph] on every call, so a slider drag or a liquify stroke is never served from the cache.
      *
      * Entries are invalidated by the source file identity (path, size, mtime, RAW flag), the
-     * downloaded-model identity and the analysis environment (delegate, proxy size, pipeline
-     * profile); a failed analysis is not stored, so the next preview retries, and a source without a
-     * stable identity (missing or empty file) yields the liquify-only fallback without decoding.
+     * downloaded-model identity and the analysis environment (delegate, analysis input size,
+     * pipeline profile); a failed analysis is not stored, so the next preview retries, and a source
+     * without a stable identity (missing or empty file) yields the liquify-only fallback without
+     * decoding.
      * When the photo, the model or the environment changed *while* the pass ran, the cache raises
      * [cn.devcxl.photosync.editor.vision.PortraitIdentityDriftException] instead of returning that
      * pass: the caller abandons the render (keeping the previously published preview) and retries
@@ -115,6 +116,11 @@ internal object BakePortraitSupport {
      * cancelled while waiting leaves immediately, and one cancelled during the pass does not publish
      * its result. The blocking decode and MediaPipe pass run on [Dispatchers.IO], which this function
      * switches to before entering the cache. See [PortraitPreviewCache] for the memory-pressure hook.
+     *
+     * The optional [analysisInput] is the independent 512px bitmap prefetched alongside the main
+     * source decode. It is consumed by this call (recycled after the pass, on a cache hit, or when
+     * the identity is unusable); a wrapper carrying `null` means the prefetch already failed and
+     * must not be retried, while an omitted input decodes the same 512px input on demand.
      *
      * @throws cn.devcxl.photosync.editor.vision.PortraitIdentityDriftException when the source file,
      *   the downloaded model or the analysis environment changed during the pass; recoverable by
@@ -127,29 +133,39 @@ internal object BakePortraitSupport {
         isRaw: Boolean,
         graph: EditGraph,
         liquifyMesh: LiquifyMesh?,
-        source: EditorSource? = null
+        analysisInput: PortraitAnalysisBitmap? = null
     ): ResolvedPortrait {
-        if (graph.portrait.isIdentity()) {
-            return ResolvedPortrait(warpField = liquifyMesh, skinMask = null)
-        }
-        val modelFile = modelFile(filesDir)
-        val snapshot = withContext(Dispatchers.IO) {
-            PortraitPreviewCache.analysis(
-                // Derived under the analysis mutex right before the pass, and again right after it:
-                // a file replaced or a model that finished downloading in between makes the result
-                // unstable, and the cache must not keep it.
-                keyOf = { previewAnalysisKey(context, sourcePath, isRaw, modelFile(filesDir)) },
-                produce = { analyzeForPreview(context, modelFile, sourcePath, isRaw, source) }
+        try {
+            if (graph.portrait.isIdentity()) {
+                return ResolvedPortrait(warpField = liquifyMesh, skinMask = null)
+            }
+            val modelFile = modelFile(filesDir)
+            val snapshot = withContext(Dispatchers.IO) {
+                PortraitPreviewCache.analysis(
+                    // Derived under the analysis mutex right before the pass, and again right after
+                    // it: a file replaced or a model that finished downloading in between makes the
+                    // result unstable, and the cache must not keep it.
+                    keyOf = { previewAnalysisKey(context, sourcePath, isRaw, modelFile(filesDir)) },
+                    produce = {
+                        analyzeForPreview(context, modelFile, sourcePath, isRaw, analysisInput)
+                    }
+                )
+            } ?: return ResolvedPortrait(warpField = liquifyMesh, skinMask = null)
+            return composeResolvedPortrait(
+                snapshot.toAnalysis(graph.portrait.body),
+                graph,
+                liquifyMesh
             )
-        } ?: return ResolvedPortrait(warpField = liquifyMesh, skinMask = null)
-        return composeResolvedPortrait(snapshot.toAnalysis(graph.portrait.body), graph, liquifyMesh)
+        } finally {
+            analysisInput?.close()
+        }
     }
 
     /**
      * Builds the cache key from everything that can change the inference output, or `null` when the
      * source has no stable identity (missing file) and therefore must not be cached.
      */
-    private fun previewAnalysisKey(
+    internal fun previewAnalysisKey(
         context: Context,
         sourcePath: String,
         isRaw: Boolean,
@@ -223,17 +239,23 @@ internal object BakePortraitSupport {
      * and this pass is used immediately, and the identity check the cache runs right after the pass
      * then sees the new model and refuses to store the result — never a wrong entry.
      *
-     * The already-decoded [source] is reused when the caller has one: decoding the file a second time
-     * costs a full LibRaw pass for RAW photos, which is the dominant latency of a portrait preview.
+     * The analysis uses the independent 512px input prefetched by the caller when present. An
+     * omitted input decodes the same independent 512px input on demand; the decode never reuses the
+     * main preview decode, so the analysis cannot serialize behind it.
      */
     private fun analyzeForPreview(
         context: Context,
         modelFile: File,
         sourcePath: String,
         isRaw: Boolean,
-        source: EditorSource?
+        analysisInput: PortraitAnalysisBitmap?
     ): PortraitAnalysisSnapshot? {
-        val bitmap = analysisBitmap(source) ?: decodeAnalysisBitmap(sourcePath, isRaw) ?: return null
+        val bitmap = if (analysisInput != null) {
+            analysisInput.bitmap
+        } else {
+            PortraitAnalysisInput.decode(sourcePath, isRaw)
+        }
+        if (bitmap == null || bitmap.isRecycled) return null
         val engine = acquirePreviewEngine(context, modelFile)
         try {
             if (modelFile.isFile) {
@@ -245,44 +267,6 @@ internal object BakePortraitSupport {
             return PortraitAnalysisSnapshot.from(analysis)
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
-        }
-    }
-
-    /**
-     * Builds the analysis bitmap from the already-decoded [source], or `null` when it cannot.
-     *
-     * Always returns a throw-away bitmap: the caller recycles it after the analysis, and the source's
-     * proxy belongs to the shared source cache.
-     */
-    private fun analysisBitmap(source: EditorSource?): Bitmap? = when (source) {
-        null -> null
-        is EditorSource.BitmapSource -> scaleToAnalysisSize(source.proxy)
-        is EditorSource.LinearRawSource -> {
-            val small = source.proxy.downscaledTo(ANALYSIS_MAX_EDGE_PX)
-            Bitmap.createBitmap(
-                LinearRawPreviewRenderer.renderArgb(
-                    source = small,
-                    graph = EditGraph(),
-                    fullResolutionShortEdge = ANALYSIS_MAX_EDGE_PX
-                ),
-                small.width,
-                small.height,
-                Bitmap.Config.ARGB_8888
-            )
-        }
-    }
-
-    /** Returns an analysis-sized copy of [bitmap]; the caller must never recycle the original. */
-    private fun scaleToAnalysisSize(bitmap: Bitmap): Bitmap? {
-        if (bitmap.isRecycled) return null
-        val shortEdge = minOf(bitmap.width, bitmap.height).coerceAtLeast(1)
-        val scale = (ANALYSIS_MAX_EDGE_PX.toFloat() / shortEdge).coerceAtMost(1.0f)
-        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
-        return if (width == bitmap.width && height == bitmap.height) {
-            bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        } else {
-            Bitmap.createScaledBitmap(bitmap, width, height, true)
         }
     }
 
