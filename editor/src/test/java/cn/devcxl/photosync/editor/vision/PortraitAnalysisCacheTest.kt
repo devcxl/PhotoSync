@@ -35,6 +35,33 @@ import cn.devcxl.photosync.editor.domain.BodyWarpSolver
 class PortraitAnalysisCacheTest {
 
     @Test
+    fun shouldSerializeExclusiveEngineWorkWithAnalysis() = runBlocking {
+        val cache = PortraitAnalysisCache()
+        val order = mutableListOf<String>()
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val exclusive = launch(Dispatchers.Default) {
+            cache.runExclusive {
+                order += "exclusive-start"
+                entered.complete(Unit)
+                release.await()
+                order += "exclusive-end"
+            }
+        }
+        entered.await()
+        val analysis = launch(Dispatchers.Default) {
+            cache.get({ KEY }, { order += "analysis"; snapshot(1.0f) })
+        }
+        delay(50)
+        assertEquals(listOf("exclusive-start"), order)
+        release.complete(Unit)
+        exclusive.join()
+        analysis.join()
+        assertEquals(listOf("exclusive-start", "exclusive-end", "analysis"), order)
+    }
+
+    @Test
     fun shouldReuseTheAnalysis_whenKeyAndIdentityAreStable() = runBlocking {
         val cache = PortraitAnalysisCache()
         val calls = AtomicInteger()

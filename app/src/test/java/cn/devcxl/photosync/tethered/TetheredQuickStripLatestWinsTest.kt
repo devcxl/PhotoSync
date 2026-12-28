@@ -143,8 +143,6 @@ class TetheredQuickStripLatestWinsTest {
             override fun currentPhotoId(): Long? = darkroom.currentPhotoId()
 
             override fun canCompareCurrent(): Boolean = darkroom.canCompareCurrent()
-
-            override fun prewarmPortrait() = Unit
         }
         quickStrip = TetheredQuickStripController(context, binding, owner, stripHost)
         darkroom = TetheredDarkroomHost(
@@ -178,6 +176,26 @@ class TetheredQuickStripLatestWinsTest {
         EditorHostRegistry.editStore = null
         File(application.filesDir, "edits").deleteRecursively()
         idleMain()
+    }
+
+    @Test
+    fun shouldOnlyToggleVisibility_whenPresetStripExpandedAndCollapsed() {
+        assertEquals(View.GONE, binding.quickPresetChipScroll.visibility)
+        val sourceModified = sourceFile.lastModified()
+
+        quickStrip.setCollapsed(false, animate = false)
+        assertEquals(View.VISIBLE, binding.quickPresetChipScroll.visibility)
+        drainIo()
+        idleMain()
+
+        quickStrip.setCollapsed(true, animate = false)
+        assertEquals(View.GONE, binding.quickPresetChipScroll.visibility)
+        drainIo()
+        idleMain()
+
+        assertTrue("expanding must not render or analyse the current photo", renderCalls.isEmpty())
+        assertTrue("expanding must not touch the source file", store.saves.isEmpty())
+        assertEquals(sourceModified, sourceFile.lastModified())
     }
 
     @Test

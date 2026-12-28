@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 import cn.devcxl.photosync.activity.MainLooperTransferStatusScheduler
+import cn.devcxl.photosync.activity.PortraitEngineWarmup
 import cn.devcxl.photosync.activity.TransferStatusController
 import cn.devcxl.photosync.activity.TransferStatusUiState
 import cn.devcxl.photosync.data.AppDatabase
@@ -214,6 +215,19 @@ class App : Application() {
 
     /** Photo ids that arrived from the camera while the app was already running. */
     val syncedPhotoEvents: SharedFlow<Long> = tetheredPhotoEvents.asSharedFlow()
+
+    /**
+     * Warms the process-wide MediaPipe portrait engine once after the main screen's first frame.
+     *
+     * The single instance keeps the attempt process-wide; the background scope outlives Activity
+     * recreation, and `BackgroundPreviewRenderer` still initializes lazily if this attempt fails.
+     */
+    internal val portraitEngineWarmup: PortraitEngineWarmup by lazy {
+        PortraitEngineWarmup(
+            scope = applicationScope,
+            warmEngine = { BackgroundPreviewRenderer.warmPortraitEngine(this, filesDir) }
+        )
+    }
 
     companion object {
         private var instance: App? = null

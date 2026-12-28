@@ -35,7 +35,7 @@
 
 # Keep line numbers and source files: Flogger's LogSite resolves the caller from the stack, and
 # MediaPipe's Graph initializer logs through it. Without these attributes the lookup fails with
-# "no caller found on the stack" and crashes the first MediaPipe task (the preset-strip prewarm).
+# "no caller found on the stack" and crashes the first MediaPipe task.
 -keepattributes SourceFile,LineNumberTable
 
 # MediaPipe's Graph initializer also needs Flogger's classes to keep their names and members so
