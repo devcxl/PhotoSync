@@ -60,8 +60,8 @@ internal data class PortraitModelIdentity(
  * @property delegate MediaPipe delegate the engine tries first (`GPU` or `CPU`); the two delegates
  *   do not produce bit-identical masks, and a device that just blacklisted the GPU delegate must not
  *   read a mask that was computed on it.
- * @property pipelineProfile Fingerprint of the decode/analyze pipeline; bump it whenever the proxy
- *   decode, the bundled assets or the mask post-processing change.
+ * @property pipelineProfile Fingerprint of the decode/analyze pipeline; bump it whenever the
+ *   analysis input decode, the bundled assets or the mask post-processing change.
  */
 internal data class PortraitAnalysisEnvironment(
     val analysisMaxEdgePx: Int,

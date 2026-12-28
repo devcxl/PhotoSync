@@ -38,9 +38,10 @@ import cn.devcxl.photosync.editor.vision.SubjectMask
  * Sources come from [RecentEditorSourceCache], which serializes RAW decodes on
  * [BakeConcurrencyGate.rawBakeMutex] so parallel syncs or gallery pastes never decode multiple full
  * RAW buffers concurrently. Portrait analysis comes from the cached, graph-free
- * [BakePortraitSupport.resolvePreview]. The render itself runs on the offscreen GPU chain and falls
- * back to the CPU writer; every failure is logged and yields `null` so a half-bound edit row is never
- * written.
+ * [BakePortraitSupport.resolvePreview] fed by an independent 512px analysis input decode that
+ * starts in parallel with the main source decode. The render itself runs on the offscreen GPU chain
+ * and falls back to the CPU writer; every failure is logged and yields `null` so a half-bound edit
+ * row is never written.
  */
 object BackgroundPreviewRenderer {
 
@@ -84,12 +85,17 @@ object BackgroundPreviewRenderer {
      * The source is leased from [RecentEditorSourceCache] and the lease is **handed to the GPU job**,
      * which keeps the pixels alive until it is finished — so returning early (timeout, cancellation)
      * can never let the worker sample a recycled bitmap. The CPU fallback acquires its own lease.
+     * When the graph carries portrait ops, the throw-away 512px analysis input is decoded in
+     * parallel with that lease and recycled once the analysis pass consumes it (or when the render
+     * abandons it).
      *
      * ## Lock order
-     * The lease is always taken before `BakeConcurrencyGate.rawBakeMutex`: `acquire` takes that gate
-     * for its own RAW decode and coroutine mutexes are not reentrant. The only other gate acquisition
-     * is the RAW portrait analysis in [resolvePortrait], which happens after the lease exists and
-     * never wraps it.
+     * The lease is always taken before `BakeConcurrencyGate.rawBakeMutex` for the denoise and
+     * portrait stages: `acquire` takes that gate for its own RAW decode and coroutine mutexes are not
+     * reentrant. The RAW 512px analysis input prefetch may take the gate before the lease exists, but
+     * it holds no other lock, so it cannot invert the order or open two LibRaw buffers at once. The
+     * only other gate acquisition is the RAW portrait analysis in [resolvePortrait], which happens
+     * after the lease exists and never wraps it.
      *
      * ## Source identity
      * The decoded pixels, the portrait analysis and the written cache must describe the same file
@@ -181,7 +187,9 @@ object BackgroundPreviewRenderer {
         }
         return try {
             withContext(Dispatchers.IO) {
-                val portrait = resolvePortrait(context, filesDir, sourcePath, isRaw, graph, lease.source)
+                val portrait = resolvePortrait(
+                    context, filesDir, sourcePath, isRaw, graph, analysisInput = null
+                )
                 PostPassAFrameRenderer.render(lease.source, graph, portrait.warpField, inpaint = null)
             }
         } catch (cancelled: CancellationException) {
@@ -216,99 +224,113 @@ object BackgroundPreviewRenderer {
         try {
             val decodeCap = EditorSourceLoader.backgroundPreviewDecodeCap(graph)
             val acquireStartedAt = SystemClock.elapsedRealtime()
-            val lease = RecentEditorSourceCache.shared.acquire(
-                sourcePath = sourcePath,
-                isRaw = isRaw,
-                preferLinear = true,
-                previewMaxEdgePx = decodeCap
+            // Start the independent 512px analysis input decode first so it overlaps the main
+            // preview source decode instead of waiting behind it.
+            val inputs = loadPreviewInputs(
+                needsAnalysis = !graph.portrait.isIdentity(),
+                decodeMain = {
+                    RecentEditorSourceCache.shared.acquire(
+                        sourcePath = sourcePath,
+                        isRaw = isRaw,
+                        preferLinear = true,
+                        previewMaxEdgePx = decodeCap
+                    )
+                },
+                decodeAnalysisInput = { decodePortraitAnalysisInput(sourcePath, isRaw) }
             )
             acquireMs = SystemClock.elapsedRealtime() - acquireStartedAt
-            if (lease == null) {
-                Timber.w("Background preview source could not be decoded")
-                return null
-            }
-            // The lease carries the exact file identity the cache read before decoding. The portrait
-            // analysis below re-reads the same file, so a replacement in between would pair a new
-            // mask with old pixels; the key, not a fresh stat, is what makes that detectable.
-            val version = lease.key
-            if (version == null) {
-                lease.close()
-                Timber.w("Background preview: the leased source has no file identity; abandoning")
-                return null
-            }
-            // Preparation owns the lease until the GPU dispatch takes it over.
-            val prepStartedAt = SystemClock.elapsedRealtime()
-            val denoised = try {
-                denoisePreviewSource(context, filesDir, lease.source, graph)
-            } catch (cancelled: CancellationException) {
-                lease.close()
-                throw cancelled
-            }
-            val request = PreviewFailurePolicy.prepareOrRelease(lease) {
-                buildRequest(
-                    context, filesDir, outDir, sourcePath, isRaw, graph, lease.source,
-                    subjectMaskOverride, skyMaskOverride, denoised
-                )
-            }
-            prepareMs = SystemClock.elapsedRealtime() - prepStartedAt
-            if (request == null) return null
-            if (!PreviewGraphAssets.isComplete(graph, request.lut)) {
-                // Publishing without the LUT would commit a preview that shows a different look.
-                Timber.e("The referenced 3D LUT is unavailable; keeping the previous preview")
-                lease.close()
-                return null
-            }
-            if (sourceChanged(version)) {
-                lease.close()
-                return null
-            }
-
-            val gpuStartedAt = SystemClock.elapsedRealtime()
-            val accelerated = OffscreenPreviewRenderer.render(request, lease)
-            gpuMs = SystemClock.elapsedRealtime() - gpuStartedAt
-            if (accelerated != null) {
+            try {
+                val lease = inputs.main
+                if (lease == null) {
+                    Timber.w("Background preview source could not be decoded")
+                    return null
+                }
+                // The lease carries the exact file identity the cache read before decoding. The
+                // portrait analysis below re-reads the same file, so a replacement in between would
+                // pair a new mask with old pixels; the key, not a fresh stat, makes that detectable.
+                val version = lease.key
+                if (version == null) {
+                    lease.close()
+                    Timber.w("Background preview: the leased source has no file identity; abandoning")
+                    return null
+                }
+                // Preparation owns the lease until the GPU dispatch takes it over.
+                val prepStartedAt = SystemClock.elapsedRealtime()
+                val denoised = try {
+                    denoisePreviewSource(context, filesDir, lease.source, graph)
+                } catch (cancelled: CancellationException) {
+                    lease.close()
+                    throw cancelled
+                }
+                val request = PreviewFailurePolicy.prepareOrRelease(lease) {
+                    buildRequest(
+                        context, filesDir, outDir, sourcePath, isRaw, graph, lease.source,
+                        subjectMaskOverride, skyMaskOverride, denoised,
+                        inputs.awaitAnalysisInput()
+                    )
+                }
+                prepareMs = SystemClock.elapsedRealtime() - prepStartedAt
+                if (request == null) return null
+                if (!PreviewGraphAssets.isComplete(graph, request.lut)) {
+                    // Publishing without the LUT would commit a preview that shows a different look.
+                    Timber.e("The referenced 3D LUT is unavailable; keeping the previous preview")
+                    lease.close()
+                    return null
+                }
                 if (sourceChanged(version)) {
-                    accelerated.delete()
-                    route = ROUTE_DISCARDED
+                    lease.close()
                     return null
                 }
-                route = ROUTE_GPU
-                return publishUnlessCancelled(accelerated)
-            }
 
-            // The job owns — and has already closed — the first lease, so the CPU path needs its own
-            // reference. Its key must prove it decoded the same version we analysed and are about to
-            // publish.
-            route = ROUTE_CPU
-            val cpuLease = RecentEditorSourceCache.shared.acquire(
-                sourcePath = sourcePath,
-                isRaw = isRaw,
-                preferLinear = true,
-                previewMaxEdgePx = decodeCap
-            )
-            if (cpuLease == null) {
-                Timber.w("Background preview source could not be re-leased for the CPU renderer")
-                return null
-            }
-            return try {
-                if (cpuLease.key != version) {
-                    Timber.w("Background preview: the source changed before the CPU fallback")
+                val gpuStartedAt = SystemClock.elapsedRealtime()
+                val accelerated = OffscreenPreviewRenderer.render(request, lease)
+                gpuMs = SystemClock.elapsedRealtime() - gpuStartedAt
+                if (accelerated != null) {
+                    if (sourceChanged(version)) {
+                        accelerated.delete()
+                        route = ROUTE_DISCARDED
+                        return null
+                    }
+                    route = ROUTE_GPU
+                    return publishUnlessCancelled(accelerated)
+                }
+
+                // The job owns — and has already closed — the first lease, so the CPU path needs its
+                // own reference. Its key must prove it decoded the same version we analysed and are
+                // about to publish.
+                route = ROUTE_CPU
+                val cpuLease = RecentEditorSourceCache.shared.acquire(
+                    sourcePath = sourcePath,
+                    isRaw = isRaw,
+                    preferLinear = true,
+                    previewMaxEdgePx = decodeCap
+                )
+                if (cpuLease == null) {
+                    Timber.w("Background preview source could not be re-leased for the CPU renderer")
                     return null
                 }
-                val cpuStartedAt = SystemClock.elapsedRealtime()
-                // Bounded: one CPU preview at a time, and a RAW preview yields to a running bake.
-                val rendered = PreviewCpuGate.render(isRaw) {
-                    renderOnCpu(outDir, request, request.source)
+                return try {
+                    if (cpuLease.key != version) {
+                        Timber.w("Background preview: the source changed before the CPU fallback")
+                        return null
+                    }
+                    val cpuStartedAt = SystemClock.elapsedRealtime()
+                    // Bounded: one CPU preview at a time, and a RAW preview yields to a running bake.
+                    val rendered = PreviewCpuGate.render(isRaw) {
+                        renderOnCpu(outDir, request, request.source)
+                    }
+                    cpuMs = SystemClock.elapsedRealtime() - cpuStartedAt
+                    if (rendered != null && sourceChanged(version)) {
+                        rendered.delete()
+                        route = ROUTE_DISCARDED
+                        return null
+                    }
+                    rendered?.let { publishUnlessCancelled(it) }
+                } finally {
+                    cpuLease.close()
                 }
-                cpuMs = SystemClock.elapsedRealtime() - cpuStartedAt
-                if (rendered != null && sourceChanged(version)) {
-                    rendered.delete()
-                    route = ROUTE_DISCARDED
-                    return null
-                }
-                rendered?.let { publishUnlessCancelled(it) }
             } finally {
-                cpuLease.close()
+                inputs.close()
             }
         } finally {
             Timber.i(
@@ -407,10 +429,13 @@ object BackgroundPreviewRenderer {
         source: EditorSource,
         subjectMaskOverride: SubjectMask?,
         skyMaskOverride: SkyMask?,
-        denoised: EditorSource? = null
+        denoised: EditorSource? = null,
+        analysisInput: PortraitAnalysisBitmap? = null
     ): OffscreenPreviewRequest {
         val renderSource = denoised ?: source
-        val portrait = resolvePortrait(context, filesDir, sourcePath, isRaw, graph, source)
+        val portrait = resolvePortrait(
+            context, filesDir, sourcePath, isRaw, graph, analysisInput
+        )
         val inpaint = InpaintOverlay.of(filesDir, graph)
         val subject = subjectMaskOverride?.let { SubjectCompositeLoader.fromSource(renderSource, it) }
             ?: SubjectCompositeLoader.resolve(graph, renderSource, filesDir, inpaint)
@@ -544,13 +569,31 @@ object BackgroundPreviewRenderer {
     }
 
     /**
+     * Decodes the independent 512px portrait analysis input.
+     *
+     * A RAW input decode takes [BakeConcurrencyGate.rawBakeMutex] on its own — it never wraps the
+     * source lease, whose `acquire` takes the same gate internally — so it cannot invert the
+     * `lease → cpu gate → rawBakeMutex` order and never opens two LibRaw buffers at once.
+     */
+    private suspend fun decodePortraitAnalysisInput(
+        sourcePath: String,
+        isRaw: Boolean
+    ): Bitmap? = if (isRaw) {
+        BakeConcurrencyGate.rawBakeMutex.withLock {
+            PortraitAnalysisInput.decode(sourcePath, isRaw = true)
+        }
+    } else {
+        PortraitAnalysisInput.decode(sourcePath, isRaw = false)
+    }
+
+    /**
      * Resolves the portrait warp and skin mask for a background preview.
      *
      * Uses [BakePortraitSupport.resolvePreview], which caches the graph-free MediaPipe inference per
      * source file and recomputes the face/body meshes from [graph] on every call.
      *
-     * A RAW analysis decodes its own 512px linear buffer, so only that stage holds
-     * [BakeConcurrencyGate.rawBakeMutex] — never the source lease, which `acquire` gates itself.
+     * A RAW analysis takes [BakeConcurrencyGate.rawBakeMutex] around the cache/analysis pass (and
+     * any on-demand 512px decode), never around the source lease, which `acquire` gates itself.
      * Cancellation propagates out of the mutex wait and out of the analysis cache.
      */
     private suspend fun resolvePortrait(
@@ -559,7 +602,7 @@ object BackgroundPreviewRenderer {
         sourcePath: String,
         isRaw: Boolean,
         graph: EditGraph,
-        source: EditorSource
+        analysisInput: PortraitAnalysisBitmap?
     ): BakePortraitSupport.ResolvedPortrait {
         val liquifyMesh = loadLiquifyMesh(filesDir, graph.geometry.liquify)
         if (graph.portrait.isIdentity()) {
@@ -573,7 +616,7 @@ object BackgroundPreviewRenderer {
                 isRaw = isRaw,
                 graph = graph,
                 liquifyMesh = liquifyMesh,
-                source = source
+                analysisInput = analysisInput
             )
         }
         return if (isRaw) {
